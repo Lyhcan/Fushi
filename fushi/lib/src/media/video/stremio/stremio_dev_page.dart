@@ -7,12 +7,8 @@
 /// the vault is read or the native core is created, so a build without the flag
 /// pays nothing and a gated-off platform never touches Stremio.
 ///
-/// It is a developer surface, not a product page: plain lists of the official
-/// core's state (account, addons, catalogs, library) and a Play action that
-/// hands the title to the existing player through [StremioVideoClient]. No
-/// third-party client UI is reproduced. Motion tokens and localisation are
-/// deliberately skipped until the route graduates from the flag (see
-/// `stremio_strings.dart`).
+/// The account, addons, catalogs and library reuse Fushi controls. Playback
+/// goes through [StremioVideoClient] into the existing immersion player.
 library;
 
 import 'dart:async';
@@ -29,6 +25,7 @@ import 'package:fushi/src/utils/components/fushi_floating_chrome.dart';
 import 'package:fushi/src/utils/components/fushi_inline_notice.dart';
 import 'package:fushi/src/utils/components/fushi_material_components.dart';
 import 'package:fushi/src/utils/components/fushi_section_title.dart';
+import 'package:fushi/src/utils/components/fushi_staggered_entrance.dart';
 import 'package:fushi/src/utils/components/glass/fushi_glass_buttons.dart';
 import 'package:fushi/src/utils/components/glass/fushi_icon.dart';
 import 'package:fushi_engine/media/video/video_book_repository.dart';
@@ -373,52 +370,116 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage> {
   Widget _body(BuildContext context) {
     final StremioClient? client = _client;
     final ThemeData theme = Theme.of(context);
-    return ListView(
-      padding: EdgeInsets.fromLTRB(
-        16,
-        FushiFloatingChromeInset.of(context) + 8,
-        16,
-        32,
-      ),
-      children: <Widget>[
-        Text(StremioText.devHint, style: theme.textTheme.bodySmall),
-        const SizedBox(height: 12),
-        if (_error != null) ...<Widget>[
-          FushiInlineNotice(
-            severity: FushiNoticeSeverity.error,
-            message: _error!,
-            actions: <Widget>[
-              if (_retry != null)
-                FushiTextButton(
-                  onPressed: _busy ? null : () => unawaited(_retry!()),
-                  child: const Text(StremioText.retry),
-                ),
+    final List<Widget> header = <Widget>[
+      Text(StremioText.devHint, style: theme.textTheme.bodySmall),
+      const SizedBox(height: 12),
+      if (_error != null) ...<Widget>[
+        FushiInlineNotice(
+          severity: FushiNoticeSeverity.error,
+          message: _error!,
+          actions: <Widget>[
+            if (_retry != null)
               FushiTextButton(
-                onPressed: () => setState(() {
-                  _error = null;
-                  _retry = null;
-                }),
-                child: const Text(StremioText.dismiss),
+                onPressed: _busy ? null : () => unawaited(_retry!()),
+                child: const Text(StremioText.retry),
               ),
-            ],
-          ),
-          const SizedBox(height: 12),
-        ],
-        if (client == null)
-          if (_error == null)
-            Center(child: adaptiveIndicator(context: context))
-          else
-            const SizedBox.shrink()
-        else ...<Widget>[
-          _status(client),
-          _account(client),
-          _addons(client),
-          _browse(client),
-          _library(client),
-        ],
+            FushiTextButton(
+              onPressed: () => setState(() {
+                _error = null;
+                _retry = null;
+              }),
+              child: const Text(StremioText.dismiss),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
       ],
+      if (client == null)
+        if (_error == null)
+          Center(child: adaptiveIndicator(context: context))
+        else
+          const SizedBox.shrink()
+      else ...<Widget>[
+        _status(client),
+        _account(client),
+        _addons(client),
+        _browse(client),
+      ],
+    ];
+    return FushiEntranceScope(
+      child: CustomScrollView(
+        slivers: <Widget>[
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(
+              16,
+              FushiFloatingChromeInset.of(context) + 8,
+              16,
+              0,
+            ),
+            sliver: SliverList.builder(
+              itemCount: header.length,
+              itemBuilder: (BuildContext context, int i) =>
+                  FushiStaggeredEntrance(index: i, child: header[i]),
+            ),
+          ),
+          if (client != null) ...<Widget>[
+            _rows<MediaItem>(
+              _results,
+              (MediaItem item) => FushiListItem(
+                title: Text(item.name),
+                subtitle: Text(item.type),
+                trailing: const FushiIcon(Icons.chevron_right),
+                onTap: () => unawaited(_open(client, item)),
+              ),
+            ),
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              sliver: SliverList.list(
+                children: <Widget>[
+                  if (_hasMore)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: FushiTextButton(
+                        onPressed: _busy
+                            ? null
+                            : () => unawaited(_load(client, more: true)),
+                        child: const Text(StremioText.loadMore),
+                      ),
+                    ),
+                  const FushiSectionTitle(StremioText.library),
+                  if (client.library.isEmpty)
+                    const Text(StremioText.libraryEmpty),
+                ],
+              ),
+            ),
+            _rows<LibraryEntry>(
+              client.library,
+              (LibraryEntry entry) => FushiListItem(
+                title: Text(entry.item.name),
+                subtitle: Text(
+                  <String>[
+                    if (entry.continueWatching) StremioText.continueWatching,
+                    if (entry.watched) StremioText.watched,
+                    if (entry.favorite) StremioText.favorite,
+                  ].join(' · '),
+                ),
+                onTap: () => unawaited(_open(client, entry.item)),
+              ),
+            ),
+          ],
+          const SliverToBoxAdapter(child: SizedBox(height: 32)),
+        ],
+      ),
     );
   }
+
+  Widget _rows<T>(List<T> rows, Widget Function(T) buildRow) => SliverPadding(
+    padding: const EdgeInsets.symmetric(horizontal: 16),
+    sliver: SliverList.builder(
+      itemCount: rows.length,
+      itemBuilder: (BuildContext context, int i) => buildRow(rows[i]),
+    ),
+  );
 
   Widget _status(StremioClient client) {
     final bool working = _busy || _coreLoading;
@@ -582,23 +643,6 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage> {
               ),
           ],
         ),
-        for (final MediaItem item in _results)
-          FushiListItem(
-            title: Text(item.name),
-            subtitle: Text(item.type),
-            trailing: const FushiIcon(Icons.chevron_right),
-            onTap: () => unawaited(_open(client, item)),
-          ),
-        if (_hasMore)
-          Align(
-            alignment: Alignment.centerLeft,
-            child: FushiTextButton(
-              onPressed: _busy
-                  ? null
-                  : () => unawaited(_load(client, more: true)),
-              child: const Text(StremioText.loadMore),
-            ),
-          ),
         const SizedBox(height: 8),
       ],
     );
@@ -636,29 +680,6 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage> {
           ),
         ],
       ),
-    );
-  }
-
-  Widget _library(StremioClient client) {
-    final List<LibraryEntry> entries = client.library;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        const FushiSectionTitle(StremioText.library),
-        if (entries.isEmpty) const Text(StremioText.libraryEmpty),
-        for (final LibraryEntry entry in entries)
-          FushiListItem(
-            title: Text(entry.item.name),
-            subtitle: Text(
-              <String>[
-                if (entry.continueWatching) StremioText.continueWatching,
-                if (entry.watched) StremioText.watched,
-                if (entry.favorite) StremioText.favorite,
-              ].join(' · '),
-            ),
-            onTap: () => unawaited(_open(client, entry.item)),
-          ),
-      ],
     );
   }
 }

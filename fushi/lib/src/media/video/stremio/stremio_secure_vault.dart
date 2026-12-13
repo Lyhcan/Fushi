@@ -3,8 +3,8 @@
 /// `flutter_secure_storage`), with the same options as the music plugin vault key
 /// (`music_plugin_vault_key.dart`).
 ///
-/// The package hands over one opaque JSON string (account session and addon
-/// configuration, which can contain private addon URLs); this class never parses
+/// The package hands over one opaque JSON string (account session and pending
+/// library changes); this class never parses
 /// or logs it. A `null` write deletes the entry.
 library;
 

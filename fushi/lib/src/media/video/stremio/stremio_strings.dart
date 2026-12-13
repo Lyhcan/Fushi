@@ -1,12 +1,5 @@
-/// User-facing text of the Stremio validation route.
-///
-/// English only, on purpose and for now: the route exists only in builds with
-/// `--dart-define=FUSHI_STREMIO=true`, and adding keys through
-/// `fushi/tool/i18n_sync.dart` needs a script run that was not available when
-/// this was written. Every string lives here so the follow-up is one mechanical
-/// change: add the keys (commands staged in the hand-off notes), then replace
-/// each member below with the matching `t.stremio_*` getter. Nothing outside
-/// `media/video/stremio/` and the dev page hard-codes Stremio text.
+/// English text for the flag-only validation screen. Move these to
+/// generated locale keys before enabling the feature by default.
 library;
 
 abstract final class StremioText {
@@ -83,9 +76,19 @@ abstract final class StremioText {
       'The addon returned malformed request headers.';
 
   /// Actionable text for a core error [code] (the code is already safe to show).
-  static String errorFor(String code) =>
-      'Stremio request failed ($code). Check your connection and the addon, '
-      'then retry.';
+  static String errorFor(String code) => switch (code) {
+    'credentials' => 'Check your email address and password.',
+    'expired' => 'Your Stremio session expired. Sign in again.',
+    'storage' => 'Unable to access secure storage. Check the device keyring.',
+    'conflict' || 'stale' => 'Your addons changed. Sync and try again.',
+    'manifest' => 'Check the addon manifest and its HTTPS address.',
+    'installed' => 'This addon is already installed.',
+    'filter' => 'Check the filters required by this catalog.',
+    'cancelled' => 'Request cancelled.',
+    'native' || 'abi' => coreUnavailable,
+    'unavailable' => 'No provider could load this request.',
+    _ => 'Stremio request failed ($code). Check your connection and try again.',
+  };
 
   /// Text for a refused stream.
   static String refusal(String rejectionName) => switch (rejectionName) {
