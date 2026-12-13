@@ -776,6 +776,11 @@ Map<String, String> buildMpvProperties(
   out.addAll(resolveTextureColorTargetProperties(isApple: isApple));
   // 播放
   out['loop-file'] = config.loopFile ? 'inf' : 'no';
+  // Android exact seek performance: override media_kit's hr-seek-framedrop=no
+  // default so mediacodec-copy drops pre-target frames instead of stalling 0.9-2s.
+  if (isAndroid ?? Platform.isAndroid) {
+    out['hr-seek-framedrop'] = 'yes';
+  }
   // 原始 mpv.conf：最后合并，同 key 覆盖结构化项
   out.addAll(parseMpvConf(config.rawConf));
   return out;
@@ -902,12 +907,16 @@ bool isNetworkStreamUri(String uri) {
 ///   cache-secs 覆盖 demuxer-readahead-secs，故网络流用 cache-secs 控预读时长（而非
 ///   demuxer-readahead-secs——后者在 cache 开启时「基本被忽略」）。
 ///
-/// **移动端分档**（[isMobile]，默认取 `Platform.isAndroid || Platform.isIOS`，注入仅为
-/// 单测）：前向 32MiB / 后向 16MiB / cache-secs 20。iOS 对前台 app 的内存 jetsam 线
-/// 远低于桌面（多数机型 1~2GB 就杀），128+64MiB 的 demuxer 缓冲叠上解码器 surface、
-/// 远端封面 ImageCache 与 WebView 后，Jellyfin / Emby 远端播放整机就近在被杀线上——
-/// 用户报「iOS 远端播放闪退 / 卡死」。48MiB 总量在典型 15Mbps 下仍够 ~17s 前向预读，
-/// 足以撑过 WiFi 抖动；桌面维持原值不动。
+/// **移动端分档**（[isMobile] 默认取 `Platform.isAndroid || Platform.isIOS`，[isAndroid]
+/// 默认随 [isMobile] 判断，注入仅为单测）：
+/// - Android（`android == true`）：前向 64MiB / 后向 32MiB / `cache-secs=40`，保留足够
+///   向后缓存以避免 ±秒 / 字幕回跳反复重发 Range 请求。
+/// - iOS（`mobile == true && !android`）：维持前向 32MiB / 后向 16MiB / `cache-secs=20`。
+///   iOS 对前台 app 的内存 jetsam 线远低于桌面（多数机型 1~2GB 就杀），128+64MiB 的 demuxer
+///   缓冲叠上解码器 surface、远端封面 ImageCache 与 WebView 后，Jellyfin / Emby 远端播放
+///   整机就近在被杀线上——用户报「iOS 远端播放闪退 / 卡死」。48MiB 总量在典型 15Mbps 下仍
+///   够 ~17s 前向预读，足以撑过 WiFi 抖动；桌面维持原值不动。
+/// - `cache-pause-wait=0.35`：降低默认 1s 的缓存恢复等待阈值，减少 seek 后次生缓冲停顿。
 ///
 /// 所有属性均为 libmpv 运行时可设属性（经 `mpv_set_property_string`），由
 /// [applyNetworkCachePropertiesToPlayer] 在 `player.open` **之前**逐条 best-effort
@@ -917,14 +926,21 @@ bool isNetworkStreamUri(String uri) {
 /// 为基准：mpv 自己的连接超时都到了还没打开，就不再是弱网慢握手。
 const int kMpvNetworkTimeoutSeconds = 30;
 
-Map<String, String> buildNetworkCacheProperties({bool? isMobile}) {
-  final bool mobile = isMobile ?? (Platform.isAndroid || Platform.isIOS);
-  final int forwardBytes = (mobile ? 32 : 128) * 1024 * 1024;
-  final int backBytes = (mobile ? 16 : 64) * 1024 * 1024;
+Map<String, String> buildNetworkCacheProperties({
+  bool? isMobile,
+  bool? isAndroid,
+}) {
+  final bool android =
+      isAndroid ?? (isMobile == false ? false : Platform.isAndroid);
+  final bool mobile = isMobile ?? (android || Platform.isIOS);
+  final int forwardBytes = (android ? 64 : (mobile ? 32 : 128)) * 1024 * 1024;
+  final int backBytes = (android ? 32 : (mobile ? 16 : 64)) * 1024 * 1024;
+  final String cacheSecs = android ? '40' : (mobile ? '20' : '30');
   return <String, String>{
     'cache': 'yes',
     'cache-on-disk': 'no',
-    'cache-secs': mobile ? '20' : '30',
+    'cache-pause-wait': '0.35',
+    'cache-secs': cacheSecs,
     'demuxer-max-bytes': '$forwardBytes',
     'demuxer-max-back-bytes': '$backBytes',
     'network-timeout': '$kMpvNetworkTimeoutSeconds',

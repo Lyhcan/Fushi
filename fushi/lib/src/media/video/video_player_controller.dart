@@ -781,11 +781,34 @@ class VideoPlayerController extends ChangeNotifier
   /// 正中一直挂着加载圈和「0 B/s」，按播放才消失。暂停时画面不需要数据（seek 帧
   /// 出完就是静止画面），所以缓冲圈只在 [Player] 正在播放时才算数；继续播放后若
   /// 真缺数据，`core-idle` / `paused-for-cache` 照常把它点亮。
+  /// Mid-playback buffering indicator debounce delays: suppress transient
+  /// `core-idle` flashes during in-cache seeks (~235-550ms).
+  static const Duration kBufferingIndicatorPlaybackDelay = Duration(
+    milliseconds: 300,
+  );
+  static const Duration kBufferingIndicatorSeekDelay = Duration(
+    milliseconds: 750,
+  );
+  static const Duration _kBufferingIndicatorSeekGraceWindow = Duration(
+    milliseconds: 1500,
+  );
+
   final ValueNotifier<bool> bufferingIndicatorVisible = ValueNotifier<bool>(
     false,
   );
   StreamSubscription<bool>? _bufferingIndicatorSub;
   StreamSubscription<bool>? _playingIndicatorSub;
+  Timer? _bufferingIndicatorDelayTimer;
+  DateTime? _seekBufferingGraceUntil;
+  bool _lastRawBufferingShow = false;
+  bool _bufferingIndicatorDisposed = false;
+
+  /// Clock hook for deterministic `fakeAsync` buffering debounce tests.
+  @visibleForTesting
+  DateTime Function()? debugBufferingClockForTesting;
+
+  DateTime _bufferingNow() =>
+      debugBufferingClockForTesting?.call() ?? DateTime.now();
 
   /// 播放位置的事件源（毫秒，与 [positionMs] 同值）：见 [positionMsListenable]。
   final ValueNotifier<int?> _positionMsNotifier = ValueNotifier<int?>(null);
@@ -814,11 +837,93 @@ class VideoPlayerController extends ChangeNotifier
     required bool playing,
   }) => buffering && playing;
 
+  /// Delay before surfacing [bufferingIndicatorVisible] so short in-cache seeks
+  /// do not flash the buffering spinner and speed label.
+  @visibleForTesting
+  static Duration bufferingIndicatorShowDelay({required bool seekInFlight}) =>
+      seekInFlight
+      ? kBufferingIndicatorSeekDelay
+      : kBufferingIndicatorPlaybackDelay;
+
+  /// Test entry point for driving debounced buffering visibility without a
+  /// live libmpv [Player].
+  @visibleForTesting
+  void debugUpdateBufferingIndicatorForTesting({
+    required bool buffering,
+    required bool playing,
+  }) => _updateBufferingIndicator(buffering: buffering, playing: playing);
+
   void _syncBufferingIndicator(Player player) {
-    bufferingIndicatorVisible.value = shouldShowBufferingIndicator(
+    _updateBufferingIndicator(
       buffering: player.state.buffering,
       playing: player.state.playing,
     );
+  }
+
+  bool _isSeekBufferingGraceActive(DateTime now) =>
+      _pendingSeekLandingMs != null ||
+      (_seekBufferingGraceUntil != null &&
+          now.isBefore(_seekBufferingGraceUntil!));
+
+  void _updateBufferingIndicator({
+    required bool buffering,
+    required bool playing,
+  }) {
+    if (_bufferingIndicatorDisposed) return;
+    final bool rawShow = shouldShowBufferingIndicator(
+      buffering: buffering,
+      playing: playing,
+    );
+    _lastRawBufferingShow = rawShow;
+    if (!rawShow) {
+      _bufferingIndicatorDelayTimer?.cancel();
+      _bufferingIndicatorDelayTimer = null;
+      bufferingIndicatorVisible.value = false;
+      return;
+    }
+    if (bufferingIndicatorVisible.value ||
+        _bufferingIndicatorDelayTimer != null) {
+      return;
+    }
+    final Duration delay = bufferingIndicatorShowDelay(
+      seekInFlight: _isSeekBufferingGraceActive(_bufferingNow()),
+    );
+    _bufferingIndicatorDelayTimer = Timer(
+      delay,
+      _onBufferingIndicatorDelayElapsed,
+    );
+  }
+
+  void _onBufferingIndicatorDelayElapsed() {
+    _bufferingIndicatorDelayTimer = null;
+    if (_bufferingIndicatorDisposed || !_lastRawBufferingShow) return;
+    bufferingIndicatorVisible.value = true;
+  }
+
+  void _noteSeekForBufferingGrace() {
+    if (_bufferingIndicatorDisposed) return;
+    _seekBufferingGraceUntil = _bufferingNow().add(
+      _kBufferingIndicatorSeekGraceWindow,
+    );
+    if (_bufferingIndicatorDelayTimer != null &&
+        !bufferingIndicatorVisible.value &&
+        _lastRawBufferingShow) {
+      _bufferingIndicatorDelayTimer!.cancel();
+      _bufferingIndicatorDelayTimer = Timer(
+        kBufferingIndicatorSeekDelay,
+        _onBufferingIndicatorDelayElapsed,
+      );
+    }
+  }
+
+  void _resetBufferingIndicatorState() {
+    _bufferingIndicatorDelayTimer?.cancel();
+    _bufferingIndicatorDelayTimer = null;
+    _seekBufferingGraceUntil = null;
+    _lastRawBufferingShow = false;
+    if (!_bufferingIndicatorDisposed) {
+      bufferingIndicatorVisible.value = false;
+    }
   }
 
   /// 媒体时长首次就绪订阅：duration > 0 是 media_kit/libmpv 已解析媒体头的真实信号。
@@ -1320,6 +1425,7 @@ class VideoPlayerController extends ChangeNotifier
     // 落点 seek 不是（见 [_automaticSubtitleEndHold]）。
     if (!_automaticSubtitleEndHold) _remoteControlRevision++;
     _voidSubtitleEndHoldOfDepartedCue();
+    _noteSeekForBufferingGrace();
     return _setPendingSeekLanding(targetMs);
   }
 
@@ -3818,7 +3924,7 @@ class VideoPlayerController extends ChangeNotifier
     _playingIndicatorSub = null;
     await _positionSub?.cancel();
     _positionSub = null;
-    bufferingIndicatorVisible.value = false;
+    _resetBufferingIndicatorState();
     await _durationReadySub?.cancel();
     _durationReadySub = null;
     _playableEndCorrection?.dispose();
@@ -5332,6 +5438,7 @@ class VideoPlayerController extends ChangeNotifier
     // 在这里撤（见 [_loopArmedCueIndex]）；A-B 循环同理（见 [_abLoopArmed]）。
     _loopArmedCueIndex = null;
     _abLoopArmed = false;
+    _noteSeekForBufferingGrace();
   }
 
   /// 外部 seek（media_kit 进度条拖动 / 点击，绕过 [seekMs] 直接 `player.seek`）**落点**通知：
@@ -5412,6 +5519,7 @@ class VideoPlayerController extends ChangeNotifier
   /// 完成才确认下发、开始按「正常推进」判 seek 收场；抛错则作废在途目标。未交 Future
   /// 的外部 seek 只能等落地窗口判据清目标。
   void noteExternalSeekDispatched(Future<void> seek) {
+    _noteSeekForBufferingGrace();
     final int token = _pendingSeekToken;
     unawaited(_awaitSeekDispatch(token, seek).catchError((Object _) {}));
   }
@@ -7517,6 +7625,8 @@ class VideoPlayerController extends ChangeNotifier
     _graphicRegionTrack.dispose();
     networkReadBytesPerSecond.dispose();
     networkCacheSeconds.dispose();
+    _bufferingIndicatorDisposed = true;
+    _resetBufferingIndicatorState();
     bufferingIndicatorVisible.dispose();
     _positionMsNotifierDisposed = true;
     _positionMsNotifier.dispose();
@@ -7570,6 +7680,7 @@ class VideoPlayerController extends ChangeNotifier
     _player = null;
     _videoController = null;
     _mediaOpened = false; // 与 [dispose] 一致：Player 没了，旧证据作废。
+    _resetBufferingIndicatorState();
     unawaited(_errorSub?.cancel()); // 错误订阅与 Player 同作用域。
     _errorSub = null;
     unawaited(_audioDevicesSub?.cancel()); // BUG-3767：同为 Player 作用域。
