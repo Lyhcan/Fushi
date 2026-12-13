@@ -20,6 +20,8 @@ library;
 import 'dart:async';
 
 import 'package:fushi/src/media/video/stremio/stremio_stream_resolver.dart';
+import 'package:fushi/src/media/video/stremio/stremio_stream_safety.dart'
+    show StremioRejection;
 import 'package:fushi/src/media/video/stremio/stremio_strings.dart';
 import 'package:fushi/src/media/video/stremio/stremio_video_client.dart';
 import 'package:fushi/src/models/app_model.dart';
