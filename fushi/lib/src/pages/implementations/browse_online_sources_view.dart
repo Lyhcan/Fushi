@@ -13,6 +13,8 @@ import 'package:fushi/src/media/novel/online/lnreader_models.dart';
 import 'package:fushi/src/media/novel/online/lnreader_source_browse_page.dart';
 import 'package:fushi/src/media/novel/online/novel_online_sources_gate.dart';
 import 'package:fushi/src/media/video/online/video_online_sources_gate.dart';
+import 'package:fushi/src/media/video/stremio/stremio_dev_page.dart';
+import 'package:fushi/src/media/video/stremio/stremio_gate.dart';
 import 'package:fushi/src/models/app_model.dart';
 import 'package:fushi/src/models/module_id.dart';
 import 'package:fushi/src/models/store_compliance.dart';
@@ -261,6 +263,11 @@ class _BrowseOnlineSourcesViewState
             MihonExtensionsSection.catalog,
         ],
       ),
+    // Stremio validation route: only in `--dart-define=FUSHI_STREMIO=true`
+    // builds, behind the same onlineVideoSource compliance gate as the rows above.
+    if (widget.section == OnlineSourcesSection.sources &&
+        isStremioSourcesAvailable)
+      const SliverToBoxAdapter(child: StremioSourcesEntry()),
   ];
 
   List<Widget> _novelSlivers(LnReaderManager manager) => <Widget>[

@@ -69,3 +69,27 @@ jobs:
           flutter pub get --enforce-lockfile
           dart analyze lib test
           dart test -r expanded
+
+  player:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.50.0'
+          channel: stable
+      - name: Resolve pinned Flutter workspace
+        run: |
+          flutter pub get --enforce-lockfile
+          bash ci/apply-patches.sh
+      - uses: ./.github/actions/gen-i18n
+      - name: Analyze Fushi integration
+        working-directory: fushi
+        run: |
+          dart analyze lib/src/media/video/stremio lib/src/pages/implementations/browse_online_sources_view.dart lib/src/pages/implementations/video_fushi_page.dart lib/src/sync/remote_video_client.dart test/media/video/stremio
+      - name: Verify progress, HTTP, subtitles and platform gates
+        working-directory: fushi
+        run: flutter test --no-pub --reporter expanded test/media/video/stremio test/build/ios_store_compliance_guard_test.dart

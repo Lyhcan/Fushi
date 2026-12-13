@@ -384,6 +384,20 @@ abstract interface class RemoteVideoPlaybackRelease {
   Future<void> releaseRemoteVideoPlayback(String id);
 }
 
+/// Optional: the source wants to know the media duration the player measured.
+///
+/// [RemoteVideoClient.putRemoteVideoPosition] and [RemoteVideoPlaybackStop]
+/// only carry a position, but some sources (Stremio's library) can only record
+/// progress as "position of duration" and have no duration of their own for
+/// streamed titles. The player page calls [noteRemoteVideoDuration] with the
+/// duration libmpv reports, right before each position report. Sources that
+/// already know the duration do not implement this.
+abstract interface class RemoteVideoDurationAware {
+  /// [durationMs] is the player's current duration for [id]; <= 0 means not
+  /// known yet and must be ignored.
+  void noteRemoteVideoDuration(String id, int durationMs);
+}
+
 /// 「手动标记已看 / 未看」的可选能力（Jellyfin / Emby 的 PlayedItems 端点）。
 ///
 /// 互联 host 与云盘的「看完」状态归对端自己，没有这个协议，所以单独拆成可选接口，

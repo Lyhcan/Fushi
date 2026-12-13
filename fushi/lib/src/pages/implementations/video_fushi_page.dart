@@ -6472,6 +6472,11 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
           client,
         ).report(keyUid, (positionMs: clamped, updatedAtMs: nowMs));
       } else {
+        // Sources that record progress as "position of duration" (Stremio)
+        // learn the player's measured duration before each report.
+        if (client is RemoteVideoDurationAware) {
+          client.noteRemoteVideoDuration(keyUid, _controller?.durationMs ?? 0);
+        }
         await _remoteReportGate.position(
           client,
           keyUid,
