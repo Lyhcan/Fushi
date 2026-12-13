@@ -130,6 +130,15 @@ if (flutterVersionName == null) {
     flutterVersionName = '1.0'
 }
 
+// Optional side-by-side benchmark build ("Fushi Bench", app.fushi.reader.bench).
+// 100% OFF by default; enable locally via `-PfushiBench=true` or `fushi.bench=true`
+// in gitignored `android/local.properties`.
+def fushiBenchEnabled = (
+    project.findProperty('fushiBench')?.toString()?.toBoolean()
+    ?: localProperties.getProperty('fushi.bench')?.toBoolean()
+    ?: false
+)
+
 // TODO-414: one-time migration floor for the Android versionCode. The CI build
 // number (--build-number) is the monotonic `git rev-list --count HEAD` commit
 // count (see release.yml / main.yml). The shipped versionCode is
@@ -228,6 +237,12 @@ android {
 
     defaultConfig {
         applicationId "app.fushi.reader"
+        if (fushiBenchEnabled) {
+            applicationIdSuffix ".bench"
+        }
+        manifestPlaceholders += [
+            fushiAppLabel: fushiBenchEnabled ? "Fushi Bench" : "Fushi",
+        ]
         // 26 = Android 8.0。别降：见 compileOptions 与 extension_abi_guard.gradle（扩展 ABI）。
         minSdkVersion 26
         targetSdk 35
@@ -312,7 +327,7 @@ android {
 
     applicationVariants.all { variant ->
         variant.outputs.all { output ->
-            def appName = "fushi"
+            def appName = fushiBenchEnabled ? "fushi-bench" : "fushi"
             def buildType = variant.buildType.name
             def architecture = output.getFilter('ABI')
             def newName

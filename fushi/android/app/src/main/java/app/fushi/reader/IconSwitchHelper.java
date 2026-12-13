@@ -20,7 +20,14 @@ import java.util.List;
 public class IconSwitchHelper {
 
     private static final String TAG = "IconSwitch";
-    private static final String PACKAGE_NAME = "app.fushi.reader";
+    // Activity aliases in AndroidManifest.xml expand relative to namespace (`app.fushi.reader`),
+    // while their owning package at runtime is `context.getPackageName()` (differs when
+    // `applicationIdSuffix` is active, e.g. `app.fushi.reader.bench`).
+    private static final String COMPONENT_PREFIX = "app.fushi.reader";
+
+    private static ComponentName aliasComponent(Context context, String alias) {
+        return new ComponentName(context.getPackageName(), COMPONENT_PREFIX + alias);
+    }
 
     /// 自定义图标固定快捷方式的 id，是改名前的历史值：已固定到桌面的快捷方式按 id 认领，
     /// 改 id 会让旧快捷方式无法再被本 app 更新 / 恢复，故冻结不改。它不归长按图标菜单
@@ -50,10 +57,10 @@ public class IconSwitchHelper {
         PackageManager pm = context.getPackageManager();
 
         // 老用户迁移：若任一退役 alias 当前启用，把它迁回 default alias。
-        migrateRetiredAliasesIfEnabled(pm);
+        migrateRetiredAliasesIfEnabled(context, pm);
 
         for (int i = 0; i < ALIAS_NAMES.size(); i++) {
-            ComponentName cn = new ComponentName(PACKAGE_NAME, PACKAGE_NAME + ALIAS_NAMES.get(i));
+            ComponentName cn = aliasComponent(context, ALIAS_NAMES.get(i));
             int state = pm.getComponentEnabledSetting(cn);
             if (state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
                 || (state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT && i == 0)) {
@@ -68,10 +75,10 @@ public class IconSwitchHelper {
     /// 先启用 default 再逐个禁用退役 alias，避免出现零 LAUNCHER 入口的瞬态。退役档的
     /// 图标资源已删除、manifest 里也已改指向 default 的图标，所以迁移不会改变观感；
     /// 没有启用态的退役 alias 时为 no-op。
-    private static void migrateRetiredAliasesIfEnabled(PackageManager pm) {
+    private static void migrateRetiredAliasesIfEnabled(Context context, PackageManager pm) {
         boolean anyEnabled = false;
         for (String alias : RETIRED_ALIASES) {
-            ComponentName cn = new ComponentName(PACKAGE_NAME, PACKAGE_NAME + alias);
+            ComponentName cn = aliasComponent(context, alias);
             if (pm.getComponentEnabledSetting(cn) == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) {
                 anyEnabled = true;
                 break;
@@ -81,13 +88,13 @@ public class IconSwitchHelper {
             return;
         }
 
-        ComponentName fallback = new ComponentName(PACKAGE_NAME, PACKAGE_NAME + ALIAS_NAMES.get(0));
+        ComponentName fallback = aliasComponent(context, ALIAS_NAMES.get(0));
         pm.setComponentEnabledSetting(fallback,
             PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
             PackageManager.DONT_KILL_APP);
 
         for (String alias : RETIRED_ALIASES) {
-            ComponentName cn = new ComponentName(PACKAGE_NAME, PACKAGE_NAME + alias);
+            ComponentName cn = aliasComponent(context, alias);
             if (pm.getComponentEnabledSetting(cn) == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) {
                 pm.setComponentEnabledSetting(cn,
                     PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
@@ -107,13 +114,13 @@ public class IconSwitchHelper {
         PackageManager pm = context.getPackageManager();
 
         // Enable new alias FIRST, then disable old — avoids zero-LAUNCHER catastrophe
-        ComponentName newAlias = new ComponentName(PACKAGE_NAME, PACKAGE_NAME + ALIAS_NAMES.get(targetIndex));
+        ComponentName newAlias = aliasComponent(context, ALIAS_NAMES.get(targetIndex));
         pm.setComponentEnabledSetting(newAlias,
             PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
             PackageManager.DONT_KILL_APP);
 
         if (currentIndex >= 0) {
-            ComponentName oldAlias = new ComponentName(PACKAGE_NAME, PACKAGE_NAME + ALIAS_NAMES.get(currentIndex));
+            ComponentName oldAlias = aliasComponent(context, ALIAS_NAMES.get(currentIndex));
             pm.setComponentEnabledSetting(oldAlias,
                 PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
                 PackageManager.DONT_KILL_APP);
