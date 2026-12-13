@@ -1,0 +1,29 @@
+[package]
+name = "fushi_stremio"
+version = "0.1.0"
+publish = false
+edition = "2021"
+license = "GPL-3.0-only"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+stremio-core = { git = "https://github.com/Stremio/stremio-core", rev = "d3bb18ea5808e15cd8abf397817c5f32d31ef3f1", features = ["env-future-send"] }
+chrono = "0.4"
+http = "1"
+futures = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time"] }
+url = "2"
+
+[profile.quick]
+inherits = "dev"
+debug = 0
+
+[profile.release]
+opt-level = "s"
+strip = true
+lto = "thin"
