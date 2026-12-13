@@ -130,6 +130,18 @@ extension _ReaderWebView on _ReaderFushiPageState {
   Future<_ReaderResourceResponse> _readerResourcePayload(WebUri url) async {
     final String path = url.path;
 
+    // Fast-path browser favicon probes without noisy 404 logs or path lookups.
+    if (path == '/favicon.ico') {
+      return _ReaderResourceResponse(
+        contentType: 'text/plain',
+        contentEncoding: 'utf-8',
+        statusCode: 404,
+        reasonPhrase: 'Not Found',
+        headers: const <String, String>{'Access-Control-Allow-Origin': '*'},
+        data: Uint8List(0),
+      );
+    }
+
     // BUG-3606：竖排标点子集（随包资产，见 ReaderVerticalPunctuationFont）。只认这一个
     // 固定路径，不按 URL 拼资产 key。正文与歌词 WebView 共用本拦截器。
     if (path == ReaderVerticalPunctuationFont.urlPath) {
@@ -225,6 +237,40 @@ extension _ReaderWebView on _ReaderFushiPageState {
     if (!p.isWithin(p.canonicalize(_extractDir!), p.canonicalize(joinedPath))) {
       return _forbidden('path traversal blocked: $epubPath');
     }
+    // BUG-1203 / BUG-1218：以 OPF 声明的 media-type（归一化路径保留大小写反推
+    // declaredHref）与扩展名兜底识别 HTML/CSS；MIME 仍统一 text/html。
+    final String declaredHref = p
+        .relative(filePath, from: normExtractDir)
+        .replaceAll('\\', '/');
+    final String extMime = fallbackMimeType(filePath);
+    final String declaredMime = _book?.mediaType(declaredHref) ?? extMime;
+    final bool isHtmlDocument =
+        isHtmlMediaType(declaredMime) || isHtmlMediaType(extMime);
+    // Content-Type 一律 `text/html`（保 HTML5 解析与 sanitizeXhtml 补偿，不发 application/xhtml+xml）。
+    String mime = isHtmlDocument ? 'text/html' : extMime;
+    final bool servesStyledHtml = isHtmlDocument && _settings != null;
+
+    // Local EPUB cache fast-path: skip synchronous File.existsSync() stat on cache hit.
+    if (_onlineChapterLoader == null) {
+      final Uint8List? earlyCachedBytes = servesStyledHtml
+          ? _cachedChapterHtml(filePath)
+          : (mime == 'text/css' ? _sanitizedCssCache[filePath] : null);
+      if (earlyCachedBytes != null) {
+        _onlineMissingImages?.chapterFileServed(filePath);
+        return _ReaderResourceResponse(
+          contentType: mime,
+          contentEncoding: _contentEncodingForMime(mime),
+          statusCode: 200,
+          reasonPhrase: 'OK',
+          headers: const <String, String>{
+            'Access-Control-Allow-Origin': '*',
+            'Cache-Control': 'no-cache',
+          },
+          data: earlyCachedBytes,
+        );
+      }
+    }
+
     // 没有取章加载器的网文书（LNReader 下载成的 EPUB）：正文本来就在盘上，
     // 直接交给缺图接线（见 [prepareReaderChapterFile]）。
     await prepareReaderChapterFile(
@@ -239,42 +285,7 @@ extension _ReaderWebView on _ReaderFushiPageState {
       return _notFound('resource not found: $epubPath (resolved: $filePath)');
     }
 
-    // BUG-1203：「这是不是一个该走 HTML 处理链的内容文档」以 **EPUB 自己声明的
-    // media-type** 为准，扩展名表只在声明缺失/畸形时兜底。EPUB 不规定内容文档的
-    // 文件扩展名，只规定 media-type，所以任何扩展名白名单都必然漏（BUG-1199 补了
-    // `.htm`/`.xht` 之后，下一本用别的扩展名甚至无扩展名的书会以同样方式空白）。
-    //
-    // 查找键与 [EpubParser] 建 resources 表时同构造（相对 extractDir 的 posix 相对
-    // 路径），所以用已归一化的 filePath 反推，而不是直接拿 URL 里的 epubPath——后者
-    // 会被 `./`、百分号编码差异带偏而静默查不到。
-    //
-    // BUG-1218：两侧同时改成**保留大小写**的 normalize 形式。原先两侧都 canonicalize
-    // （都被折成小写）也能互相匹配，但那让 filePath 在大小写敏感平台上根本读不到文件；
-    // 现在 parser 的 resources 键与这里的 declaredHref 都是真实大小写，既能读到文件，
-    // 也仍然对得上。
-    final String declaredHref = p
-        .relative(filePath, from: normExtractDir)
-        .replaceAll('\\', '/');
-    final String extMime = fallbackMimeType(filePath);
-    // [EpubBook.mediaType] 自带「manifest 未声明就按扩展名兜底」，故 book 未就绪 /
-    // 资源不在 manifest / OPF 缺 media-type 三种情况都自然退回 extMime。
-    final String declaredMime = _book?.mediaType(declaredHref) ?? extMime;
-    // 两个真相源任一认它是 HTML 就当 HTML：只放宽不收紧，OPF 声明畸形（例如把 xhtml
-    // 标成 text/plain）时仍由扩展名兜住，不会比改动前更差。
-    final bool isHtmlDocument =
-        isHtmlMediaType(declaredMime) || isHtmlMediaType(extMime);
-    // ⚠️ 分类归分类，下发的 Content-Type 一律 `text/html`，绝不回
-    // `application/xhtml+xml`：那会让渲染器切到严格 XML 解析，出版社 EPUB 常见的
-    // well-formedness 瑕疵会变成整页 parse error，且 BUG-079 / BUG-737 的
-    // `sanitizeXhtml` 是为 HTML5 解析语义写的补偿，切走后不再防护那两类故障。
-    String mime = isHtmlDocument ? 'text/html' : extMime;
-
-    // novel-17d：缓存命中不读盘。分类只看路径与 manifest，不需要字节，所以先查
-    // 两份按路径键控的缓存（章节 HTML LRU、样式表净化缓存），命中直接下发；原先先
-    // `readAsBytes` 再查缓存，翻回已读章 / 预取命中时整章字节白读一遍。缓存检查放在
-    // [_ensureOnlineChapter] 与 404 判定之后：在线书取回正文时那一章的条目已被丢弃，
-    // 不会把占位页的缓存当正文发出去。字体分支没有缓存，照常读字节。
-    final bool servesStyledHtml = isHtmlDocument && _settings != null;
+    // novel-17d：缓存命中不读盘（在线书经 _ensureOnlineChapter 失效旧占位缓存后再查）。
     final Uint8List? cachedBytes = servesStyledHtml
         ? _cachedChapterHtml(filePath)
         : (mime == 'text/css' ? _sanitizedCssCache[filePath] : null);
@@ -2031,69 +2042,54 @@ ${webViewKeyBridgeScript(handlerName: 'onSpaceKey', keys: const <String>[' '])}
   window.fushiProgressDetails = function() {
     var r = window.fushiReader;
     if (!r) return '';
-    var p = r.calculateProgress();
-    var m = r.paginationMetrics;
-    var total = (m && m.totalChars) ? m.totalChars : 0;
-    // VN shell：整章正文被 detach 进游离的 sourceRoot，document 里只剩当前一屏的克隆，
-    // 下面的 createWalker() 兜底只会数到**本屏**字数（几十字），于是 round(p × 本屏字数)
-    // 恒为 0、progress 恒 0.0，Dart 侧去抖把每一次翻屏都当「没动」丢掉，charOffset
-    // 一次也落不了库——退出重开永远回到第 0 屏；打字渐显未完成时 walker 还会剔掉未揭示
-    // 节点让 total 归零、整段返空串。VN 在 initialize 里已算好章级 totalChapterChars
-    // （contentStream.totalStudyChars），与分页 shell 的 paginationMetrics.totalChars
-    // 同口径，这里直接用它，walker 只留给真没有章级计数的 shell。
-    if (total <= 0 && typeof r.totalChapterChars === 'number' && r.totalChapterChars > 0) {
-      total = r.totalChapterChars;
+    var _memoActive = typeof r._charsBeforeEdge === 'function';
+    if (_memoActive) {
+      r._memoBeforeStart = -1;
+      r._memoBeforeStartActive = true;
     }
-    // BUG-2903：连续 shell 的章总字数来自缓存的章内文本索引，滚动中逐帧回报不再全章 walk。
-    if (total <= 0 && typeof r.chapterCharTotal === 'function') {
-      total = r.chapterCharTotal();
+    try {
+      var p = r.calculateProgress();
+      var m = r.paginationMetrics;
+      var total = (m && m.totalChars) ? m.totalChars : 0;
+      if (total <= 0 && typeof r.totalChapterChars === 'number' && r.totalChapterChars > 0) {
+        total = r.totalChapterChars;
+      }
+      // BUG-2903：连续 shell 的章总字数来自缓存的章内文本索引，滚动中逐帧回报不再全章 walk。
+      if (total <= 0 && typeof r.chapterCharTotal === 'function') {
+        total = r.chapterCharTotal();
+      }
+      if (total <= 0 && r.createWalker) {
+        var walker = r.createWalker();
+        var node;
+        total = 0;
+        while (node = walker.nextNode()) total += r.countChars(node.textContent);
+      }
+      if (total <= 0) {
+        var mediaAtEnd = typeof r.isAtEnd === 'function' && r.isAtEnd();
+        return mediaAtEnd ? '1,1,-1' : '';
+      }
+      var off = (typeof r.getFirstVisibleCharOffset === 'function')
+          ? r.getFirstVisibleCharOffset() : -1;
+      var atEnd = typeof r.isAtEnd === 'function' && r.isAtEnd();
+      var hasEnd = typeof r.getLastVisibleCharOffset === 'function';
+      var end = hasEnd ? r.getLastVisibleCharOffset(off) : -1;
+      if (atEnd && end >= 0) end = total;
+      var read = atEnd ? total : Math.round(p * total);
+      var held = typeof r.heldReadingAnchorCharOffset === 'function'
+          ? r.heldReadingAnchorCharOffset() : -1;
+      if (held >= 0 && held !== off && !atEnd) {
+        off = held;
+        read = typeof r.exploredCharsThroughCharOffset === 'function'
+            ? r.exploredCharsThroughCharOffset(held) : Math.min(held, total);
+        end = -1;
+      }
+      return read + ',' + total + ',' + off + (hasEnd ? ',' + end : '');
+    } finally {
+      if (_memoActive) {
+        r._memoBeforeStartActive = false;
+        r._memoBeforeStart = -1;
+      }
     }
-    if (total <= 0 && r.createWalker) {
-      var walker = r.createWalker();
-      var node;
-      total = 0;
-      while (node = walker.nextNode()) total += r.countChars(node.textContent);
-    }
-    // 纯图片章没有可匹配字符，但可能仍有多张分页图片。只有真实到达该章物理末端时
-    // 才返回一个合成的 1/1 完成快照；中间图片页继续返空，由现有图片进度 UI 兜底，
-    // 避免一进纯图片末章就提前标完。
-    if (total <= 0) {
-      var mediaAtEnd = typeof r.isAtEnd === 'function' && r.isAtEnd();
-      return mediaAtEnd ? '1,1,-1' : '';
-    }
-    // BUG-162: 第三段 = section 内精确绝对字符偏移（视口首字符），落 DB char_offset
-    // 作退出再进的恢复锚（成熟 getFirstVisibleCharOffset/scrollToCharOffset 路径）。
-    // caretRangeFromPoint 失败时返 -1 → Dart 当「无精确偏移」回退分数。
-    var off = (typeof r.getFirstVisibleCharOffset === 'function')
-        ? r.getFirstVisibleCharOffset() : -1;
-    // BUG-1241：阅读进度分数描述的是「视口首字符」，不是「是否到达末页」。
-    // 到达分页末页 / 连续物理末端 / VN 末屏时把持久分子钳到 total，使自动完成和
-    // 阅读统计都得到明确终态；中间页仍保留原字符级进度。
-    var atEnd = typeof r.isAtEnd === 'function' && r.isAtEnd();
-    // 第四段 = 当前可见字符区间的终点 end（半开 [start, end)，与第三段同口径），供
-    // 统计「翻走即计 + 覆盖并集」逐次采样记区间；atEnd 时钳到 total。三种 shell 都实现
-    // getLastVisibleCharOffset（分页版接受已算好的 start 免二次 caret）；没有该函数的
-    // reader（旧 shell / 测试桩）不追加第四段，Dart 解析按缺省 -1 处理。
-    // BUG-2492：第三段的 start 只保证「尽力」（分页版 caret 落插图 / 空行 / 章容器时走兜底），
-    // 是否真在本页由 getLastVisibleCharOffset(start) 校验（不在 → -1 → Dart 不 arrive）；
-    // atEnd 的 total 钳位必须在校验之后——末页起点错时 [假起点, total) 同样是整段幻象。
-    var hasEnd = typeof r.getLastVisibleCharOffset === 'function';
-    var end = hasEnd ? r.getLastVisibleCharOffset(off) : -1;
-    if (atEnd && end >= 0) end = total;
-    var read = atEnd ? total : Math.round(p * total);
-    // 分页持几何锚、而视口没从锚起（系统栏 / inset / 尺寸变化把页挪到了临时排版上）：
-    // 读到哪里以锚为准，落库的字符偏移与进度都报锚；这一页是几何补偿不是阅读，不报
-    // 可见终点（-1 = Dart 不 arrive）。安卓切后台时系统栏让排版在后台临时缩水，旧实现
-    // 把临时页首字落库，进程在后台被回收后重开就退到前一页（BUG-3446）。
-    var held = typeof r.heldReadingAnchorCharOffset === 'function'
-        ? r.heldReadingAnchorCharOffset() : -1;
-    if (held >= 0 && held !== off && !atEnd) {
-      off = held;
-      read = typeof r.exploredCharsThroughCharOffset === 'function'
-          ? r.exploredCharsThroughCharOffset(held) : Math.min(held, total);
-      end = -1;
-    }
-    return read + ',' + total + ',' + off + (hasEnd ? ',' + end : '');
   };
   // BUG-213: 章内原生滚动（连续模式 window 滚动 / 分页模式触摸/trackpad/键盘箭头
   // 落 body 的原生滚动）没有进度回传通道，进度条要等 10s 轮询或翻章才更新。这里给
@@ -2110,12 +2106,16 @@ ${webViewKeyBridgeScript(handlerName: 'onSpaceKey', keys: const <String>[' '])}
   (function() {
     var _progressScrollRaf = 0;
     var _progressScrollTimer = null;
+    var _lastScrollReportAt = 0;
+    var _progressScrollTrailing = false;
     // TODO-718（回退式根治·2026-06-25）：原 userDriven 时间戳打点整套已删——它喂的是 798
     // 启发式拦截器（已删），且真机恒真致拦截器失效、与原始 _reanchorPending 机制打架。
     // 抗自发 reflow 归零回到干净的源头屏蔽：reflow 归零的 scroll 在重锚期被 `_reanchorPending`
     // 旗在此 return 挡掉、永不回传落库（见下方）。无需再区分「是否用户驱动」。
     function _reportReaderScroll() {
       var r = window.fushiReader;
+      var force = _progressScrollTrailing === true;
+      _progressScrollTrailing = false;
       // TODO-151/164 / BUG-225 诊断：默认 off（C.debugLogging 由 DebugLogService
       // 下发），开了才打印。reanchorPending=true 会早返回不回传，
       // hasBridge=false 说明 callHandler 不可用——便于真机定位「滚动了但进度没动」哪一链断。
@@ -2129,8 +2129,16 @@ ${webViewKeyBridgeScript(handlerName: 'onSpaceKey', keys: const <String>[' '])}
       // 翻页动画回调未落位 / 拖动跟手中（scroll 停在两页之间）：不回传，落定时
       // _applyPageTurn 会主动补一发 onReaderScroll。
       if (r && typeof r.pageTurnBusy === 'function' && r.pageTurnBusy()) return;
+      // Leading + trailing 120ms throttle in continuous mode: the first scroll
+      // after rest reports immediately (0ms), intermediate rAFs during an
+      // active fling are throttled to ~120ms, and the trailing timer guarantees
+      // the exact resting position is delivered when scrolling stops.
+      var isContinuous = !!(r && typeof r._charsBeforeEdge === 'function');
+      var now = Date.now();
+      if (isContinuous && !force && (now - _lastScrollReportAt) < 120) return;
+      _lastScrollReportAt = now;
       if (window.flutter_inappwebview && window.flutter_inappwebview.callHandler) {
-        window.flutter_inappwebview.callHandler('onReaderScroll');
+        window.flutter_inappwebview.callHandler('onReaderScroll', force);
       }
     }
     function _onReaderScrollEvent() {
@@ -2147,6 +2155,7 @@ ${webViewKeyBridgeScript(handlerName: 'onSpaceKey', keys: const <String>[' '])}
       if (_progressScrollTimer) clearTimeout(_progressScrollTimer);
       _progressScrollTimer = setTimeout(function() {
         _progressScrollTimer = null;
+        _progressScrollTrailing = true;
         _reportReaderScroll();
       }, 120);
     }
@@ -2646,7 +2655,12 @@ updateLive: function(patch) {
         // 未就绪一律不触发（JS 侧已抑制 _reanchorPending 重锚瞬态）。
         controller.addJavaScriptHandler(
           handlerName: 'onReaderScroll',
-          callback: (_) => _handleReaderScroll(),
+          callback: (List<dynamic> args) {
+            if (args.isNotEmpty && args.first == true) {
+              _scrollProgressTrailing = true;
+            }
+            _handleReaderScroll();
+          },
         );
 
         // 墨水屏「每 N 页全刷」：连续模式每滚过一屏回传一次（JS `_noteEinkScroll`）。

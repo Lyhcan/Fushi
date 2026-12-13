@@ -649,6 +649,10 @@ extension _ReaderLyrics on _ReaderFushiPageState {
         onAutoStart: _onStudyClockAutoStartOnTurn,
       );
       _progressCurrentChars = range.$1;
+      _progress.notifyProgressUpdated(
+        notifyExact: true,
+        hasVisibleProgressUi: true,
+      );
     }
     _syncPositionFromCurrentCue();
   }

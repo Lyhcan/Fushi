@@ -4552,6 +4552,10 @@ $kSentenceAudioRubyGapJs
   // 量 O(log n) 个节点的几何，取代逐节点全章累加。无几何的节点（display:none 等）
   // 借其后最近一个有几何的节点判边。
   _charsBeforeEdge: function(vertical, edge) {
+    if (edge === undefined && this._memoBeforeStartActive === true &&
+        this._memoBeforeStart >= 0 && this._memoBeforeStartVertical === vertical) {
+      return this._memoBeforeStart;
+    }
     var index = this._textIndex();
     var nodes = index.nodes;
     var n = nodes.length;
@@ -4567,13 +4571,21 @@ $kSentenceAudioRubyGapJs
       if (side === null || side >= 0) hi = mid;
       else lo = j + 1;
     }
-    if (lo >= n) return index.total;
-    var explored = index.starts[lo];
-    for (var k = lo; k < n; k++) {
-      var kSide = this._textNodeEdgeSide(nodes[k], vertical, probeEdge);
-      if (kSide === null) continue;
-      if (kSide > 0) break;
-      explored += this.countCharsBeforeViewport(nodes[k], vertical, edge);
+    var explored;
+    if (lo >= n) {
+      explored = index.total;
+    } else {
+      explored = index.starts[lo];
+      for (var k = lo; k < n; k++) {
+        var kSide = this._textNodeEdgeSide(nodes[k], vertical, probeEdge);
+        if (kSide === null) continue;
+        if (kSide > 0) break;
+        explored += this.countCharsBeforeViewport(nodes[k], vertical, edge);
+      }
+    }
+    if (edge === undefined && this._memoBeforeStartActive === true) {
+      this._memoBeforeStart = explored;
+      this._memoBeforeStartVertical = vertical;
     }
     return explored;
   },

@@ -2,10 +2,13 @@
 ///
 /// 从 `_ReaderFushiPageState` 抽出（页面保留同名转发 getter/setter），把「本章已读 /
 /// 本章总数 / 剩余字数」这类派生量收进一处，状态行、统计浮层、预计读完共用同一套
-/// 算法，不再各自从四个裸字段里拼。纯 Dart，可单测。
+/// 算法，不再各自从四个裸字段里拼。继承 [ChangeNotifier] 以便进度微组件独立局部刷新，
+/// 避免滚动中触发整页 `setState`。
 library;
 
-class ReaderProgressState {
+import 'package:flutter/foundation.dart';
+
+class ReaderProgressState extends ChangeNotifier {
   /// 全书已读字数（进度条分子）；未测得时 null。
   int? currentChars;
 
@@ -17,6 +20,80 @@ class ReaderProgressState {
 
   /// 每章之前的累计字数前缀（`cumulative[i]` = 第 i 章之前所有章字数之和）。
   List<int> chapterCumulativeChars = <int>[];
+
+  /// Visual step threshold (~0.2% of book) used during active continuous scroll
+  /// when only the thin edge indicator is visible, avoiding redundant layer
+  /// repaints for sub-pixel progress deltas.
+  static const double visualStepThreshold = 0.002;
+
+  int? _lastNotifiedCurrentChars;
+  int? _lastNotifiedTotalChars;
+  double? _lastNotifiedRatio;
+  bool _lastNotifiedExact = true;
+
+  double? _currentRatio() {
+    final int? current = currentChars;
+    final int? total = totalChars;
+    if (current == null || total == null || total <= 0) return null;
+    return (current / total).clamp(0.0, 1.0);
+  }
+
+  /// Notifies subscribed progress widgets after [currentChars] / [totalChars] are updated.
+  ///
+  /// When [hasVisibleProgressUi] is false, suppresses notifications while keeping
+  /// the exact char counts in memory and marks [_lastNotifiedExact] false so the
+  /// exact state can be flushed when chrome opens or scrolling stops.
+  /// When [notifyExact] is false (active continuous scroll with chrome hidden),
+  /// notifications are visually quantized to [visualStepThreshold].
+  void notifyProgressUpdated({
+    required bool notifyExact,
+    required bool hasVisibleProgressUi,
+  }) {
+    final bool changed =
+        _lastNotifiedCurrentChars != currentChars ||
+        _lastNotifiedTotalChars != totalChars;
+    final double? ratio = _currentRatio();
+    if (!hasVisibleProgressUi) {
+      if (changed) _lastNotifiedExact = false;
+      return;
+    }
+    if (notifyExact) {
+      if (changed || !_lastNotifiedExact) {
+        _lastNotifiedCurrentChars = currentChars;
+        _lastNotifiedTotalChars = totalChars;
+        _lastNotifiedRatio = ratio;
+        _lastNotifiedExact = true;
+        notifyListeners();
+      }
+      return;
+    }
+    final bool crossedStep =
+        _lastNotifiedRatio == null ||
+        ratio == null ||
+        (ratio - _lastNotifiedRatio!).abs() >= visualStepThreshold;
+    if (crossedStep) {
+      _lastNotifiedCurrentChars = currentChars;
+      _lastNotifiedTotalChars = totalChars;
+      _lastNotifiedRatio = ratio;
+      _lastNotifiedExact = true;
+      notifyListeners();
+    } else if (changed) {
+      _lastNotifiedExact = false;
+    }
+  }
+
+  /// Flushes an exact notification if an earlier update was deferred or quantized.
+  void flushExactIfPending() {
+    final bool changed =
+        _lastNotifiedCurrentChars != currentChars ||
+        _lastNotifiedTotalChars != totalChars;
+    if (_lastNotifiedExact && !changed) return;
+    _lastNotifiedCurrentChars = currentChars;
+    _lastNotifiedTotalChars = totalChars;
+    _lastNotifiedRatio = _currentRatio();
+    _lastNotifiedExact = true;
+    notifyListeners();
+  }
 
   /// 落定每章字数并重建累计前缀（与旧 `_applyCharCounts` 同一算法）。
   void applyChapterCharCounts(List<int> counts) {

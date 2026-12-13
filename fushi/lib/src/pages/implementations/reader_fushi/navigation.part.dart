@@ -392,6 +392,7 @@ extension _ReaderNavigation on _ReaderFushiPageState {
       );
     }
     if (!allowed) {
+      _scrollProgressTrailing = false;
       return;
     }
     _refreshProgressFromScroll();
@@ -405,14 +406,19 @@ extension _ReaderNavigation on _ReaderFushiPageState {
     // v92 阅读空闲门：滚动 / 翻页回传 = 用户输入（听书自动翻页也经此），喂时钟。
     // 10s 进度轮询走 [_refreshProgress] 不经这里，不会把挂机伪装成输入。
     _studyClock?.touch();
+    _scrollIdleFlushTimer?.cancel();
+    _scrollIdleFlushTimer = Timer(const Duration(milliseconds: 180), () {
+      _scrollIdleFlushTimer = null;
+      if (mounted) _progress.flushExactIfPending();
+    });
     if (_scrollProgressInFlight) {
       _scrollProgressPending = true;
       return;
     }
-    // 卡死修复：时间节流（对齐 hoshi 安卓 CONTINUOUS_PROGRESS_THROTTLE_MS=50ms）。距上次刷新
-    // 不足节流窗口时，只安排一个尾沿刷新合并高频滚动回传，不背靠背全文重算 calculateProgress
+    // 卡死修复：时间节流（连续滚动 120ms / 分页 50ms）。距上次刷新不足节流窗口时，
+    // 只安排一个尾沿刷新合并高频滚动回传，不背靠背全文重算 calculateProgress
     // （遍历整章 15 万字 DOM）。尾沿保证停止后的最终位置一定被刷到。
-    const int throttleMs = 50;
+    final int throttleMs = _settings?.isContinuousMode == true ? 120 : 50;
     final DateTime now = DateTime.now();
     final DateTime? last = _lastScrollProgressAt;
     if (last != null) {
@@ -432,6 +438,9 @@ extension _ReaderNavigation on _ReaderFushiPageState {
     _scrollProgressThrottleTimer = null;
     _lastScrollProgressAt = now;
     _scrollProgressInFlight = true;
+    final bool isTrailing = _scrollProgressTrailing;
+    _scrollProgressTrailing = false;
+    _refreshingFromActiveScroll = !isTrailing;
     // TODO-937：连续模式手动滚动后，在进度刷新落地的同一 50ms 节流相位补一次
     // _caretRefresh()，让字符级焦点环重锚到首个可见字符（详见
     // readerScrollCaretFollowAllowed 门控真值表 + _caretRefresh 文档）。
@@ -443,6 +452,7 @@ extension _ReaderNavigation on _ReaderFushiPageState {
       _caretRefresh();
     }
     _refreshProgress().whenComplete(() {
+      _refreshingFromActiveScroll = false;
       _scrollProgressInFlight = false;
       if (_scrollProgressPending && mounted) {
         _scrollProgressPending = false;
@@ -1404,6 +1414,8 @@ extension _ReaderNavigation on _ReaderFushiPageState {
   }
 
   Future<void> _refreshProgress() async {
+    final bool fromActiveScroll = _refreshingFromActiveScroll;
+    _refreshingFromActiveScroll = false;
     // BUG-2207：恢复在飞（含 _reloadWithCurrentSettings 的整章重载）期间不采样——
     // 10s 轮询不受 readerScrollProgressRefreshAllowed 门控，重载中 JS 的瞬态 atEnd /
     // 章末 progress 会把「旧位置 → 章末」整段计成本次读到的新字数。恢复完成
@@ -1528,12 +1540,32 @@ extension _ReaderNavigation on _ReaderFushiPageState {
       // 重锚，先下发含 18px 顶部预留的新 inset、再把阅读位置滚回（连续模式裸改 inset 会 reflow 归零
       // 弹回章首，分页模式 JS 侧整体 no-op）。只在上升沿补推，避免每次进度刷新都重推 inset 抖动。
       final bool topProgressWasShown = _showTopProgress;
+      final bool edgeLineWasShown = _progressEdgeLineShouldPaint;
+      final bool isActiveContinuousScroll =
+          fromActiveScroll && _settings?.isContinuousMode == true;
+      final bool numericProgressVisible =
+          _statusFooterShouldPaint ||
+          _topProgressShouldPaint ||
+          _bottomBarShouldPaint;
+      final bool hasVisibleProgressUi =
+          numericProgressVisible || _progressEdgeLineShouldPaint;
+      final bool notifyExact =
+          !isActiveContinuousScroll || numericProgressVisible;
       if (_progressCurrentChars != absoluteChars ||
           _progressTotalChars != newTotal) {
-        _rebuild(() {
-          _progressCurrentChars = absoluteChars;
-          _progressTotalChars = newTotal;
-        });
+        _progressCurrentChars = absoluteChars;
+        _progressTotalChars = newTotal;
+        _progress.notifyProgressUpdated(
+          notifyExact: notifyExact,
+          hasVisibleProgressUi:
+              hasVisibleProgressUi || !topProgressWasShown || !edgeLineWasShown,
+        );
+      } else if (notifyExact) {
+        _progress.flushExactIfPending();
+      }
+      if (topProgressWasShown != _showTopProgress ||
+          edgeLineWasShown != _progressEdgeLineShouldPaint) {
+        _rebuild(() {});
       }
       if (!topProgressWasShown && _showTopProgress) {
         unawaited(
@@ -1576,10 +1608,18 @@ extension _ReaderNavigation on _ReaderFushiPageState {
         _progressTotalChars == anchor.totalChars) {
       return;
     }
-    _rebuild(() {
-      _progressCurrentChars = anchor.currentChars;
-      _progressTotalChars = anchor.totalChars;
-    });
+    final bool topProgressWasShown = _showTopProgress;
+    final bool edgeLineWasShown = _progressEdgeLineShouldPaint;
+    _progressCurrentChars = anchor.currentChars;
+    _progressTotalChars = anchor.totalChars;
+    _progress.notifyProgressUpdated(
+      notifyExact: true,
+      hasVisibleProgressUi: true,
+    );
+    if (topProgressWasShown != _showTopProgress ||
+        edgeLineWasShown != _progressEdgeLineShouldPaint) {
+      _rebuild(() {});
+    }
   }
 
   Future<void> _syncPositionFromWebViewProgress() async {

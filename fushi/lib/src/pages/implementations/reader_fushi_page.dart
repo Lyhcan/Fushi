@@ -2210,7 +2210,14 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
     setState(fn);
   }
 
-  void _onChromeControllerChanged() => _rebuild(() {});
+  void _onChromeControllerChanged() {
+    if (_bottomBarShouldPaint ||
+        _statusFooterShouldPaint ||
+        _topProgressShouldPaint) {
+      _progress.flushExactIfPending();
+    }
+    _rebuild(() {});
+  }
 
   /// 偏好仓库任一键变了：只关心应用内悬浮球开关（见 [_syncToolbarsHidden]，
   /// 状态没变时它立即返回）。放在 State 本体而不是 part 的 extension 里：
@@ -2657,6 +2664,9 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
   // settle 尾沿把瞬态滚动量当真实滚动落库。与 B-4 判据正交、各自独立单测、禁互兜底。
   DateTime? _reanchorClearedAt;
   Timer? _scrollProgressThrottleTimer;
+  Timer? _scrollIdleFlushTimer;
+  bool _scrollProgressTrailing = false;
+  bool _refreshingFromActiveScroll = false;
   Timer? _contentReadyTimer;
   // BUG-438 / TODO-889：内容就绪兜底超时的 wall-clock 绝对截止时刻。手柄连/断
   // inset 抖动反复触发 _beginNavigation → _startContentReadyTimeout 重复武装时，
@@ -3933,9 +3943,23 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
           ? _chapterCumulativeChars.last + _chapterCharCounts.last
           : 0;
       if (newTotal > 0 && _progressTotalChars != newTotal) {
-        setState(() {
-          _progressTotalChars = newTotal;
-        });
+        final bool topProgressWasShown = _showTopProgress;
+        final bool edgeLineWasShown = _progressEdgeLineShouldPaint;
+        _progressTotalChars = newTotal;
+        _progress.notifyProgressUpdated(
+          notifyExact: true,
+          hasVisibleProgressUi:
+              _statusFooterShouldPaint ||
+              _topProgressShouldPaint ||
+              _bottomBarShouldPaint ||
+              _progressEdgeLineShouldPaint ||
+              !topProgressWasShown ||
+              !edgeLineWasShown,
+        );
+        if (topProgressWasShown != _showTopProgress ||
+            edgeLineWasShown != _progressEdgeLineShouldPaint) {
+          setState(() {});
+        }
       }
     }
   }
@@ -4377,6 +4401,7 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
     _revealProgressRefreshTimer?.cancel();
     _saveDebounce?.cancel();
     _scrollProgressThrottleTimer?.cancel();
+    _scrollIdleFlushTimer?.cancel();
     _contentReadyTimer?.cancel();
     _contentReadyDeadline = null;
     final MemoryImage? chapterTransitionSnapshot = _chapterTransitionSnapshot;
@@ -4436,6 +4461,7 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
     _focusNode.dispose();
     _chromeFocusScope.dispose();
     _popupHeaderScope.dispose();
+    _progress.dispose();
     unawaited(setScreenWakelock(enable: false, source: 'reader dispose'));
     super.dispose();
   }

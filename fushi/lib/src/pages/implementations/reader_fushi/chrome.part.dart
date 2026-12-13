@@ -3852,35 +3852,43 @@ extension _ReaderChrome on _ReaderFushiPageState {
   /// 读数行本体。屏底独立成行（[_buildStatusFooter]）与并进底栏遮罩最底部
   /// （[_wrapBottomChromeBar]，[_statusFooterInBottomBar]）两处共用同一份，
   /// 差别只有贴右 / 居中。
-  Widget _buildStatusFooterRow({required bool centered}) => ReaderStatusFooter(
-    key: const ValueKey<String>('fushi_status_footer'),
-    bottomInset: _stableBottomInset,
-    centered: centered,
-    sessionTotals: _readingSessionTotals,
-    currentChars: _progressCurrentChars,
-    totalChars: _progressTotalChars,
-    showTimer: ReaderFushiSource.instance.showReadingTimer,
-    showProgress: ReaderFushiSource.instance.showTopProgressBar,
-    showChars: ReaderFushiSource.instance.showSessionChars,
-    showSpeed: ReaderFushiSource.instance.showCharsPerHour,
-    textColor: _themeTextColor(),
-    // 悬浮工具栏样式：读数是一枚浮在正文上的小胶囊（与悬浮工具栏同色），整条
-    // 带透明，竖排 / 横排都没有实体底栏。
-    backgroundColor: _floatingToolbars
-        ? _floatingToolbarColors().container!
-        : _chromeSurfaceColor(),
-    floating: _floatingToolbars,
-    resting: readerStatusFooterResting(
-      floating: _bottomBarFloating,
-      persistent: _statusFooterPersistent,
-      transientVisible: _chromeTransientVisible,
-    ),
-    onTap: _anyChromeFloating
-        ? () => _handleFloatingChromeReveal()
-        : _toggleChrome,
-    // 计时段 = 手动暂停 / 继续；字数 / 字每时 / 进度 = 打开统计浮层。
-    onTapTracker: _toggleStudyClockManualPause,
-    onTapProgress: _openReadingStatistics,
+  Widget _buildStatusFooterRow({required bool centered}) => ListenableBuilder(
+    listenable: _progress,
+    builder: (BuildContext context, _) {
+      if (!_statusFooterShouldPaint && !_bottomBarShouldPaint) {
+        return const SizedBox.shrink();
+      }
+      return ReaderStatusFooter(
+        key: const ValueKey<String>('fushi_status_footer'),
+        bottomInset: _stableBottomInset,
+        centered: centered,
+        sessionTotals: _readingSessionTotals,
+        currentChars: _progressCurrentChars,
+        totalChars: _progressTotalChars,
+        showTimer: ReaderFushiSource.instance.showReadingTimer,
+        showProgress: ReaderFushiSource.instance.showTopProgressBar,
+        showChars: ReaderFushiSource.instance.showSessionChars,
+        showSpeed: ReaderFushiSource.instance.showCharsPerHour,
+        textColor: _themeTextColor(),
+        // 悬浮工具栏样式：读数是一枚浮在正文上的小胶囊（与悬浮工具栏同色），整条
+        // 带透明，竖排 / 横排都没有实体底栏。
+        backgroundColor: _floatingToolbars
+            ? _floatingToolbarColors().container!
+            : _chromeSurfaceColor(),
+        floating: _floatingToolbars,
+        resting: readerStatusFooterResting(
+          floating: _bottomBarFloating,
+          persistent: _statusFooterPersistent,
+          transientVisible: _chromeTransientVisible,
+        ),
+        onTap: _anyChromeFloating
+            ? () => _handleFloatingChromeReveal()
+            : _toggleChrome,
+        // 计时段 = 手动暂停 / 继续；字数 / 字每时 / 进度 = 打开统计浮层。
+        onTapTracker: _toggleStudyClockManualPause,
+        onTapProgress: _openReadingStatistics,
+      );
+    },
   );
 
   /// 悬浮态状态行收起后留在屏底的细进度线（[ReaderProgressEdgeLine]）：
@@ -3888,10 +3896,21 @@ extension _ReaderChrome on _ReaderFushiPageState {
   /// [readerProgressEdgeLineVisible]）。
   Widget _buildProgressEdgeLine() {
     if (!_progressEdgeLineShouldPaint) return const SizedBox.shrink();
-    final double ratio = readerProgressRatio(
-      current: _progressCurrentChars,
-      total: _progressTotalChars,
-    )!;
+    final Widget progressLine = ListenableBuilder(
+      listenable: _progress,
+      builder: (BuildContext context, _) {
+        final double? ratio = readerProgressRatio(
+          current: _progressCurrentChars,
+          total: _progressTotalChars,
+        );
+        if (ratio == null) return const SizedBox.shrink();
+        return ReaderProgressEdgeLine(
+          key: const ValueKey<String>('fushi_progress_edge_line'),
+          ratio: ratio,
+          color: _themeTextColor(),
+        );
+      },
+    );
     if (_floatingToolbars) {
       // 悬浮样式：不画整宽贴底线，改成屏底居中的一小段圆头进度（胶囊形）。
       return Positioned(
@@ -3907,11 +3926,7 @@ extension _ReaderChrome on _ReaderFushiPageState {
                   borderRadius: const BorderRadius.all(Radius.circular(2)),
                   child: ColoredBox(
                     color: _themeTextColor().withValues(alpha: 0.14),
-                    child: ReaderProgressEdgeLine(
-                      key: const ValueKey<String>('fushi_progress_edge_line'),
-                      ratio: ratio,
-                      color: _themeTextColor(),
-                    ),
+                    child: progressLine,
                   ),
                 ),
               ),
@@ -3925,13 +3940,7 @@ extension _ReaderChrome on _ReaderFushiPageState {
       right: MediaQuery.viewPaddingOf(context).right,
       bottom: 0,
       // BUG-1692 同款：排在 WebView 之后绘制的层自带 RepaintBoundary。
-      child: RepaintBoundary(
-        child: ReaderProgressEdgeLine(
-          key: const ValueKey<String>('fushi_progress_edge_line'),
-          ratio: ratio,
-          color: _themeTextColor(),
-        ),
-      ),
+      child: RepaintBoundary(child: progressLine),
     );
   }
 
@@ -3950,17 +3959,20 @@ extension _ReaderChrome on _ReaderFushiPageState {
       _progress.chapterCurrent(_readingChapter);
 
   /// 播放条右端的状态文字（与状态行同一套文案 / 同一读口），只在桌面端播放条可见时用。
-  Widget _buildBarStatusText() => ReaderStatusInline(
-    sessionTotals: _readingSessionTotals,
-    currentChars: _progressCurrentChars,
-    totalChars: _progressTotalChars,
-    showTimer: ReaderFushiSource.instance.showReadingTimer,
-    showProgress: ReaderFushiSource.instance.showTopProgressBar,
-    showChars: ReaderFushiSource.instance.showSessionChars,
-    showSpeed: ReaderFushiSource.instance.showCharsPerHour,
-    textColor: _themeTextColor(),
-    onToggleTimer: _toggleStudyClockManualPause,
-    onOpenStats: _openReadingStatistics,
+  Widget _buildBarStatusText() => ListenableBuilder(
+    listenable: _progress,
+    builder: (BuildContext context, _) => ReaderStatusInline(
+      sessionTotals: _readingSessionTotals,
+      currentChars: _progressCurrentChars,
+      totalChars: _progressTotalChars,
+      showTimer: ReaderFushiSource.instance.showReadingTimer,
+      showProgress: ReaderFushiSource.instance.showTopProgressBar,
+      showChars: ReaderFushiSource.instance.showSessionChars,
+      showSpeed: ReaderFushiSource.instance.showCharsPerHour,
+      textColor: _themeTextColor(),
+      onToggleTimer: _toggleStudyClockManualPause,
+      onOpenStats: _openReadingStatistics,
+    ),
   );
 
   /// 状态行左侧的会话累计读口：账只在 [StudyClock] 一本（v92 纪律），时钟未建
@@ -3977,10 +3989,6 @@ extension _ReaderChrome on _ReaderFushiPageState {
       return const SizedBox.shrink();
     }
 
-    final double ratio = (_progressCurrentChars! / _progressTotalChars!).clamp(
-      0.0,
-      1.0,
-    );
     final Color infoColor = _themeTextColor();
     final String position = ReaderFushiSource.instance.topProgressPosition;
 
@@ -4007,15 +4015,26 @@ extension _ReaderChrome on _ReaderFushiPageState {
     //    (penetration guard).
     //  - No Focus/canRequestFocus wrapper: this stays a pure pointer surface and
     //    must never enter the focus-traversal pool (TODO-700 invariant).
-    final Text label = Text(
-      '$_progressCurrentChars / $_progressTotalChars'
-      '  ${(ratio * 100).toStringAsFixed(2)}%',
-      key: const ValueKey<String>('fushi_progress'),
-      style: TextStyle(
-        fontSize: _ReaderFushiPageState._infoFontSize,
-        color: infoColor,
-      ),
-      textAlign: readerTopProgressTextAlign(position),
+    final Widget label = ListenableBuilder(
+      listenable: _progress,
+      builder: (BuildContext context, _) {
+        final int? cur = _progressCurrentChars;
+        final int? tot = _progressTotalChars;
+        final double ratio = (cur != null && tot != null && tot > 0)
+            ? (cur / tot).clamp(0.0, 1.0)
+            : 0.0;
+        return Text(
+          cur != null && tot != null
+              ? '$cur / $tot  ${(ratio * 100).toStringAsFixed(2)}%'
+              : '',
+          key: const ValueKey<String>('fushi_progress'),
+          style: TextStyle(
+            fontSize: _ReaderFushiPageState._infoFontSize,
+            color: infoColor,
+          ),
+          textAlign: readerTopProgressTextAlign(position),
+        );
+      },
     );
 
     // BUG-887：仅悬浮态套毛玻璃；挤压态是纯文字，无背景无模糊（见上方 frostedFill

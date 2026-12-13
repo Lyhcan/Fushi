@@ -301,9 +301,10 @@ ReaderStatusReadoutTexts readerStatusReadoutTexts({
 }) {
   final bool compact =
       density.index >= ReaderStatusReadoutDensity.compact.index;
-  final NumberFormat format = compact
-      ? NumberFormat.compact(locale: locale)
-      : NumberFormat.decimalPattern(locale);
+  final NumberFormat format = _cachedNumberFormat(
+    locale: locale,
+    compact: compact,
+  );
   final bool labeled = density == ReaderStatusReadoutDensity.labeled;
   final int cph = readingCharsPerHour(
     chars: totals.chars,
@@ -1000,6 +1001,21 @@ class ReaderStatusReadouts extends StatelessWidget {
       child: row,
     );
   }
+}
+
+final Map<String, NumberFormat> _numberFormatCache = <String, NumberFormat>{};
+
+NumberFormat _cachedNumberFormat({
+  required String locale,
+  required bool compact,
+}) {
+  final String key = compact ? 'c:$locale' : 'd:$locale';
+  return _numberFormatCache.putIfAbsent(
+    key,
+    () => compact
+        ? NumberFormat.compact(locale: locale)
+        : NumberFormat.decimalPattern(locale),
+  );
 }
 
 /// 数字格式用的 locale：跟随界面语言（`1,284` / `1.2万`）；intl 不认识的退回 en。
