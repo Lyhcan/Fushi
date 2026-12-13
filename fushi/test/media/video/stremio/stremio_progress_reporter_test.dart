@@ -33,26 +33,29 @@ void main() {
     gate = null;
   });
 
-  test('first tick is sent at once, later ticks wait for the interval', () async {
-    final StremioProgressReporter r = make();
-    r.noteDuration('v', 100000);
-    r.note('v', 6000);
-    await Future<void>.delayed(Duration.zero);
-    expect(sent.map((s) => s.sample.positionMs), <int>[6000]);
+  test(
+    'first tick is sent at once, later ticks wait for the interval',
+    () async {
+      final StremioProgressReporter r = make();
+      r.noteDuration('v', 100000);
+      r.note('v', 6000);
+      await Future<void>.delayed(Duration.zero);
+      expect(sent.map((s) => s.sample.positionMs), <int>[6000]);
 
-    for (int i = 1; i < 15; i++) {
+      for (int i = 1; i < 15; i++) {
+        clock = clock.add(const Duration(seconds: 1));
+        r.note('v', 6000 + i * 1000);
+      }
+      await Future<void>.delayed(Duration.zero);
+      expect(sent, hasLength(1), reason: 'throttled inside the interval');
+
       clock = clock.add(const Duration(seconds: 1));
-      r.note('v', 6000 + i * 1000);
-    }
-    await Future<void>.delayed(Duration.zero);
-    expect(sent, hasLength(1), reason: 'throttled inside the interval');
-
-    clock = clock.add(const Duration(seconds: 1));
-    r.note('v', 22000);
-    await Future<void>.delayed(Duration.zero);
-    expect(sent.map((s) => s.sample.positionMs), <int>[6000, 22000]);
-    expect(sent.every((s) => !s.flush), isTrue);
-  });
+      r.note('v', 22000);
+      await Future<void>.delayed(Duration.zero);
+      expect(sent.map((s) => s.sample.positionMs), <int>[6000, 22000]);
+      expect(sent.every((s) => !s.flush), isTrue);
+    },
+  );
 
   test('nothing is sent before a positive duration is known', () async {
     final StremioProgressReporter r = make();
@@ -70,17 +73,20 @@ void main() {
     expect(sent.single.sample.durationMs, 50000);
   });
 
-  test('flush writes the final position even inside the throttle window', () async {
-    final StremioProgressReporter r = make();
-    r.noteDuration('v', 100000);
-    r.note('v', 8000);
-    await Future<void>.delayed(Duration.zero);
-    clock = clock.add(const Duration(seconds: 2));
-    await r.flush('v', positionMs: 12345);
-    expect(sent, hasLength(2));
-    expect(sent.last.flush, isTrue);
-    expect(sent.last.sample.positionMs, 12345);
-  });
+  test(
+    'flush writes the final position even inside the throttle window',
+    () async {
+      final StremioProgressReporter r = make();
+      r.noteDuration('v', 100000);
+      r.note('v', 8000);
+      await Future<void>.delayed(Duration.zero);
+      clock = clock.add(const Duration(seconds: 2));
+      await r.flush('v', positionMs: 12345);
+      expect(sent, hasLength(2));
+      expect(sent.last.flush, isTrue);
+      expect(sent.last.sample.positionMs, 12345);
+    },
+  );
 
   test('position is clamped into [0, duration]', () async {
     final StremioProgressReporter r = make();
@@ -91,29 +97,32 @@ void main() {
     expect(sent.last.sample.positionMs, 0);
   });
 
-  test('a tick during an in-flight send is dropped, flush waits for it', () async {
-    final Completer<void> release = Completer<void>();
-    gate = release;
-    final StremioProgressReporter r = make(onSend: () => gate!.future);
-    r.noteDuration('v', 100000);
-    r.note('v', 7000);
-    await Future<void>.delayed(Duration.zero);
-    expect(sent, hasLength(1));
+  test(
+    'a tick during an in-flight send is dropped, flush waits for it',
+    () async {
+      final Completer<void> release = Completer<void>();
+      gate = release;
+      final StremioProgressReporter r = make(onSend: () => gate!.future);
+      r.noteDuration('v', 100000);
+      r.note('v', 7000);
+      await Future<void>.delayed(Duration.zero);
+      expect(sent, hasLength(1));
 
-    clock = clock.add(const Duration(seconds: 20));
-    r.note('v', 27000);
-    await Future<void>.delayed(Duration.zero);
-    expect(sent, hasLength(1), reason: 'no overlapping sends');
+      clock = clock.add(const Duration(seconds: 20));
+      r.note('v', 27000);
+      await Future<void>.delayed(Duration.zero);
+      expect(sent, hasLength(1), reason: 'no overlapping sends');
 
-    final Future<void> flushed = r.flush('v', positionMs: 30000);
-    await Future<void>.delayed(Duration.zero);
-    expect(sent, hasLength(1), reason: 'flush waits for the running send');
-    release.complete();
-    await flushed;
-    expect(sent, hasLength(2));
-    expect(sent.last.flush, isTrue);
-    expect(sent.last.sample.positionMs, 30000);
-  });
+      final Future<void> flushed = r.flush('v', positionMs: 30000);
+      await Future<void>.delayed(Duration.zero);
+      expect(sent, hasLength(1), reason: 'flush waits for the running send');
+      release.complete();
+      await flushed;
+      expect(sent, hasLength(2));
+      expect(sent.last.flush, isTrue);
+      expect(sent.last.sample.positionMs, 30000);
+    },
+  );
 
   test('transport errors are reported, never thrown', () async {
     final StremioProgressReporter r = StremioProgressReporter(

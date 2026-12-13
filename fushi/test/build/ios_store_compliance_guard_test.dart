@@ -870,7 +870,9 @@ void main() {
       );
       expect(
         sources,
-        contains('OnlineSourcesDomain.video=>isVideoOnlineSourcesAvailable,'),
+        contains(
+          'OnlineSourcesDomain.video=>isVideoOnlineSourcesAvailable||isStremioSourcesAvailable,',
+        ),
         reason: '浏览页签是否出现视频域也问同一道门。',
       );
       expect(
@@ -1395,7 +1397,9 @@ void main() {
       final String gate = compactCode(read('$dir/stremio_gate.dart'));
       expect(
         gate,
-        contains("constboolkStremioBuildEnabled=bool.fromEnvironment('FUSHI_STREMIO');"),
+        contains(
+          "constboolkStremioBuildEnabled=bool.fromEnvironment('FUSHI_STREMIO');",
+        ),
       );
       expect(
         gate,
@@ -1453,7 +1457,8 @@ void main() {
         'lib',
       ).listSync(recursive: true)) {
         if (e is! File || !e.path.endsWith('.dart')) continue;
-        if (e.path.contains('/media/video/stremio/')) continue;
+        if (e.path.replaceAll('\\', '/').contains('/media/video/stremio/'))
+          continue;
         final String code = compactCode(e.readAsStringSync());
         if (code.contains('package:fushi_stremio') ||
             code.contains('StremioClient(')) {

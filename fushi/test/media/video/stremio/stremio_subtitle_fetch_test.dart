@@ -57,8 +57,10 @@ void main() {
 
   test('writes the body and creates missing parent directories', () async {
     final MockClient client = MockClient.streaming(
-      (http.BaseRequest request, http.ByteStream body) async =>
-          reply(200, body: utf8.encode('1\n00:00:01,000 --> 00:00:02,000\nhi\n')),
+      (http.BaseRequest request, http.ByteStream body) async => reply(
+        200,
+        body: utf8.encode('1\n00:00:01,000 --> 00:00:02,000\nhi\n'),
+      ),
     );
     await fetch(client);
     expect(await dest.readAsString(), contains('hi'));

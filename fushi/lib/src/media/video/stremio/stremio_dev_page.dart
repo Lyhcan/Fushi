@@ -82,6 +82,9 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage> {
   String? _error;
   Future<void> Function()? _retry;
 
+  /// Last account state seen, to drop browse results when it changes.
+  bool _wasAuthenticated = false;
+
   final TextEditingController _email = TextEditingController();
   final TextEditingController _password = TextEditingController();
   final TextEditingController _manifest = TextEditingController();
@@ -90,6 +93,7 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage> {
   StremioCatalog? _catalog;
   List<MediaItem> _results = const <MediaItem>[];
   bool _hasMore = false;
+  String? _genre;
 
   @override
   void initState() {
@@ -110,10 +114,12 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage> {
     _client = client;
     _events = client.events.listen(_onEvent);
     await _run(client.initialize);
+    _syncBrowseWithCore();
   }
 
   void _onEvent(StremioEvent event) {
     if (!mounted) return;
+    _syncBrowseWithCore();
     setState(() {
       _coreLoading = event.loading;
       final String? error = event.error;
@@ -131,8 +137,63 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage> {
     });
   }
 
-  /// Runs [action], showing a retryable, value-free error on failure.
-  Future<void> _run(Future<void> Function() action) async {
+  /// Drops browse results that no longer belong to the core's state: after an
+  /// account change (sign in/out, expired session) everything, otherwise only
+  /// a catalog that was uninstalled with its addon.
+  void _syncBrowseWithCore() {
+    final StremioClient? client = _client;
+    if (client == null || !mounted) return;
+    final bool authenticated = client.authenticated;
+    final StremioCatalog? current = _catalog;
+    final StremioCatalog? live = current == null
+        ? null
+        : _liveCatalog(client, current);
+    if (authenticated != _wasAuthenticated ||
+        (current != null && live == null)) {
+      _wasAuthenticated = authenticated;
+      setState(_resetBrowse);
+      return;
+    }
+    if (live != null && !identical(live, current)) {
+      setState(() => _catalog = live);
+    }
+  }
+
+  /// The core's current instance of [catalog] (it is rebuilt on sync), or null.
+  static StremioCatalog? _liveCatalog(
+    StremioClient client,
+    StremioCatalog catalog,
+  ) {
+    for (final StremioCatalog candidate in client.catalogs) {
+      if (candidate.id == catalog.id &&
+          candidate.type == catalog.type &&
+          candidate.provider == catalog.provider) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+
+  /// Forgets the selected catalog, its genre, the search text and every result.
+  /// Call inside `setState`.
+  void _resetBrowse() {
+    _catalog = null;
+    _genre = null;
+    _results = const <MediaItem>[];
+    _hasMore = false;
+    _query.clear();
+  }
+
+  /// Runs [action], showing a value-free error on failure.
+  ///
+  /// With [retryable] the failed action stays reachable through a "Try again"
+  /// button, so the closure must never capture a secret: sign-in and addon
+  /// install pass `retryable: false`, and a failed attempt makes the user type
+  /// the value again.
+  Future<void> _run(
+    Future<void> Function() action, {
+    bool retryable = true,
+  }) async {
     if (!mounted) return;
     setState(() {
       _busy = true;
@@ -142,11 +203,14 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage> {
     try {
       await action();
     } on StremioException catch (e) {
-      _fail(StremioText.errorFor(e.code), retry: () => _run(action));
+      _fail(
+        StremioText.errorFor(e.code),
+        retry: retryable ? () => _run(action) : null,
+      );
     } on Object {
       _fail(
         StremioText.errorFor(StremioText.unexpected),
-        retry: () => _run(action),
+        retry: retryable ? () => _run(action) : null,
       );
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -174,9 +238,23 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage> {
     final String email = _email.text.trim();
     final String password = _password.text;
     if (email.isEmpty || password.isEmpty) return;
-    await _run(() => client.login(email, password));
-    // The password never outlives the attempt.
-    if (mounted) _password.clear();
+    // Not retryable: the closure would hold the password.
+    final Future<void> attempt = _run(
+      () => client.login(email, password),
+      retryable: false,
+    );
+    // The field is emptied as soon as the attempt is under way; the local
+    // `password` only lives until the request has been handed to the core.
+    _password.clear();
+    await attempt;
+    _syncBrowseWithCore();
+  }
+
+  Future<void> _signOut(StremioClient client) async {
+    await _run(client.logout);
+    if (!mounted) return;
+    _syncBrowseWithCore();
+    if (!client.authenticated) setState(_resetBrowse);
   }
 
   Future<void> _install(StremioClient client) async {
@@ -188,8 +266,16 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage> {
       _fail(StremioText.addonHttpsOnly);
       return;
     }
-    await _run(() => client.install(uri.toString()));
-    if (mounted && _error == null) _manifest.clear();
+    final String manifestUrl = uri.toString();
+    // Not retryable: the closure would hold the manifest URL, which may carry
+    // an addon access token.
+    final Future<void> attempt = _run(
+      () => client.install(manifestUrl),
+      retryable: false,
+    );
+    _manifest.clear();
+    await attempt;
+    _syncBrowseWithCore();
   }
 
   Future<void> _load(
@@ -200,19 +286,47 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage> {
     final StremioCatalog? target = catalog ?? _catalog;
     if (target == null) return;
     final String query = _query.text.trim();
+    // Another catalog starts without the previous one's genre, except where
+    // the catalog cannot be browsed without one.
+    final bool switching = catalog != null && !identical(catalog, _catalog);
+    final String? genre = _genreFor(target, switching ? null : _genre);
+    final int skip = more ? _results.length : 0;
     await _run(() async {
       final List<MediaItem> page = await client.browse(
         target,
         search: target.searchable && query.isNotEmpty ? query : null,
-        skip: more ? _results.length : 0,
+        genre: genre,
+        skip: skip,
       );
       if (!mounted) return;
       setState(() {
         _catalog = target;
+        _genre = genre;
         _results = more ? <MediaItem>[..._results, ...page] : page;
         _hasMore = target.paginated && page.isNotEmpty;
       });
     });
+  }
+
+  /// [wanted] if the catalog lists it; the first genre when the catalog
+  /// requires one; otherwise none.
+  static String? _genreFor(StremioCatalog catalog, String? wanted) {
+    final List<String> genres = catalog.genres;
+    if (wanted != null && genres.contains(wanted)) return wanted;
+    if (genres.isNotEmpty && catalog.requiredFilters.contains('genre')) {
+      return genres.first;
+    }
+    return null;
+  }
+
+  Future<void> _pickGenre(StremioClient client, String? genre) async {
+    final StremioCatalog? catalog = _catalog;
+    if (catalog == null) return;
+    final String? previous = _genre;
+    setState(() => _genre = genre);
+    await _load(client, more: false);
+    // A failed load keeps the results (and so the genre) of the last good one.
+    if (mounted && _error != null) setState(() => _genre = previous);
   }
 
   Future<void> _searchAll(StremioClient client) async {
@@ -223,6 +337,7 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage> {
       if (!mounted) return;
       setState(() {
         _catalog = null;
+        _genre = null;
         _results = found;
         _hasMore = false;
       });
@@ -346,7 +461,7 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage> {
         child: Align(
           alignment: Alignment.centerLeft,
           child: FushiOutlinedButton(
-            onPressed: _busy ? null : () => unawaited(_run(client.logout)),
+            onPressed: _busy ? null : () => unawaited(_signOut(client)),
             child: const Text(StremioText.signOut),
           ),
         ),
@@ -433,13 +548,15 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage> {
         if (catalogs.isEmpty) const Text(StremioText.catalogsEmpty),
         for (final StremioCatalog catalog in catalogs)
           FushiListItem(
-            selected: catalog == _catalog,
+            selected: identical(catalog, _catalog),
             title: Text(catalog.name),
             subtitle: Text('${catalog.provider} · ${catalog.type}'),
             onTap: _busy
                 ? null
                 : () => unawaited(_load(client, more: false, catalog: catalog)),
           ),
+        if (_catalog != null && _catalog!.genres.isNotEmpty)
+          _genrePicker(client, _catalog!),
         const SizedBox(height: 8),
         FushiTextField(
           controller: _query,
@@ -484,6 +601,41 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage> {
           ),
         const SizedBox(height: 8),
       ],
+    );
+  }
+
+  Widget _genrePicker(StremioClient client, StremioCatalog catalog) {
+    final bool required = catalog.requiredFilters.contains('genre');
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          const FushiSectionTitle(StremioText.genre),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              for (final String genre in catalog.genres)
+                if (genre == _genre)
+                  FushiFilledButton.tonal(
+                    // A required genre cannot be unselected, only replaced.
+                    onPressed: _busy || required
+                        ? null
+                        : () => unawaited(_pickGenre(client, null)),
+                    child: Text(genre),
+                  )
+                else
+                  FushiOutlinedButton(
+                    onPressed: _busy
+                        ? null
+                        : () => unawaited(_pickGenre(client, genre)),
+                    child: Text(genre),
+                  ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 
@@ -581,7 +733,7 @@ class _StremioItemPageState extends State<_StremioItemPage> {
 
   Future<void> _play(StremioVideo video) async {
     final StremioVideoClient videoClient = StremioVideoClient(
-      stremio: widget.client,
+      stremio: StremioClientPlayback(widget.client),
       item: _item,
     );
     final List<RemoteVideoInfo> members = videoClient.remoteVideos;

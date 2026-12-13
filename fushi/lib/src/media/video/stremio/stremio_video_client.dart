@@ -51,9 +51,55 @@ const int kStremioMaxSubtitleTracks = 48;
 String stremioPlayerVideoId(String type, String videoId) =>
     '$kStremioVideoIdPrefix$type:$videoId';
 
+/// The slice of the Stremio core that playback needs.
+///
+/// `StremioClient` is a `final class`, so it cannot be faked in tests; the video
+/// client depends on this interface instead and [StremioClientPlayback] adapts
+/// the real thing.
+abstract interface class StremioPlayback {
+  Future<List<StremioStream>> streams(String type, String videoId);
+  Future<List<StremioSubtitle>> subtitles(String type, String videoId);
+  Future<void> progress(
+    MediaItem item,
+    String videoId,
+    int positionMs,
+    int durationMs, {
+    bool flush = false,
+  });
+
+  /// The account library (resume points). Read-only snapshot.
+  List<LibraryEntry> get library;
+}
+
+/// [StremioPlayback] over the real [StremioClient].
+final class StremioClientPlayback implements StremioPlayback {
+  const StremioClientPlayback(this._client);
+
+  final StremioClient _client;
+
+  @override
+  Future<List<StremioStream>> streams(String type, String videoId) =>
+      _client.streams(type, videoId);
+
+  @override
+  Future<List<StremioSubtitle>> subtitles(String type, String videoId) =>
+      _client.subtitles(type, videoId);
+
+  @override
+  Future<void> progress(
+    MediaItem item,
+    String videoId,
+    int positionMs,
+    int durationMs, {
+    bool flush = false,
+  }) => _client.progress(item, videoId, positionMs, durationMs, flush: flush);
+
+  @override
+  List<LibraryEntry> get library => _client.library;
+}
+
 class StremioVideoClient
     implements
-        RemoteVideoClient,
         RemoteVideoStreamHeaders,
         RemoteVideoStreamVariants,
         RemoteVideoPlaybackSession,
@@ -62,7 +108,7 @@ class StremioVideoClient
         RemoteVideoCollectionIsWork,
         RemoteVideoClientConnections {
   StremioVideoClient({
-    required StremioClient stremio,
+    required StremioPlayback stremio,
     required this.item,
     http.Client? httpClient,
     StremioProgressReporter? reporter,
@@ -80,7 +126,7 @@ class StremioVideoClient
         );
   }
 
-  final StremioClient _stremio;
+  final StremioPlayback _stremio;
   final http.Client _http;
   final bool _ownsHttpClient;
   late final StremioProgressReporter _reporter;
@@ -234,7 +280,7 @@ class StremioVideoClient
     if (reuse) {
       resolved = _current!;
     } else {
-      final List<StremioStream> streams;
+      List<StremioStream> fetched;
       final List<StremioSubtitle> addonSubtitles;
       // Addon subtitles are fetched alongside the streams (they never throw, see
       // [_subtitlesOrEmpty]); awaited one after the other because
@@ -243,14 +289,23 @@ class StremioVideoClient
         video,
       );
       try {
-        streams = await _stremio.streams(item.type, video.id);
-        addonSubtitles = await subtitlesFuture;
+        fetched = await _stremio.streams(item.type, video.id);
       } on StremioException catch (e) {
-        throw RemoteVideoStreamRefusedException(
-          StremioText.errorFor(e.code),
-          e,
-        );
+        // Streams the title's own metadata already lists still play when the
+        // stream addons are unreachable.
+        if (video.streams.isEmpty) {
+          throw RemoteVideoStreamRefusedException(
+            StremioText.errorFor(e.code),
+            e,
+          );
+        }
+        fetched = const <StremioStream>[];
       }
+      addonSubtitles = await subtitlesFuture;
+      final List<StremioStream> streams = mergeStremioStreams(
+        video.streams,
+        fetched,
+      );
       resolved = _resolve(id, video, streams, addonSubtitles);
     }
 
@@ -327,7 +382,9 @@ class StremioVideoClient
       }
     }
     final List<_Candidate> candidates = <_Candidate>[...secure, ...cleartext];
-    Object failure = RemoteVideoStreamRefusedException(StremioText.streamNone);
+    Exception failure = RemoteVideoStreamRefusedException(
+      StremioText.streamNone,
+    );
     if (candidates.isEmpty) {
       final String? magnet = magnetStream == null
           ? null
@@ -594,7 +651,7 @@ final class _Resolved {
   final List<StremioSubtitle> addonSubtitles;
 
   /// What to throw when [candidates] is empty.
-  final Object failure;
+  final Exception failure;
 
   /// The pinned candidate when still present, else the first (https first).
   _Candidate? pick(String? pinnedKey) {
@@ -699,3 +756,17 @@ const Map<String, String> _iso639Two = <String, String>{
   'ron': 'ro',
   'rum': 'ro',
 };
+
+/// Streams listed by the title's metadata first (the metadata addon chose them
+/// explicitly), then the ones the stream addons returned; one entry per
+/// distinct URL / magnet.
+List<StremioStream> mergeStremioStreams(
+  List<StremioStream> embedded,
+  List<StremioStream> fetched,
+) {
+  final Set<String> seen = <String>{};
+  return <StremioStream>[
+    for (final StremioStream stream in <StremioStream>[...embedded, ...fetched])
+      if (seen.add(stream.url ?? stream.magnet ?? stream.name)) stream,
+  ];
+}

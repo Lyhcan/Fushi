@@ -50,6 +50,7 @@ abstract final class StremioText {
 
   // Browse.
   static const String catalogs = 'Catalogs';
+  static const String genre = 'Genre';
   static const String catalogsEmpty = 'No catalogs: install an addon first.';
   static const String search = 'Search';
   static const String load = 'Load';

@@ -392,7 +392,7 @@ abstract interface class RemoteVideoPlaybackRelease {
 /// streamed titles. The player page calls [noteRemoteVideoDuration] with the
 /// duration libmpv reports, right before each position report. Sources that
 /// already know the duration do not implement this.
-abstract interface class RemoteVideoDurationAware {
+abstract interface class RemoteVideoDurationAware implements RemoteVideoClient {
   /// [durationMs] is the player's current duration for [id]; <= 0 means not
   /// known yet and must be ignored.
   void noteRemoteVideoDuration(String id, int durationMs);

@@ -161,7 +161,9 @@ void main() {
         <String, String>{'': 'x'},
         <String, String>{'User-Agent': 'a\r\nCookie: x=1'},
         <String, String>{'User-Agent': 'a\u0000b'},
-        <String, String>{'User-Agent': 'x' * (kStremioMaxHeaderValueLength + 1)},
+        <String, String>{
+          'User-Agent': 'x' * (kStremioMaxHeaderValueLength + 1),
+        },
         <String, String>{'Referer': 'not a url'},
         <String, String>{'Origin': 'javascript:alert(1)'},
       }) {
@@ -239,7 +241,10 @@ void main() {
   group('gate', () {
     test('both the build flag and the compliance gate are required', () {
       expect(
-        stremioAvailableOn(buildEnabled: true, onlineVideoSourceAvailable: true),
+        stremioAvailableOn(
+          buildEnabled: true,
+          onlineVideoSourceAvailable: true,
+        ),
         isTrue,
       );
       expect(
