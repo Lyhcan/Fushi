@@ -76,6 +76,14 @@ jobs:
         run: |
           cargo test --profile quick --locked --lib
           cargo build --release --locked
+      - name: Ensure the Flutter action can extract its Windows SDK
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command unzip.exe -ErrorAction SilentlyContinue)) {
+            choco install unzip --version=6.0.0.20250209 -y --no-progress
+          }
+          Get-Command unzip.exe -ErrorAction Stop
       - if: matrix.platform != 'android'
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
         with:

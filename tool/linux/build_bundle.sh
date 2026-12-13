@@ -107,6 +107,9 @@ dart compile exe packages/fushi_cli/bin/fushi_cli.dart -o "$BUNDLE/fushi_cli"
 
 step "verify required native libs are in the bundle"
 missing=0
+if [[ "${FUSHI_STREMIO:-false}" == true ]]; then
+  bash native/fushi_stremio/verify_abi.sh "$BUNDLE/lib/libfushi_stremio.so"
+fi
 for lib in libfushi_compute.so libfushi_rwkv.so libfushi_music.so libfushi_web_core.so \
            libfushi_corpus.so libfushi_fsrs.so libfushi_p2p.so libfushi_torrent_ffi.so libfushidicts_ffi.so \
            libapp.so libflutter_linux_gtk.so; do

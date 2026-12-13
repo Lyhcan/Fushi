@@ -242,6 +242,15 @@ jobs:
           --target-platform android-arm64 --split-per-abi
           --build-number "$RELEASE_SEQUENCE"
 
+      - name: Verify Stremio is present in the arm64 APK
+        if: inputs.stremio
+        working-directory: fushi
+        run: |
+          set -euo pipefail
+          for apk in build/app/outputs/flutter-apk/*arm64-v8a*.apk; do
+            unzip -Z1 "$apk" | grep -Fx 'lib/arm64-v8a/libfushi_stremio.so'
+          done
+
       - name: List build output
         if: always()
         working-directory: fushi
