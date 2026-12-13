@@ -52,18 +52,39 @@ impl Worker {
         if op == "init" {
             return Ok(json!({"id":self.id,"abi":1}));
         }
-        let read = matches!(op, "browse" | "search" | "streams" | "subtitles" | "meta");
+        let read = matches!(
+            op,
+            "browse"
+                | "search"
+                | "streams"
+                | "subtitles"
+                | "meta"
+                | "streams_start"
+                | "streams_next"
+                | "search_start"
+                | "search_next"
+                | "shelves_start"
+                | "shelves_next"
+        );
         if read && req["generation"].as_u64() != Some(*self.cancel.borrow_and_update()) {
+            if let Some(job_id) = req["job"].as_u64() {
+                self.session.abort_job(job_id);
+            }
             return Err("cancelled");
         }
-        self.runtime
-            .block_on(env::HTTP.scope(self.client.clone(), async {
-                tokio::select! {
-                    biased;
-                    _=self.cancel.changed(), if read=> Err("cancelled"),
-                    result=self.session.dispatch(op,&req)=> result,
-                }
-            }))
+        let result = self.runtime.block_on(env::HTTP.scope(self.client.clone(), async {
+            tokio::select! {
+                biased;
+                _ = self.cancel.changed(), if read => Err("cancelled"),
+                result = self.session.dispatch(op, &req) => result,
+            }
+        }));
+        if result == Err("cancelled") {
+            if let Some(job_id) = req["job"].as_u64() {
+                self.session.abort_job(job_id);
+            }
+        }
+        result
     }
 }
 impl Drop for Worker {

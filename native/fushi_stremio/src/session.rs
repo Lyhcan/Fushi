@@ -1,17 +1,23 @@
 use crate::{
     Result,
-    env::{Host, normalize_transport_url, parse_manifest_url},
+    env::{
+        Host, build_addon_resource_url, fetch_addon_json, normalize_transport_url,
+        parse_manifest_url, sanitize_accept_language, spawn_with_env,
+    },
 };
 use chrono::Utc;
 use futures::{StreamExt, stream};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::{collections::HashMap, marker::PhantomData};
+use std::{
+    collections::{HashMap, HashSet},
+    marker::PhantomData,
+};
 use stremio_core::{
     constants::LIBRARY_COLLECTION_NAME,
-    runtime::{Env, EnvError},
+    runtime::EnvError,
     types::{
-        addon::{Descriptor, ExtraValue, Manifest, ManifestResource, ResourcePath, ResourceResponse},
+        addon::{Descriptor, Manifest, ManifestCatalog, ManifestResource, ResourcePath},
         api::{
             APIRequest, AddonAction, AuthRequest, AuthResponse, CollectionResponse,
             DatastoreCommand, DatastoreRequest, FetchRequestParams, LibraryItemModified,
@@ -22,7 +28,38 @@ use stremio_core::{
         resource::MetaItemPreview,
     },
 };
+use tokio::sync::mpsc;
 use url::Url;
+
+enum StreamJobEvent {
+    Stream {
+        provider: Value,
+        streams: Vec<Value>,
+    },
+    Search {
+        addon_id: String,
+        addon_name: String,
+        ok: bool,
+        items: Vec<Value>,
+    },
+    Shelf {
+        slot: usize,
+        items: Vec<Value>,
+        error: Option<&'static str>,
+    },
+}
+
+struct ActiveJob {
+    kind: &'static str,
+    rx: mpsc::UnboundedReceiver<StreamJobEvent>,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for ActiveJob {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
 
 #[derive(Default)]
 pub struct Session {
@@ -32,6 +69,9 @@ pub struct Session {
     library_loaded: bool,
     dirty: HashMap<String, LibraryItem>,
     revision: u64,
+    accept_language: Option<String>,
+    jobs: HashMap<u64, ActiveJob>,
+    next_job: u64,
 }
 
 fn field<'a>(req: &'a Value, key: &str) -> Result<&'a str> {
@@ -55,6 +95,31 @@ async fn api<R: DeserializeOwned + Send + 'static, B: Serialize + Send + 'static
 }
 
 impl Session {
+    pub fn abort_job(&mut self, id: u64) {
+        self.jobs.remove(&id);
+    }
+
+    fn abort_kind(&mut self, kind: &str) {
+        self.jobs.retain(|_, job| job.kind != kind);
+    }
+
+    fn abort_all_jobs(&mut self) {
+        self.jobs.clear();
+    }
+
+    fn register_job(
+        &mut self,
+        kind: &'static str,
+        rx: mpsc::UnboundedReceiver<StreamJobEvent>,
+        handle: tokio::task::JoinHandle<()>,
+    ) -> u64 {
+        self.abort_kind(kind);
+        self.next_job = self.next_job.wrapping_add(1).max(1);
+        let id = self.next_job;
+        self.jobs.insert(id, ActiveJob { kind, rx, handle });
+        id
+    }
+
     pub async fn dispatch(&mut self, op: &str, req: &Value) -> Result<Value> {
         match op {
             "restore" => {
@@ -62,6 +127,10 @@ impl Session {
                     .as_str()
                     .filter(|s| !s.is_empty())
                     .map(|s| AuthKey(s.to_owned()));
+                let accept_language = req["acceptLanguage"]
+                    .as_str()
+                    .and_then(sanitize_accept_language)
+                    .or_else(|| self.accept_language.clone());
                 let pending = if key.is_some() && !req["pending"].is_null() {
                     serde_json::from_value::<Vec<LibraryItem>>(req["pending"].clone())
                         .map_err(|_| "storage")?
@@ -71,6 +140,8 @@ impl Session {
                 *self = Self {
                     key,
                     revision: self.revision + 1,
+                    accept_language,
+                    next_job: self.next_job,
                     ..Default::default()
                 };
                 for item in pending {
@@ -100,6 +171,8 @@ impl Session {
                 *self = Self {
                     key: Some(auth.key),
                     revision: self.revision + 1,
+                    accept_language: self.accept_language.clone(),
+                    next_job: self.next_job,
                     ..Default::default()
                 };
                 Ok(json!({"key":self.key}))
@@ -109,12 +182,22 @@ impl Session {
                 *self = Self {
                     addons: Profile::default().addons,
                     revision: self.revision + 1,
+                    accept_language: self.accept_language.clone(),
+                    next_job: self.next_job,
                     ..Default::default()
                 };
                 if let Some(auth_key) = key {
                     let _: SuccessResponse = api(&APIRequest::Logout { auth_key }).await?;
                 }
                 Ok(self.snapshot())
+            }
+            "abort_job" => {
+                if let Some(id) = req["job"].as_u64() {
+                    self.abort_job(id);
+                } else {
+                    self.abort_all_jobs();
+                }
+                Ok(json!({"aborted": true}))
             }
             "addons" => {
                 if let Some(key) = &self.key {
@@ -182,6 +265,10 @@ impl Session {
                 Ok(self.library_view())
             }
             "browse" | "streams" | "subtitles" | "meta" | "search" => self.resources(op, req).await,
+            "streams_start" => self.start_streams(req),
+            "search_start" => self.start_search(req),
+            "shelves_start" => self.start_shelves(req),
+            "streams_next" | "search_next" | "shelves_next" => self.next_job_event(op, req).await,
             _ => Err("command"),
         }
     }
@@ -191,6 +278,9 @@ impl Session {
         for (index, d) in self.addons.iter().enumerate() {
             let mut catalogs = vec![];
             for c in &d.manifest.catalogs {
+                if c.r#type.eq_ignore_ascii_case("addon_catalog") {
+                    continue;
+                }
                 let extras: Vec<_> = c
                     .extra
                     .iter()
@@ -284,31 +374,356 @@ impl Session {
             .ok_or("stale")
     }
 
-    async fn resources(&self, op: &str, r: &Value) -> Result<Value> {
-        let path = |resource: &str, ty: &str, id: &str| {
-            let mut path = ResourcePath::without_extra(resource, ty, id);
-            for k in ["search", "genre", "skip"] {
-                if let Some(s) = r[k].as_str().filter(|s| !s.is_empty()) {
-                    path.extra.push(ExtraValue {
-                        name: k.into(),
-                        value: s.into(),
-                    })
+    fn start_streams(&mut self, r: &Value) -> Result<Value> {
+        let ty = field(r, "type")?;
+        let id = field(r, "id")?;
+        let path = ResourcePath::without_extra("stream", ty, id);
+        let matching: Vec<&Descriptor> = self
+            .addons
+            .iter()
+            .filter(|d| supports_resource(&d.manifest, &path))
+            .collect();
+        let mut providers = Vec::with_capacity(matching.len());
+        let mut active_jobs = Vec::new();
+        for (job_idx, d) in matching.iter().enumerate() {
+            let Some(base) = normalize_transport_url(&d.transport_url) else {
+                providers.push(json!({
+                    "index": job_idx,
+                    "id": d.manifest.id,
+                    "name": d.manifest.name,
+                    "status": "skipped",
+                    "count": 0,
+                    "error": "unsupported_transport",
+                }));
+                continue;
+            };
+            let Some(url) = build_addon_resource_url(&base, "stream", ty, id, &[]) else {
+                providers.push(json!({
+                    "index": job_idx,
+                    "id": d.manifest.id,
+                    "name": d.manifest.name,
+                    "status": "skipped",
+                    "count": 0,
+                    "error": "unsupported_transport",
+                }));
+                continue;
+            };
+            providers.push(json!({
+                "index": job_idx,
+                "id": d.manifest.id,
+                "name": d.manifest.name,
+                "status": "loading",
+                "count": 0,
+                "error": Value::Null,
+            }));
+            active_jobs.push((
+                job_idx,
+                d.manifest.id.clone(),
+                d.manifest.name.clone(),
+                url,
+            ));
+        }
+        if active_jobs.is_empty() {
+            self.abort_kind("streams");
+            return Ok(json!({"job": 0, "providers": providers}));
+        }
+        let (tx, rx) = mpsc::unbounded_channel();
+        let lang = self.accept_language.clone();
+        let handle = spawn_with_env(async move {
+            let mut requests = stream::iter(active_jobs.into_iter().map(
+                |(job_idx, addon_id, addon_name, url)| {
+                    let lang = lang.clone();
+                    async move {
+                        let answer = match fetch_addon_json(&url, lang.as_deref()).await {
+                            Ok(val) => parse_streams_response(&val, &addon_id, &addon_name),
+                            Err(code) => Err(code),
+                        };
+                        (job_idx, addon_id, addon_name, answer)
+                    }
+                },
+            ))
+            .buffer_unordered(6);
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(25);
+            while let Ok(Some((job_idx, addon_id, addon_name, answer))) =
+                tokio::time::timeout_at(deadline, requests.next()).await
+            {
+                let (provider, streams) = match answer {
+                    Ok(items) => {
+                        let count = items.len();
+                        (
+                            json!({
+                                "index": job_idx,
+                                "id": addon_id,
+                                "name": addon_name,
+                                "status": if count == 0 { "empty" } else { "ok" },
+                                "count": count,
+                                "error": Value::Null,
+                            }),
+                            items,
+                        )
+                    }
+                    Err(code) => (
+                        json!({
+                            "index": job_idx,
+                            "id": addon_id,
+                            "name": addon_name,
+                            "status": "error",
+                            "count": 0,
+                            "error": code,
+                        }),
+                        Vec::new(),
+                    ),
+                };
+                if tx.send(StreamJobEvent::Stream { provider, streams }).is_err() {
+                    break;
                 }
             }
-            if let Some(filters) = r["filters"].as_object() {
-                for (name, value) in filters {
-                    if let Some(value) = value.as_str() {
-                        path.extra.push(ExtraValue {
-                            name: name.clone(),
-                            value: value.into(),
-                        });
+        });
+        let job_id = self.register_job("streams", rx, handle);
+        Ok(json!({"job": job_id, "providers": providers}))
+    }
+
+    fn start_search(&mut self, r: &Value) -> Result<Value> {
+        let query = field(r, "search")?;
+        let mut per_addon: Vec<Vec<(String, String, String, Url)>> = Vec::new();
+        for d in &self.addons {
+            let Some(base) = normalize_transport_url(&d.transport_url) else {
+                continue;
+            };
+            let mut list = Vec::new();
+            for c in &d.manifest.catalogs {
+                if c.r#type.eq_ignore_ascii_case("addon_catalog") {
+                    continue;
+                }
+                if !c.extra.iter().any(|e| e.name.eq_ignore_ascii_case("search")) {
+                    continue;
+                }
+                let extras = vec![("search".into(), query.to_owned())];
+                let Some(url) = build_addon_resource_url(&base, "catalog", &c.r#type, &c.id, &extras)
+                else {
+                    continue;
+                };
+                list.push((
+                    d.manifest.id.clone(),
+                    d.manifest.name.clone(),
+                    c.r#type.clone(),
+                    url,
+                ));
+                if list.len() >= 6 {
+                    break;
+                }
+            }
+            if !list.is_empty() {
+                per_addon.push(list);
+            }
+        }
+        let deepest = per_addon.iter().map(|v| v.len()).max().unwrap_or(0);
+        let mut targets = Vec::new();
+        'outer: for pass in 0..deepest {
+            for addon_list in &per_addon {
+                if let Some(target) = addon_list.get(pass) {
+                    targets.push(target.clone());
+                    if targets.len() >= 32 {
+                        break 'outer;
                     }
                 }
             }
-            path
+        }
+        let total = targets.len();
+        if total == 0 {
+            self.abort_kind("search");
+            return Ok(json!({"job": 0, "total": 0}));
+        }
+        let (tx, rx) = mpsc::unbounded_channel();
+        let lang = self.accept_language.clone();
+        let handle = spawn_with_env(async move {
+            let mut requests = stream::iter(targets.into_iter().map(
+                |(addon_id, addon_name, ty, url)| {
+                    let lang = lang.clone();
+                    async move {
+                        let res = match fetch_addon_json(&url, lang.as_deref()).await {
+                            Ok(val) => parse_catalog_response(&val, &ty, Some(&addon_id)),
+                            Err(code) => Err(code),
+                        };
+                        (addon_id, addon_name, res)
+                    }
+                },
+            ))
+            .buffer_unordered(6);
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+            while let Ok(Some((addon_id, addon_name, res))) =
+                tokio::time::timeout_at(deadline, requests.next()).await
+            {
+                let (ok, items) = match res {
+                    Ok(items) => (true, items),
+                    Err(_) => (false, Vec::new()),
+                };
+                if tx
+                    .send(StreamJobEvent::Search {
+                        addon_id,
+                        addon_name,
+                        ok,
+                        items,
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let job_id = self.register_job("search", rx, handle);
+        Ok(json!({"job": job_id, "total": total}))
+    }
+
+    fn start_shelves(&mut self, r: &Value) -> Result<Value> {
+        if r["revision"] != self.revision {
+            return Err("stale");
+        }
+        let raw_reqs = r["requests"].as_array().ok_or("invalid")?;
+        let mut active_jobs = Vec::new();
+        let mut immediate_events = Vec::new();
+        for item in raw_reqs.iter().take(12) {
+            let Some(slot) = item["slot"].as_u64().and_then(|v| usize::try_from(v).ok()) else {
+                continue;
+            };
+            let Some(addon_idx) = self.index(item).ok() else {
+                immediate_events.push((slot, Err("stale")));
+                continue;
+            };
+            let addon = &self.addons[addon_idx];
+            let Ok(ty) = field(item, "type") else {
+                immediate_events.push((slot, Err("invalid")));
+                continue;
+            };
+            let Ok(id) = field(item, "id") else {
+                immediate_events.push((slot, Err("invalid")));
+                continue;
+            };
+            let catalog = addon
+                .manifest
+                .catalogs
+                .iter()
+                .find(|c| c.r#type == ty && c.id == id);
+            let extras = match build_catalog_extras(catalog, item) {
+                Ok(e) => e,
+                Err(code) => {
+                    immediate_events.push((slot, Err(code)));
+                    continue;
+                }
+            };
+            let Some(base) = normalize_transport_url(&addon.transport_url) else {
+                immediate_events.push((slot, Err("unsupported")));
+                continue;
+            };
+            let Some(url) = build_addon_resource_url(&base, "catalog", ty, id, &extras) else {
+                immediate_events.push((slot, Err("unsupported")));
+                continue;
+            };
+            active_jobs.push((
+                slot,
+                addon.manifest.id.clone(),
+                ty.to_owned(),
+                url,
+            ));
+        }
+        let total = immediate_events.len() + active_jobs.len();
+        if total == 0 {
+            self.abort_kind("shelves");
+            return Ok(json!({"job": 0, "total": 0}));
+        }
+        let (tx, rx) = mpsc::unbounded_channel();
+        for (slot, res) in immediate_events {
+            let _ = tx.send(StreamJobEvent::Shelf {
+                slot,
+                items: Vec::new(),
+                error: res.err(),
+            });
+        }
+        let lang = self.accept_language.clone();
+        let handle = spawn_with_env(async move {
+            let mut requests = stream::iter(active_jobs.into_iter().map(
+                |(slot, addon_id, ty, url)| {
+                    let lang = lang.clone();
+                    async move {
+                        let res = match fetch_addon_json(&url, lang.as_deref()).await {
+                            Ok(val) => parse_catalog_response(&val, &ty, Some(&addon_id)),
+                            Err(code) => Err(code),
+                        };
+                        (slot, res)
+                    }
+                },
+            ))
+            .buffer_unordered(4);
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+            while let Ok(Some((slot, res))) =
+                tokio::time::timeout_at(deadline, requests.next()).await
+            {
+                let (items, error) = match res {
+                    Ok(items) => (items, None),
+                    Err(code) => (Vec::new(), Some(code)),
+                };
+                if tx.send(StreamJobEvent::Shelf { slot, items, error }).is_err() {
+                    break;
+                }
+            }
+        });
+        let job_id = self.register_job("shelves", rx, handle);
+        Ok(json!({"job": job_id, "total": total}))
+    }
+
+    async fn next_job_event(&mut self, op: &str, r: &Value) -> Result<Value> {
+        let job_id = r["job"].as_u64().ok_or("invalid")?;
+        if job_id == 0 {
+            return Ok(json!({"done": true}));
+        }
+        let expected_kind = match op {
+            "streams_next" => "streams",
+            "search_next" => "search",
+            "shelves_next" => "shelves",
+            _ => return Err("command"),
         };
+        let event = {
+            let Some(active) = self.jobs.get_mut(&job_id) else {
+                return Ok(json!({"done": true}));
+            };
+            if active.kind != expected_kind {
+                return Err("invalid");
+            }
+            active.rx.recv().await
+        };
+        let Some(event) = event else {
+            self.jobs.remove(&job_id);
+            return Ok(json!({"done": true}));
+        };
+        Ok(match (expected_kind, event) {
+            ("streams", StreamJobEvent::Stream { provider, streams }) => json!({
+                "done": false,
+                "provider": provider,
+                "streams": streams,
+            }),
+            ("search", StreamJobEvent::Search { addon_id, addon_name, ok, items }) => json!({
+                "done": false,
+                "addonId": addon_id,
+                "addonName": addon_name,
+                "ok": ok,
+                "items": items,
+            }),
+            ("shelves", StreamJobEvent::Shelf { slot, items, error }) => json!({
+                "done": false,
+                "slot": slot,
+                "items": items,
+                "error": error,
+            }),
+            _ => return Err("internal"),
+        })
+    }
+
+    async fn resources(&self, op: &str, r: &Value) -> Result<Value> {
+        let lang = self.accept_language.as_deref();
         if op == "streams" {
-            let p = path("stream", field(r, "type")?, field(r, "id")?);
+            let ty = field(r, "type")?;
+            let id = field(r, "id")?;
+            let p = ResourcePath::without_extra("stream", ty, id);
             let matching: Vec<&Descriptor> = self
                 .addons
                 .iter()
@@ -320,6 +735,19 @@ impl Session {
             for (job_idx, d) in matching.iter().enumerate() {
                 let Some(normalized_url) = normalize_transport_url(&d.transport_url) else {
                     providers[job_idx] = json!({
+                        "index": job_idx,
+                        "id": d.manifest.id,
+                        "name": d.manifest.name,
+                        "status": "skipped",
+                        "count": 0,
+                        "error": "unsupported_transport",
+                    });
+                    continue;
+                };
+                let Some(url) = build_addon_resource_url(&normalized_url, "stream", ty, id, &[])
+                else {
+                    providers[job_idx] = json!({
+                        "index": job_idx,
                         "id": d.manifest.id,
                         "name": d.manifest.name,
                         "status": "skipped",
@@ -329,6 +757,7 @@ impl Session {
                     continue;
                 };
                 providers[job_idx] = json!({
+                    "index": job_idx,
                     "id": d.manifest.id,
                     "name": d.manifest.name,
                     "status": "timeout",
@@ -339,16 +768,15 @@ impl Session {
                     job_idx,
                     d.manifest.id.clone(),
                     d.manifest.name.clone(),
-                    normalized_url,
-                    p.clone(),
+                    url,
                 ));
             }
             let mut requests = stream::iter(active_jobs.into_iter().map(
-                |(job_idx, addon_id, addon_name, url, path)| async move {
-                    let answer = Host::addon_transport(&url)
-                        .resource(&path)
-                        .await
-                        .map_err(network);
+                |(job_idx, addon_id, addon_name, url)| async move {
+                    let answer = match fetch_addon_json(&url, lang).await {
+                        Ok(val) => parse_streams_response(&val, &addon_id, &addon_name),
+                        Err(code) => Err(code),
+                    };
                     (job_idx, addon_id, addon_name, answer)
                 },
             ))
@@ -358,19 +786,11 @@ impl Session {
                 tokio::time::timeout_at(deadline, requests.next()).await
             {
                 match answer {
-                    Ok(ResourceResponse::Streams { streams }) => {
-                        let count = streams.len();
-                        let mut items = Vec::with_capacity(count);
-                        for v in streams {
-                            let mut val = json!(v);
-                            if let Some(obj) = val.as_object_mut() {
-                                obj.insert("addonId".into(), json!(addon_id.as_str()));
-                                obj.insert("addonName".into(), json!(addon_name.as_str()));
-                            }
-                            items.push(val);
-                        }
+                    Ok(items) => {
+                        let count = items.len();
                         buckets[job_idx] = items;
                         providers[job_idx] = json!({
+                            "index": job_idx,
                             "id": addon_id,
                             "name": addon_name,
                             "status": if count == 0 { "empty" } else { "ok" },
@@ -378,17 +798,9 @@ impl Session {
                             "error": Value::Null,
                         });
                     }
-                    Ok(_) => {
-                        providers[job_idx] = json!({
-                            "id": addon_id,
-                            "name": addon_name,
-                            "status": "error",
-                            "count": 0,
-                            "error": "malformed",
-                        });
-                    }
                     Err(code) => {
                         providers[job_idx] = json!({
+                            "index": job_idx,
                             "id": addon_id,
                             "name": addon_name,
                             "status": "error",
@@ -409,86 +821,163 @@ impl Session {
             }
             return Ok(json!({"streams": out, "providers": providers}));
         }
-        let mut jobs = vec![];
+        if op == "meta" {
+            let ty = field(r, "type")?;
+            let id = field(r, "id")?;
+            let p = ResourcePath::without_extra("meta", ty, id);
+            let origin_id = r["originAddonId"].as_str().filter(|s| !s.is_empty());
+            let mut seen = HashSet::new();
+            let mut origin_urls: Vec<Url> = Vec::new();
+            let mut other_urls: Vec<Url> = Vec::new();
+            if let Some(origin) = origin_id {
+                for (idx, d) in self.addons.iter().enumerate() {
+                    if d.manifest.id == origin
+                        && (supports_resource(&d.manifest, &p)
+                            || has_resource_for_type(&d.manifest, "meta", ty))
+                    {
+                        if let Some(base) = normalize_transport_url(&d.transport_url) {
+                            if let Some(url) = build_addon_resource_url(&base, "meta", ty, id, &[]) {
+                                if seen.insert(idx) {
+                                    origin_urls.push(url);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for (idx, d) in self.addons.iter().enumerate() {
+                if !seen.contains(&idx) && supports_resource(&d.manifest, &p) {
+                    if let Some(base) = normalize_transport_url(&d.transport_url) {
+                        if let Some(url) = build_addon_resource_url(&base, "meta", ty, id, &[]) {
+                            seen.insert(idx);
+                            other_urls.push(url);
+                        }
+                    }
+                }
+            }
+            if origin_urls.is_empty() && other_urls.is_empty() {
+                for (idx, d) in self.addons.iter().enumerate() {
+                    if !seen.contains(&idx) && has_resource_for_type(&d.manifest, "meta", ty) {
+                        if let Some(base) = normalize_transport_url(&d.transport_url) {
+                            if let Some(url) = build_addon_resource_url(&base, "meta", ty, id, &[]) {
+                                seen.insert(idx);
+                                other_urls.push(url);
+                            }
+                        }
+                    }
+                }
+            }
+            for url in origin_urls {
+                if let Ok(Ok(meta)) = tokio::time::timeout(
+                    std::time::Duration::from_secs(12),
+                    fetch_addon_json(&url, lang),
+                )
+                .await
+                {
+                    if let Ok(parsed) = parse_meta_response(&meta, ty) {
+                        return Ok(parsed);
+                    }
+                }
+            }
+            if other_urls.is_empty() {
+                return Err("unavailable");
+            }
+            let mut requests = stream::iter(other_urls.into_iter().map(|url| async move {
+                match fetch_addon_json(&url, lang).await {
+                    Ok(val) => parse_meta_response(&val, ty),
+                    Err(code) => Err(code),
+                }
+            }))
+            .buffer_unordered(4);
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+            while let Ok(Some(answer)) = tokio::time::timeout_at(deadline, requests.next()).await {
+                if let Ok(parsed) = answer {
+                    return Ok(parsed);
+                }
+            }
+            return Err("unavailable");
+        }
+        let mut jobs: Vec<(String, String, Url)> = Vec::new();
         if op == "search" {
-            field(r, "search")?;
+            let query = field(r, "search")?;
             for d in &self.addons {
+                let Some(base) = normalize_transport_url(&d.transport_url) else {
+                    continue;
+                };
                 for c in &d.manifest.catalogs {
-                    let p = path("catalog", &c.r#type, &c.id);
-                    if c.is_extra_supported(&p.extra) {
-                        jobs.push((d, p));
+                    if c.r#type.eq_ignore_ascii_case("addon_catalog") {
+                        continue;
+                    }
+                    if !c.extra.iter().any(|e| e.name.eq_ignore_ascii_case("search")) {
+                        continue;
+                    }
+                    let extras = vec![("search".into(), query.to_owned())];
+                    if let Some(url) = build_addon_resource_url(&base, "catalog", &c.r#type, &c.id, &extras) {
+                        jobs.push((d.manifest.id.clone(), c.r#type.clone(), url));
+                    }
+                }
+            }
+        } else if op == "browse" {
+            let ty = field(r, "type")?;
+            let id = field(r, "id")?;
+            let d = &self.addons[self.index(r)?];
+            let catalog = d
+                .manifest
+                .catalogs
+                .iter()
+                .find(|c| c.r#type == ty && c.id == id);
+            let extras = build_catalog_extras(catalog, r)?;
+            let Some(base) = normalize_transport_url(&d.transport_url) else {
+                return Err("unavailable");
+            };
+            let Some(url) = build_addon_resource_url(&base, "catalog", ty, id, &extras) else {
+                return Err("unavailable");
+            };
+            jobs.push((d.manifest.id.clone(), ty.to_owned(), url));
+        } else if op == "subtitles" {
+            let ty = field(r, "type")?;
+            let id = field(r, "id")?;
+            let p = ResourcePath::without_extra("subtitles", ty, id);
+            for d in &self.addons {
+                if supports_resource(&d.manifest, &p) {
+                    if let Some(base) = normalize_transport_url(&d.transport_url) {
+                        if let Some(url) = build_addon_resource_url(&base, "subtitles", ty, id, &[]) {
+                            jobs.push((d.manifest.id.clone(), ty.to_owned(), url));
+                        }
                     }
                 }
             }
         } else {
-            let p = path(
-                if op == "browse" { "catalog" } else { op },
-                field(r, "type")?,
-                field(r, "id")?,
-            );
-            if op == "browse" {
-                let d = &self.addons[self.index(r)?];
-                if !supports_resource(&d.manifest, &p) {
-                    return Err("filter");
-                }
-                jobs.push((d, p));
-            } else {
-                for d in &self.addons {
-                    if supports_resource(&d.manifest, &p) {
-                        jobs.push((d, p.clone()))
-                    }
-                }
-            }
+            return Err("command");
         }
         if jobs.is_empty() {
-            return if op == "meta" {
-                Err("unavailable")
-            } else {
-                Ok(json!([]))
-            };
+            return Ok(json!([]));
         }
         let job_count = jobs.len();
-        let mut requests = stream::iter(jobs.into_iter().enumerate().map(|(job_idx, (addon, path))| {
-            let url = normalize_transport_url(&addon.transport_url);
+        let mut requests = stream::iter(jobs.into_iter().enumerate().map(|(job_idx, (addon_id, ty, url))| {
             async move {
-                let Some(url) = url else {
-                    return (job_idx, Err("unsupported"));
-                };
-                let answer = Host::addon_transport(&url)
-                    .resource(&path)
-                    .await
-                    .map_err(network);
+                let answer = fetch_addon_json(&url, lang).await.and_then(|val| {
+                    if op == "subtitles" {
+                        parse_subtitles_response(&val)
+                    } else {
+                        parse_catalog_response(&val, &ty, Some(&addon_id))
+                    }
+                });
                 (job_idx, answer)
             }
         }))
         .buffer_unordered(6);
         let mut buckets: Vec<Vec<Value>> = vec![Vec::new(); job_count];
         let mut valid = false;
-        // Preserve successful responses even when a slow provider exhausts
-        // the per-command deadline. Dropping the stream cancels outstanding work.
         let deadline = tokio::time::Instant::now()
             + std::time::Duration::from_secs(if op == "subtitles" { 10 } else { 20 });
         while let Ok(Some((job_idx, answer))) =
             tokio::time::timeout_at(deadline, requests.next()).await
         {
-            match (op, answer) {
-                ("meta", Ok(ResourceResponse::Meta { meta }))
-                    if !meta.preview.id.is_empty() && !meta.preview.r#type.is_empty() =>
-                {
-                    return Ok(json!(meta));
-                }
-                ("browse" | "search", Ok(ResourceResponse::Metas { metas })) => {
-                    buckets[job_idx] = metas.iter().map(|v| json!(v)).collect();
-                }
-                ("browse" | "search", Ok(ResourceResponse::MetasDetailed { metas_detailed })) => {
-                    buckets[job_idx] = metas_detailed.iter().map(|v| json!(v.preview)).collect();
-                }
-                ("subtitles", Ok(ResourceResponse::Subtitles { subtitles })) => {
-                    buckets[job_idx] = subtitles.iter().map(|v| json!(v)).collect();
-                }
-                _ => continue,
+            if let Ok(items) = answer {
+                buckets[job_idx] = items;
+                valid = true;
             }
-            valid = true;
         }
         if valid {
             let mut out = Vec::new();
@@ -589,6 +1078,367 @@ impl Session {
         json!({"library":items,"pending":self.pending()})
     }
 }
+fn has_resource_for_type(manifest: &Manifest, resource_name: &str, ty: &str) -> bool {
+    manifest
+        .resources
+        .iter()
+        .filter(|r| r.name() == resource_name)
+        .any(|resource| {
+            let types = match resource {
+                ManifestResource::Short(_) => manifest.types.as_slice(),
+                ManifestResource::Full { types, .. } => {
+                    types.as_deref().unwrap_or(manifest.types.as_slice())
+                }
+            };
+            types.iter().any(|t| t == ty)
+        })
+}
+
+fn normalize_image_url(v: &Value) -> Option<String> {
+    let s = v.as_str()?.trim();
+    if s.is_empty() || s.eq_ignore_ascii_case("N/A") || s.eq_ignore_ascii_case("null") {
+        return None;
+    }
+    let candidate = if let Some(rest) = s.strip_prefix("//") {
+        format!("https://{rest}")
+    } else {
+        s.to_owned()
+    };
+    let url = Url::parse(&candidate).ok()?;
+    matches!(url.scheme(), "https" | "http")
+        .then_some(url)
+        .filter(|u| !u.host_str().unwrap_or("").is_empty())
+        .map(|u| u.into())
+}
+
+fn as_stringish(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => {
+            let t = s.trim();
+            (!t.is_empty()).then(|| t.to_owned())
+        }
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn as_i64ish(v: &Value) -> Option<i64> {
+    v.as_i64()
+        .or_else(|| v.as_u64().and_then(|u| i64::try_from(u).ok()))
+        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+}
+
+fn normalize_meta_preview(
+    v: &Value,
+    fallback_type: &str,
+    origin_addon_id: Option<&str>,
+) -> Option<Value> {
+    let obj = v.as_object()?;
+    let id = obj.get("id").and_then(as_stringish)?;
+    let ty = obj
+        .get("type")
+        .and_then(as_stringish)
+        .unwrap_or_else(|| fallback_type.to_owned());
+    let name = obj
+        .get("name")
+        .and_then(as_stringish)
+        .or_else(|| obj.get("title").and_then(as_stringish))
+        .unwrap_or_else(|| id.clone());
+    let mut out = serde_json::Map::new();
+    out.insert("id".into(), Value::String(id));
+    out.insert("type".into(), Value::String(ty));
+    out.insert("name".into(), Value::String(name));
+    if let Some(poster) = obj.get("poster").and_then(normalize_image_url) {
+        out.insert("poster".into(), Value::String(poster));
+    }
+    if let Some(bg) = obj.get("background").and_then(normalize_image_url) {
+        out.insert("background".into(), Value::String(bg));
+    }
+    if let Some(logo) = obj.get("logo").and_then(normalize_image_url) {
+        out.insert("logo".into(), Value::String(logo));
+    }
+    if let Some(desc) = obj
+        .get("description")
+        .and_then(as_stringish)
+        .or_else(|| obj.get("overview").and_then(as_stringish))
+    {
+        out.insert("description".into(), Value::String(desc));
+    }
+    if let Some(rel) = obj
+        .get("releaseInfo")
+        .and_then(as_stringish)
+        .or_else(|| obj.get("year").and_then(as_stringish))
+    {
+        out.insert("releaseInfo".into(), Value::String(rel));
+    }
+    if let Some(rating) = obj.get("imdbRating").and_then(as_stringish) {
+        out.insert("imdbRating".into(), Value::String(rating));
+    }
+    if let Some(hints) = obj.get("behaviorHints").filter(|h| h.is_object()) {
+        out.insert("behaviorHints".into(), hints.clone());
+    }
+    if let Some(origin) = origin_addon_id.filter(|s| !s.is_empty()) {
+        out.insert("originAddonId".into(), Value::String(origin.to_owned()));
+    }
+    Some(Value::Object(out))
+}
+
+fn strip_episode_suffix(id: &str) -> &str {
+    let Some((rest, ep)) = id.rsplit_once(':') else {
+        return id;
+    };
+    if ep.is_empty() || !ep.bytes().all(|b| b.is_ascii_digit()) {
+        return id;
+    }
+    let Some((base, season)) = rest.rsplit_once(':') else {
+        return id;
+    };
+    if base.is_empty() || season.is_empty() || !season.bytes().all(|b| b.is_ascii_digit()) {
+        return id;
+    }
+    base
+}
+
+fn series_base_id(item: &Value) -> &str {
+    let ty = item["type"].as_str().unwrap_or("");
+    let id = item["id"].as_str().unwrap_or("");
+    if ty == "series" || ty == "anime" {
+        strip_episode_suffix(id)
+    } else {
+        id
+    }
+}
+
+fn collapse_episode_metas(metas: Vec<Value>) -> Vec<Value> {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for m in &metas {
+        let base = series_base_id(m).to_owned();
+        *counts.entry(base).or_default() += 1;
+    }
+    if !counts.values().any(|&n| n > 1) {
+        return metas;
+    }
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(metas.len());
+    for mut m in metas {
+        let base = series_base_id(&m).to_owned();
+        if counts.get(&base).copied().unwrap_or(0) < 2 {
+            out.push(m);
+            continue;
+        }
+        if !seen.insert(base.clone()) {
+            continue;
+        }
+        if m["id"].as_str() != Some(base.as_str()) {
+            if let Some(obj) = m.as_object_mut() {
+                obj.insert("id".into(), Value::String(base));
+            }
+        }
+        out.push(m);
+    }
+    out
+}
+
+fn parse_catalog_response(
+    val: &Value,
+    fallback_type: &str,
+    origin_addon_id: Option<&str>,
+) -> Result<Vec<Value>> {
+    let obj = val.as_object().ok_or("malformed")?;
+    let arr = if let Some(v) = obj.get("metas") {
+        v
+    } else if let Some(v) = obj.get("metasDetailed") {
+        v
+    } else {
+        return Err("malformed");
+    };
+    if arr.is_null() {
+        return Ok(vec![]);
+    }
+    let rows = arr.as_array().ok_or("malformed")?;
+    let metas: Vec<Value> = rows
+        .iter()
+        .filter_map(|row| normalize_meta_preview(row, fallback_type, origin_addon_id))
+        .collect();
+    Ok(collapse_episode_metas(metas))
+}
+
+fn normalize_stream_item(
+    v: &Value,
+    addon_id: Option<&str>,
+    addon_name: Option<&str>,
+) -> Option<Value> {
+    let obj = v.as_object()?;
+    let has_source = obj.get("url").and_then(as_stringish).is_some()
+        || obj.get("infoHash").and_then(as_stringish).is_some()
+        || obj.get("externalUrl").and_then(as_stringish).is_some()
+        || obj.get("ytId").and_then(as_stringish).is_some();
+    if !has_source {
+        return None;
+    }
+    let mut out = obj.clone();
+    if let Some(id) = addon_id {
+        out.insert("addonId".into(), Value::String(id.to_owned()));
+    }
+    if let Some(name) = addon_name {
+        out.insert("addonName".into(), Value::String(name.to_owned()));
+    }
+    Some(Value::Object(out))
+}
+
+fn parse_meta_response(val: &Value, fallback_type: &str) -> Result<Value> {
+    let obj = val.as_object().ok_or("malformed")?;
+    let raw_meta = obj.get("meta").ok_or("malformed")?;
+    let meta_obj = raw_meta.as_object().ok_or("malformed")?;
+    let mut normalized =
+        normalize_meta_preview(raw_meta, fallback_type, None).ok_or("malformed")?;
+    if let Some(videos) = meta_obj.get("videos").and_then(|v| v.as_array()) {
+        let mut out_videos = Vec::with_capacity(videos.len());
+        for v in videos {
+            let Some(vo) = v.as_object() else { continue };
+            let Some(id) = vo.get("id").and_then(as_stringish) else {
+                continue;
+            };
+            let mut item = serde_json::Map::new();
+            item.insert("id".into(), Value::String(id.clone()));
+            let title = vo
+                .get("title")
+                .and_then(as_stringish)
+                .or_else(|| vo.get("name").and_then(as_stringish))
+                .unwrap_or(id);
+            item.insert("title".into(), Value::String(title));
+            if let Some(season) = vo.get("season").and_then(as_i64ish) {
+                item.insert("season".into(), json!(season));
+            }
+            if let Some(ep) = vo
+                .get("episode")
+                .and_then(as_i64ish)
+                .or_else(|| vo.get("number").and_then(as_i64ish))
+            {
+                item.insert("episode".into(), json!(ep));
+            }
+            if let Some(thumb) = vo.get("thumbnail").and_then(normalize_image_url) {
+                item.insert("thumbnail".into(), Value::String(thumb));
+            }
+            if let Some(overview) = vo
+                .get("overview")
+                .and_then(as_stringish)
+                .or_else(|| vo.get("description").and_then(as_stringish))
+            {
+                item.insert("overview".into(), Value::String(overview));
+            }
+            if let Some(streams) = vo.get("streams").and_then(|s| s.as_array()) {
+                let norm_streams: Vec<Value> = streams
+                    .iter()
+                    .filter_map(|s| normalize_stream_item(s, None, None))
+                    .collect();
+                if !norm_streams.is_empty() {
+                    item.insert("streams".into(), Value::Array(norm_streams));
+                }
+            }
+            out_videos.push(Value::Object(item));
+        }
+        normalized
+            .as_object_mut()
+            .expect("object")
+            .insert("videos".into(), Value::Array(out_videos));
+    }
+    Ok(normalized)
+}
+
+fn parse_streams_response(val: &Value, addon_id: &str, addon_name: &str) -> Result<Vec<Value>> {
+    let obj = val.as_object().ok_or("malformed")?;
+    let arr = obj.get("streams").ok_or("malformed")?;
+    if arr.is_null() {
+        return Ok(vec![]);
+    }
+    let rows = arr.as_array().ok_or("malformed")?;
+    Ok(rows
+        .iter()
+        .filter_map(|row| normalize_stream_item(row, Some(addon_id), Some(addon_name)))
+        .collect())
+}
+
+fn parse_subtitles_response(val: &Value) -> Result<Vec<Value>> {
+    let obj = val.as_object().ok_or("malformed")?;
+    let arr = obj.get("subtitles").ok_or("malformed")?;
+    if arr.is_null() {
+        return Ok(vec![]);
+    }
+    let rows = arr.as_array().ok_or("malformed")?;
+    let mut out = Vec::new();
+    for row in rows {
+        let Some(ro) = row.as_object() else { continue };
+        let Some(url) = ro.get("url").and_then(normalize_image_url) else {
+            continue;
+        };
+        let id = ro
+            .get("id")
+            .and_then(as_stringish)
+            .unwrap_or_else(|| url.clone());
+        let lang = ro.get("lang").and_then(as_stringish).unwrap_or_default();
+        out.push(json!({"id": id, "lang": lang, "url": url}));
+    }
+    Ok(out)
+}
+
+fn build_catalog_extras(
+    catalog: Option<&ManifestCatalog>,
+    req: &Value,
+) -> Result<Vec<(String, String)>> {
+    let mut extras: Vec<(String, String)> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    if let Some(search) = req["search"].as_str().filter(|s| !s.is_empty()) {
+        seen.insert("search".into());
+        extras.push(("search".into(), search.to_owned()));
+    }
+    if let Some(genre) = req["genre"].as_str().filter(|s| !s.is_empty()) {
+        let genre_name = catalog
+            .and_then(|c| {
+                c.extra
+                    .iter()
+                    .find(|e| e.name.eq_ignore_ascii_case("genre"))
+                    .map(|e| e.name.to_owned())
+            })
+            .unwrap_or_else(|| "genre".into());
+        seen.insert(genre_name.to_ascii_lowercase());
+        extras.push((genre_name, genre.to_owned()));
+    }
+    if let Some(skip) = req["skip"].as_str().filter(|s| !s.is_empty()) {
+        seen.insert("skip".into());
+        extras.push(("skip".into(), skip.to_owned()));
+    }
+    if let Some(filters) = req["filters"].as_object() {
+        for (name, value) in filters {
+            if let Some(v) = value.as_str().filter(|s| !s.is_empty()) {
+                if seen.insert(name.to_ascii_lowercase()) {
+                    extras.push((name.clone(), v.to_owned()));
+                }
+            }
+        }
+    }
+    if let Some(cat) = catalog {
+        for prop in cat.extra.iter() {
+            if !prop.is_required {
+                continue;
+            }
+            if seen.contains(&prop.name.to_ascii_lowercase()) {
+                continue;
+            }
+            if prop.name == "search" {
+                return Err("filter");
+            }
+            let Some(default_val) = prop.options.first().filter(|o| !o.is_empty()) else {
+                return Err("filter");
+            };
+            seen.insert(prop.name.to_ascii_lowercase());
+            extras.push((prop.name.clone(), default_val.clone()));
+        }
+    }
+    Ok(extras)
+}
+
 fn supports_resource(manifest: &Manifest, path: &ResourcePath) -> bool {
     match path.resource.as_str() {
         "catalog" | "addon_catalog" => manifest.is_resource_supported(path),
@@ -688,6 +1538,18 @@ mod tests {
         let normalized = parse_manifest_url("STREMIO://addon.example/cfg/manifest.json").unwrap();
         assert_eq!(normalized.as_str(), "https://addon.example/cfg/manifest.json");
         assert!(parse_manifest_url("https://addon.example/manifest.json").is_some());
+        assert_eq!(
+            parse_manifest_url("https://addon.example/cfg/configure")
+                .unwrap()
+                .as_str(),
+            "https://addon.example/cfg/manifest.json"
+        );
+        assert_eq!(
+            parse_manifest_url("stremio://addon.example/#/configure/")
+                .unwrap()
+                .as_str(),
+            "https://addon.example/manifest.json"
+        );
         assert!(parse_manifest_url("http://addon.example/manifest.json").is_none());
         assert!(parse_manifest_url("stremio://127.0.0.1/manifest.json").is_none());
         assert!(parse_manifest_url("https://addon.example/not-manifest").is_none());
@@ -701,6 +1563,49 @@ mod tests {
             normalize_transport_url(&Url::parse("http://127.0.0.1:11470/manifest.json").unwrap())
                 .is_none()
         );
+    }
+
+    #[test]
+    fn lenient_catalog_and_meta_normalizers_match_harbor() {
+        let raw = json!({
+            "metas": [
+                {
+                    "id": "tt100:1:1",
+                    "type": "series",
+                    "title": "Episode One",
+                    "poster": "//img.example/poster.jpg",
+                    "released": "2024-05-01",
+                    "year": 2024
+                },
+                {
+                    "id": "tt100:1:2",
+                    "type": "series",
+                    "name": "Episode Two",
+                    "poster": "N/A"
+                }
+            ]
+        });
+        let parsed = parse_catalog_response(&raw, "series", Some("org.addon")).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0]["id"], "tt100");
+        assert_eq!(parsed[0]["poster"], "https://img.example/poster.jpg");
+        assert_eq!(parsed[0]["releaseInfo"], "2024");
+        assert_eq!(parsed[0]["originAddonId"], "org.addon");
+
+        let meta_raw = json!({
+            "meta": {
+                "id": "tt100",
+                "name": "Show",
+                "videos": [
+                    {"id": "tt100:1:1", "name": "Pilot", "season": "1", "episode": "2"}
+                ]
+            }
+        });
+        let meta = parse_meta_response(&meta_raw, "series").unwrap();
+        assert_eq!(meta["type"], "series");
+        assert_eq!(meta["videos"][0]["title"], "Pilot");
+        assert_eq!(meta["videos"][0]["season"], 1);
+        assert_eq!(meta["videos"][0]["episode"], 2);
     }
     #[test]
     fn guest_catalogs_do_not_expose_configured_transport_urls() {
@@ -954,6 +1859,153 @@ mod protocol {
             assert_eq!(providers[2]["id"], "org.local.files");
             assert_eq!(providers[2]["status"], "skipped");
             assert_eq!(providers[2]["error"], "unsupported_transport");
+        }).await;
+    }
+
+    fn harbor_fixture(uri: &http::Uri, _body: Value) -> Value {
+        let stamp = "2026-01-01T00:00:00Z";
+        if uri.host() == Some("api.strem.io") {
+            let result = match uri.path() {
+                "/api/login" => json!({"authKey":"fixture","user":{
+                    "_id":"sample","email":"sample@example.org","lastModified":stamp,"dateRegistered":stamp,
+                    "gdpr_consent":{"tos":true,"privacy":true,"marketing":false}
+                }}),
+                "/api/addonCollectionGet" => json!({
+                    "addons": [
+                        {
+                            "manifest": {
+                                "id": "org.harbor.catalog",
+                                "name": "Harbor Catalog",
+                                "version": "1.0.0",
+                                "types": ["movie", "series"],
+                                "resources": ["catalog", "meta", "stream"],
+                                "catalogs": [
+                                    {"type": "addon_catalog", "id": "ignored", "name": "Addons"},
+                                    {
+                                        "type": "movie",
+                                        "id": "filtered",
+                                        "name": "Filtered",
+                                        "extra": [
+                                            {"name": "Genre", "isRequired": true, "options": ["Action", "Sci-Fi"]},
+                                            {"name": "sort", "isRequired": true, "options": ["popular", "recent"]},
+                                            {"name": "search"}
+                                        ]
+                                    }
+                                ]
+                            },
+                            "transportUrl": "https://harbor-cat.example/manifest.json"
+                        },
+                        {
+                            "manifest": {
+                                "id": "org.second.meta",
+                                "name": "Second Meta",
+                                "version": "1.0.0",
+                                "types": ["movie", "series"],
+                                "resources": ["meta", "stream"],
+                                "catalogs": []
+                            },
+                            "transportUrl": "https://second-meta.example/manifest.json"
+                        }
+                    ],
+                    "lastModified": stamp
+                }),
+                "/api/datastoreMeta" | "/api/datastoreGet" => json!([]),
+                _ => panic!("unexpected API route"),
+            };
+            return json!({"result": result});
+        }
+        match (uri.host(), uri.path()) {
+            (
+                Some("harbor-cat.example"),
+                "/catalog/movie/filtered/Genre=Action&skip=20&sort=popular.json",
+            )
+            | (
+                Some("harbor-cat.example"),
+                "/catalog/movie/filtered/Genre=Action&sort=popular.json",
+            ) => json!({
+                "metas": [
+                    {"id": "custom:1", "type": "movie", "name": "Custom Item", "poster": "N/A", "released": "2025-02-01"}
+                ]
+            }),
+            (Some("harbor-cat.example"), "/catalog/movie/filtered/search=Custom.json") => json!({
+                "metas": [{"id": "custom:1", "type": "movie", "name": "Custom Item"}]
+            }),
+            (Some("harbor-cat.example"), "/meta/movie/custom%3A1.json") => json!({
+                "meta": {"id": "custom:1", "type": "movie", "name": "Origin Won"}
+            }),
+            (Some("second-meta.example"), "/meta/movie/custom%3A1.json") => json!({
+                "meta": {"id": "custom:1", "type": "movie", "name": "Wrong Fallback"}
+            }),
+            (Some("harbor-cat.example"), "/stream/movie/custom%3A1.json") => json!({
+                "streams": [{"url": "https://cdn.example/a.mp4", "name": "First"}]
+            }),
+            (Some("second-meta.example"), "/stream/movie/custom%3A1.json") => json!({
+                "streams": []
+            }),
+            (host, path) => panic!("unexpected harbor fixture {host:?} {path}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn harbor_required_extras_origin_meta_and_progressive_jobs() {
+        FIXTURE.scope(harbor_fixture, async {
+            let mut s = Session::default();
+            let auth = s.dispatch("login", &json!({"email":"sample@example.org","password":"fixture"})).await.unwrap();
+            s.dispatch("restore", &auth).await.unwrap();
+            let addons = s.dispatch("addons", &Value::Null).await.unwrap();
+            let catalogs = addons["addons"][0]["catalogs"].as_array().unwrap();
+            assert_eq!(catalogs.len(), 1);
+            assert_eq!(catalogs[0]["id"], "filtered");
+
+            let browsed = s.dispatch("browse", &json!({
+                "revision": s.revision,
+                "index": 0,
+                "type": "movie",
+                "id": "filtered",
+                "genre": "Action",
+                "skip": "20"
+            })).await.unwrap();
+            assert_eq!(browsed[0]["originAddonId"], "org.harbor.catalog");
+
+            let details = s.dispatch("meta", &json!({
+                "type": "movie",
+                "id": "custom:1",
+                "originAddonId": "org.harbor.catalog"
+            })).await.unwrap();
+            assert_eq!(details["name"], "Origin Won");
+
+            let start = s.dispatch("streams_start", &json!({"type": "movie", "id": "custom:1"})).await.unwrap();
+            let job = start["job"].as_u64().unwrap();
+            assert_ne!(job, 0);
+            assert_eq!(start["providers"][0]["status"], "loading");
+            let mut seen_providers = 0;
+            let mut stream_count = 0;
+            loop {
+                let next = s.dispatch("streams_next", &json!({"job": job})).await.unwrap();
+                if next["done"] == true {
+                    break;
+                }
+                seen_providers += 1;
+                stream_count += next["streams"].as_array().unwrap().len();
+            }
+            assert_eq!(seen_providers, 2);
+            assert_eq!(stream_count, 1);
+
+            let s_start = s.dispatch("shelves_start", &json!({
+                "revision": s.revision,
+                "requests": [{"slot": 0, "index": 0, "revision": s.revision, "type": "movie", "id": "filtered"}]
+            })).await.unwrap();
+            let s_job = s_start["job"].as_u64().unwrap();
+            let ev = s.dispatch("shelves_next", &json!({"job": s_job})).await.unwrap();
+            assert_eq!(ev["done"], false);
+            assert_eq!(ev["items"][0]["id"], "custom:1");
+            assert_eq!(s.dispatch("shelves_next", &json!({"job": s_job})).await.unwrap()["done"], true);
+
+            let q_start = s.dispatch("search_start", &json!({"search": "Custom"})).await.unwrap();
+            let q_job = q_start["job"].as_u64().unwrap();
+            let q_ev = s.dispatch("search_next", &json!({"job": q_job})).await.unwrap();
+            assert_eq!(q_ev["items"][0]["id"], "custom:1");
+            assert_eq!(s.dispatch("search_next", &json!({"job": q_job})).await.unwrap()["done"], true);
         }).await;
     }
 }

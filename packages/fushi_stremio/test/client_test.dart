@@ -89,6 +89,66 @@ void main() {
     expect(result.providers.single.status, 'error');
     expect(result.providers.single.error, 'network');
   });
+  test('catalog capability helpers match Harbor rules', () {
+    final usableAddon = StremioAddon.fromJson({
+      'id': 'org.usable',
+      'name': 'Usable',
+      'usable': true,
+      'resources': ['catalog'],
+      'index': 0,
+      'revision': 1,
+    });
+    final localAddon = StremioAddon.fromJson({
+      'id': 'org.local',
+      'name': 'Local',
+      'usable': false,
+      'resources': ['catalog'],
+      'index': 1,
+      'revision': 1,
+    });
+    final requiredExtraCatalog = StremioCatalog.fromJson(usableAddon, {
+      'id': 'filtered',
+      'type': 'movie',
+      'name': 'Filtered',
+      'extras': [
+        {
+          'name': 'Genre',
+          'required': true,
+          'options': ['Action', 'Drama'],
+        },
+        {
+          'name': 'sort',
+          'required': true,
+          'options': ['popular'],
+        },
+        {'name': 'search', 'required': false, 'options': []},
+      ],
+    });
+    expect(requiredExtraCatalog.genreExtraName, 'Genre');
+    expect(requiredExtraCatalog.genres, ['Action', 'Drama']);
+    expect(requiredExtraCatalog.searchable, isTrue);
+    expect(requiredExtraCatalog.browsable, isTrue);
+    expect(requiredExtraCatalog.defaultRequiredFilters, {
+      'Genre': 'Action',
+      'sort': 'popular',
+    });
+
+    final addonCatalog = StremioCatalog.fromJson(usableAddon, {
+      'id': 'community',
+      'type': 'addon_catalog',
+      'name': 'Community Addons',
+      'extras': [],
+    });
+    expect(addonCatalog.browsable, isFalse);
+
+    final unusableCatalog = StremioCatalog.fromJson(localAddon, {
+      'id': 'local_movies',
+      'type': 'movie',
+      'name': 'Local Movies',
+      'extras': [],
+    });
+    expect(unusableCatalog.browsable, isFalse);
+  });
   test('construction is lazy and a missing library fails closed', () async {
     final v = _Vault();
     final client = StremioClient(
@@ -113,7 +173,11 @@ void main() {
       final v = _Vault();
       final before = ProcessInfo.currentRss;
       final t = Stopwatch()..start();
-      final client = StremioClient(vault: v, libraryPath: library);
+      final client = StremioClient(
+        vault: v,
+        libraryPath: library,
+        acceptLanguage: 'pt-BR,pt;q=0.9,en;q=0.8',
+      );
       final events = <StremioEvent>[];
       final sub = client.events.listen(events.add);
       addTearDown(() async {
@@ -129,6 +193,11 @@ void main() {
       expect(client.addons.every((a) => a.resources.isNotEmpty), isTrue);
       expect(client.addons.any((a) => a.usable), isTrue);
       expect(client.catalogs, isNotEmpty);
+      expect(client.catalogs.any((c) => c.browsable), isTrue);
+      final emptySearch = await client.watchSearch('').toList();
+      expect(emptySearch.single.done, isTrue);
+      final guestStreams = await client.watchStreams('movie', 'tt123').toList();
+      expect(guestStreams.single.done, isTrue);
       await expectLater(
         client.install('file:///no'),
         throwsA(isA<StremioException>()),

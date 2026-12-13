@@ -36,6 +36,11 @@ final class StremioAddon {
       ),
       _index = data['index'],
       _revision = data['revision'];
+
+  /// Creates an addon descriptor from JSON for unit tests without native FFI.
+  factory StremioAddon.fromJson(Map<String, dynamic> data) =>
+      StremioAddon._(data);
+
   final String id, name;
   final bool protected, usable;
   final List<String> resources;
@@ -60,15 +65,54 @@ final class StremioCatalog {
           data['extras'],
         ).where((e) => e['required'] == true).map((e) => e['name'] as String),
       );
+
+  /// Creates a catalog descriptor from JSON for unit tests without native FFI.
+  factory StremioCatalog.fromJson(
+    StremioAddon addon,
+    Map<String, dynamic> data,
+  ) => StremioCatalog._(addon, data);
+
   final StremioAddon _addon;
   final String name, id, type;
   String get provider => _addon.name;
+  bool get usable => _addon.usable;
   final Map<String, List<String>> filters;
   final Set<String> requiredFilters;
-  List<String> get genres => filters['genre'] ?? const [];
-  bool get searchable => filters.containsKey('search');
-  bool get paginated => filters.containsKey('skip');
-  bool get searchRequired => requiredFilters.contains('search');
+
+  String? get genreExtraName {
+    if (filters.containsKey('genre')) return 'genre';
+    for (final key in filters.keys) {
+      if (key.toLowerCase() == 'genre') return key;
+    }
+    return null;
+  }
+
+  List<String> get genres {
+    final key = genreExtraName;
+    return key == null ? const [] : filters[key] ?? const [];
+  }
+
+  bool get searchable => filters.keys.any((k) => k.toLowerCase() == 'search');
+  bool get paginated => filters.keys.any((k) => k.toLowerCase() == 'skip');
+  bool get searchRequired =>
+      requiredFilters.any((k) => k.toLowerCase() == 'search');
+
+  Map<String, String>? get defaultRequiredFilters {
+    final out = <String, String>{};
+    for (final req in requiredFilters) {
+      if (req.toLowerCase() == 'search') return null;
+      final opts = filters[req];
+      if (opts == null || opts.isEmpty) return null;
+      out[req] = opts.first;
+    }
+    return Map.unmodifiable(out);
+  }
+
+  bool get browsable =>
+      usable &&
+      type.toLowerCase() != 'addon_catalog' &&
+      !searchRequired &&
+      defaultRequiredFilters != null;
 }
 
 final class StremioVideo {
@@ -100,11 +144,17 @@ final class MediaItem {
     this.background,
     this.description,
     this.releaseInfo,
+    this.originAddonId,
     this.videos = const [],
     String? defaultVideoId,
   }) : _default = defaultVideoId;
   final String id, type, name;
-  final String? poster, background, description, releaseInfo, _default;
+  final String? poster,
+      background,
+      description,
+      releaseInfo,
+      originAddonId,
+      _default;
   final List<StremioVideo> videos;
   String get defaultVideoId =>
       _default ?? (videos.isEmpty ? id : videos.first.id);
@@ -116,6 +166,7 @@ final class MediaItem {
     background: m['background']?.toString(),
     description: m['description']?.toString(),
     releaseInfo: m['releaseInfo']?.toString(),
+    originAddonId: m['originAddonId']?.toString(),
     defaultVideoId: (m['behaviorHints'] as Map?)?['defaultVideoId']?.toString(),
     videos: List.unmodifiable(_rows(m['videos']).map(StremioVideo._)),
   );
@@ -232,6 +283,7 @@ final class StremioProviderStatus {
     required this.status,
     required this.count,
     this.error,
+    this.index,
   });
 
   factory StremioProviderStatus._(_Json data) => StremioProviderStatus(
@@ -240,18 +292,51 @@ final class StremioProviderStatus {
     status: data['status']?.toString() ?? 'error',
     count: (data['count'] as num?)?.toInt() ?? 0,
     error: data['error']?.toString(),
+    index: (data['index'] as num?)?.toInt(),
   );
 
   final String id, name, status;
   final int count;
   final String? error;
+  final int? index;
 }
 
 final class StremioStreamResult {
-  const StremioStreamResult({required this.streams, required this.providers});
+  const StremioStreamResult({
+    required this.streams,
+    required this.providers,
+    this.done = true,
+  });
 
   final List<StremioStream> streams;
   final List<StremioProviderStatus> providers;
+  final bool done;
+}
+
+final class StremioShelfEvent {
+  const StremioShelfEvent({
+    required this.slot,
+    required this.items,
+    this.error,
+  });
+
+  final int slot;
+  final List<MediaItem> items;
+  final String? error;
+}
+
+final class StremioSearchUpdate {
+  const StremioSearchUpdate({
+    required this.items,
+    required this.completed,
+    required this.total,
+    required this.done,
+  });
+
+  final List<MediaItem> items;
+  final int completed;
+  final int total;
+  final bool done;
 }
 
 final class LibraryEntry {

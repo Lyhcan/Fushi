@@ -17,6 +17,7 @@ final class StremioClient {
   StremioClient({
     required StremioVault vault,
     String? libraryPath,
+    this.acceptLanguage,
     this.cachePages = 6,
     this.cacheLifetime = const Duration(minutes: 2),
   }) : _vault = vault,
@@ -26,6 +27,7 @@ final class StremioClient {
   }
 
   final StremioVault _vault;
+  final String? acceptLanguage;
   _Bridge _bridge;
   final int cachePages;
   final Duration cacheLifetime;
@@ -144,6 +146,7 @@ final class StremioClient {
                 'op': 'restore',
                 'key': _key,
                 'pending': _pending,
+                if (acceptLanguage != null) 'acceptLanguage': acceptLanguage,
               })
               as _Json;
       _apply(restored);
@@ -228,10 +231,23 @@ final class StremioClient {
   }
 
   Future<void> install(String manifestUrl) => _schedule('install', () async {
-    final trimmed = manifestUrl.trim();
-    final normalized = trimmed.toLowerCase().startsWith('stremio://')
-        ? 'https://${trimmed.substring(10)}'
-        : trimmed;
+    var normalized = manifestUrl.trim();
+    if (normalized.toLowerCase().startsWith('stremio://')) {
+      normalized = 'https://${normalized.substring(10)}';
+    }
+    final lower = normalized.toLowerCase();
+    for (final suffix in const [
+      '/#/configure/',
+      '/#/configure',
+      '/configure/',
+      '/configure',
+    ]) {
+      if (lower.endsWith(suffix)) {
+        normalized =
+            '${normalized.substring(0, normalized.length - suffix.length)}/manifest.json';
+        break;
+      }
+    }
     _apply(await _bridge.invoke({'op': 'install', 'url': normalized}));
   });
   Future<void> uninstall(StremioAddon addon) =>
@@ -274,14 +290,9 @@ final class StremioClient {
     int skip = 0,
     Map<String, String> filters = const {},
   }) {
-    if (skip < 0 ||
-        (skip > 0 && !catalog.paginated) ||
-        filters.keys.any(
-          (key) =>
-              const {'skip', 'genre', 'search'}.contains(key) ||
-              !catalog.filters.containsKey(key),
-        ))
+    if (skip < 0) {
       return Future.error(const StremioException('filter'));
+    }
     return _read(
       'browse',
       {
@@ -291,21 +302,315 @@ final class StremioClient {
         if (search != null) 'search': search,
         if (genre != null) 'genre': genre,
         if (skip > 0) 'skip': '$skip',
-        'filters': filters,
+        if (filters.isNotEmpty) 'filters': filters,
       },
       _media,
       cache: true,
     );
   }
 
+  Future<void> _abortJob(int jobId) async {
+    if (_closing || !_ready) return;
+    try {
+      await _schedule(
+        'abort_job',
+        () => _bridge.invoke({'op': 'abort_job', 'job': jobId}),
+      );
+    } on Object {
+      // Best-effort cleanup when a stream consumer cancels.
+    }
+  }
+
+  Stream<StremioShelfEvent> watchShelves(
+    List<({StremioCatalog catalog, String? genre})> requests,
+  ) {
+    if (requests.isEmpty) return const Stream<StremioShelfEvent>.empty();
+    late final StreamController<StremioShelfEvent> controller;
+    var cancelled = false;
+    int? activeJobId;
+    controller = StreamController<StremioShelfEvent>(
+      onListen: () {
+        unawaited(() async {
+          try {
+            final revision = requests.first.catalog._addon._revision;
+            final start = await _read('shelves_start', {
+              'revision': revision,
+              'requests': [
+                for (var i = 0; i < requests.length; i++)
+                  {
+                    'slot': i,
+                    ...requests[i].catalog._addon._ref,
+                    'type': requests[i].catalog.type,
+                    'id': requests[i].catalog.id,
+                    if (requests[i].genre != null) 'genre': requests[i].genre,
+                  },
+              ],
+            }, (v) => v as _Json);
+            final jobId = (start['job'] as num?)?.toInt() ?? 0;
+            activeJobId = jobId;
+            if (cancelled || controller.isClosed || jobId == 0) {
+              if (cancelled && jobId > 0) unawaited(_abortJob(jobId));
+              return;
+            }
+            while (!cancelled && !controller.isClosed) {
+              final next = await _read('shelves_next', {
+                'job': jobId,
+              }, (v) => v as _Json);
+              if (cancelled || controller.isClosed || next['done'] == true) {
+                break;
+              }
+              controller.add(
+                StremioShelfEvent(
+                  slot: (next['slot'] as num).toInt(),
+                  items: _media(next['items']),
+                  error: next['error']?.toString(),
+                ),
+              );
+            }
+          } catch (e, st) {
+            if (!cancelled && !controller.isClosed) {
+              controller.addError(e, st);
+            }
+          } finally {
+            if (!controller.isClosed) await controller.close();
+          }
+        }());
+      },
+      onCancel: () {
+        cancelled = true;
+        cancel();
+        final j = activeJobId;
+        if (j != null && j > 0) unawaited(_abortJob(j));
+      },
+    );
+    return controller.stream;
+  }
+
   Future<List<MediaItem>> search(String query) =>
       _read('search', {'search': query.trim()}, _media, cache: true);
+
+  Stream<StremioSearchUpdate> watchSearch(String query) {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) {
+      return Stream.value(
+        const StremioSearchUpdate(
+          items: [],
+          completed: 0,
+          total: 0,
+          done: true,
+        ),
+      );
+    }
+    late final StreamController<StremioSearchUpdate> controller;
+    var cancelled = false;
+    int? activeJobId;
+    controller = StreamController<StremioSearchUpdate>(
+      onListen: () {
+        unawaited(() async {
+          try {
+            final start = await _read('search_start', {
+              'search': trimmed,
+            }, (v) => v as _Json);
+            final jobId = (start['job'] as num?)?.toInt() ?? 0;
+            final total = (start['total'] as num?)?.toInt() ?? 0;
+            activeJobId = jobId;
+            if (cancelled || controller.isClosed) {
+              if (jobId > 0) unawaited(_abortJob(jobId));
+              return;
+            }
+            if (jobId == 0) {
+              controller.add(
+                StremioSearchUpdate(
+                  items: const [],
+                  completed: 0,
+                  total: total,
+                  done: true,
+                ),
+              );
+              return;
+            }
+            controller.add(
+              StremioSearchUpdate(
+                items: const [],
+                completed: 0,
+                total: total,
+                done: false,
+              ),
+            );
+            final seen = <String>{};
+            final accumulated = <MediaItem>[];
+            var completed = 0;
+            while (!cancelled && !controller.isClosed) {
+              final next = await _read('search_next', {
+                'job': jobId,
+              }, (v) => v as _Json);
+              if (cancelled || controller.isClosed) break;
+              if (next['done'] == true) {
+                controller.add(
+                  StremioSearchUpdate(
+                    items: List.unmodifiable(accumulated),
+                    completed: completed,
+                    total: total,
+                    done: true,
+                  ),
+                );
+                break;
+              }
+              completed++;
+              for (final item in _media(next['items'])) {
+                if (item.id.isNotEmpty && seen.add(item.id)) {
+                  accumulated.add(item);
+                }
+              }
+              controller.add(
+                StremioSearchUpdate(
+                  items: List.unmodifiable(accumulated),
+                  completed: completed,
+                  total: total,
+                  done: false,
+                ),
+              );
+            }
+          } catch (e, st) {
+            if (!cancelled && !controller.isClosed) {
+              controller.addError(e, st);
+            }
+          } finally {
+            if (!controller.isClosed) await controller.close();
+          }
+        }());
+      },
+      onCancel: () {
+        cancelled = true;
+        cancel();
+        final j = activeJobId;
+        if (j != null && j > 0) unawaited(_abortJob(j));
+      },
+    );
+    return controller.stream;
+  }
+
   Future<MediaItem> details(MediaItem item) => _read(
     'meta',
-    {'type': item.type, 'id': item.id},
+    {
+      'type': item.type,
+      'id': item.id,
+      if (item.originAddonId != null) 'originAddonId': item.originAddonId,
+    },
     (v) => MediaItem.fromJson(v as _Json),
     cache: true,
   );
+
+  Stream<StremioStreamResult> watchStreams(String type, String videoId) {
+    late final StreamController<StremioStreamResult> controller;
+    var cancelled = false;
+    int? activeJobId;
+    controller = StreamController<StremioStreamResult>(
+      onListen: () {
+        unawaited(() async {
+          try {
+            final start = await _read('streams_start', {
+              'type': type,
+              'id': videoId,
+            }, (v) => v as _Json);
+            final jobId = (start['job'] as num?)?.toInt() ?? 0;
+            activeJobId = jobId;
+            if (cancelled || controller.isClosed) {
+              if (jobId > 0) unawaited(_abortJob(jobId));
+              return;
+            }
+            final providers = List<StremioProviderStatus>.from(
+              _rows(start['providers']).map(StremioProviderStatus._),
+            );
+            final streams = <StremioStream>[];
+            if (jobId == 0) {
+              controller.add(
+                StremioStreamResult(
+                  streams: const [],
+                  providers: List.unmodifiable(providers),
+                  done: true,
+                ),
+              );
+              return;
+            }
+            controller.add(
+              StremioStreamResult(
+                streams: const [],
+                providers: List.unmodifiable(providers),
+                done: false,
+              ),
+            );
+            while (!cancelled && !controller.isClosed) {
+              final next = await _read('streams_next', {
+                'job': jobId,
+              }, (v) => v as _Json);
+              if (cancelled || controller.isClosed) break;
+              if (next['done'] == true) {
+                for (var i = 0; i < providers.length; i++) {
+                  if (providers[i].status == 'loading') {
+                    providers[i] = StremioProviderStatus(
+                      id: providers[i].id,
+                      name: providers[i].name,
+                      status: 'timeout',
+                      count: 0,
+                      error: 'timeout',
+                      index: providers[i].index,
+                    );
+                  }
+                }
+                controller.add(
+                  StremioStreamResult(
+                    streams: List.unmodifiable(streams),
+                    providers: List.unmodifiable(providers),
+                    done: true,
+                  ),
+                );
+                break;
+              }
+              final provJson = next['provider'] as _Json?;
+              if (provJson != null) {
+                final updated = StremioProviderStatus._(provJson);
+                final pos = updated.index != null
+                    ? providers.indexWhere((p) => p.index == updated.index)
+                    : providers.indexWhere(
+                        (p) => p.id == updated.id && p.status == 'loading',
+                      );
+                if (pos >= 0) {
+                  providers[pos] = updated;
+                } else {
+                  providers.add(updated);
+                }
+              }
+              streams.addAll(
+                _rows(next['streams']).map(StremioStream.fromJson),
+              );
+              controller.add(
+                StremioStreamResult(
+                  streams: List.unmodifiable(streams),
+                  providers: List.unmodifiable(providers),
+                  done: false,
+                ),
+              );
+            }
+          } catch (e, st) {
+            if (!cancelled && !controller.isClosed) {
+              controller.addError(e, st);
+            }
+          } finally {
+            if (!controller.isClosed) await controller.close();
+          }
+        }());
+      },
+      onCancel: () {
+        cancelled = true;
+        cancel();
+        final j = activeJobId;
+        if (j != null && j > 0) unawaited(_abortJob(j));
+      },
+    );
+    return controller.stream;
+  }
+
   Future<StremioStreamResult> resolveStreams(String type, String videoId) =>
       _read('streams', {'type': type, 'id': videoId}, (v) {
         if (v is List) {

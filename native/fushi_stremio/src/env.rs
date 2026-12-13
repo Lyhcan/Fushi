@@ -1,7 +1,10 @@
 //! Core network environment. Only resource and account futures run here.
 //! The full model runtime, file buckets and analytics are intentionally absent.
 use chrono::{DateTime, Utc};
-use http::{Method, Request};
+use http::{
+    HeaderMap, HeaderValue, Method, Request,
+    header::{ACCEPT, ACCEPT_LANGUAGE},
+};
 use serde::{Deserialize, Serialize};
 use std::{future::Future, time::Duration};
 use stremio_core::{
@@ -10,6 +13,8 @@ use stremio_core::{
     types::remote_config::ClientInfo,
 };
 use url::Url;
+
+const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
 
 pub struct Host;
 #[cfg(test)]
@@ -27,15 +32,37 @@ pub fn client() -> crate::Result<reqwest::Client> {
             attempt.follow()
         }
     });
+    let mut headers = HeaderMap::new();
+    headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
+    headers.insert(ACCEPT_LANGUAGE, HeaderValue::from_static("en-US,en;q=0.9"));
     reqwest::Client::builder()
         .https_only(true)
         .redirect(redirect)
+        .default_headers(headers)
         .timeout(Duration::from_secs(25))
         .pool_max_idle_per_host(2)
         .pool_idle_timeout(Duration::from_secs(30))
-        .user_agent("Fushi-Stremio/0.1")
+        .user_agent(BROWSER_UA)
         .build()
         .map_err(|_| "client")
+}
+
+pub fn spawn_with_env<F>(future: F) -> tokio::task::JoinHandle<()>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let client = HTTP.try_with(Clone::clone).ok();
+    #[cfg(test)]
+    if let Ok(fixture) = FIXTURE.try_with(|f| *f) {
+        return match client {
+            Some(c) => tokio::spawn(HTTP.scope(c, FIXTURE.scope(fixture, future))),
+            None => tokio::spawn(FIXTURE.scope(fixture, future)),
+        };
+    }
+    match client {
+        Some(c) => tokio::spawn(HTTP.scope(c, future)),
+        None => tokio::spawn(future),
+    }
 }
 
 pub fn valid_url(url: &Url) -> bool {
@@ -57,17 +84,123 @@ pub fn normalize_transport_url(url: &Url) -> Option<Url> {
 }
 
 pub fn parse_manifest_url(raw: &str) -> Option<Url> {
-    let trimmed = raw.trim();
-    let rewritten = if trimmed
+    let mut current = raw.trim().to_owned();
+    if current
         .get(..10)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("stremio://"))
     {
-        format!("https://{}", &trimmed[10..])
-    } else {
-        trimmed.to_owned()
-    };
-    let url = Url::parse(&rewritten).ok()?;
+        current = format!("https://{}", &current[10..]);
+    }
+    let lowered = current.to_ascii_lowercase();
+    for suffix in ["/#/configure/", "/#/configure", "/configure/", "/configure"] {
+        if lowered.ends_with(suffix) {
+            let cut = current.len() - suffix.len();
+            current.truncate(cut);
+            current.push_str("/manifest.json");
+            break;
+        }
+    }
+    let url = Url::parse(&current).ok()?;
     (valid_url(&url) && url.path().ends_with("/manifest.json")).then_some(url)
+}
+
+pub fn sanitize_accept_language(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return None;
+    }
+    trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b',' | b'.' | b';' | b'=' | b' '))
+        .then(|| trimmed.to_owned())
+}
+
+pub fn encode_uri_component(input: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(input.len());
+    for byte in input.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(*byte as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 0x0F) as usize] as char);
+        }
+    }
+    out
+}
+
+pub fn build_addon_resource_url(
+    transport_url: &Url,
+    resource: &str,
+    ty: &str,
+    id: &str,
+    extra: &[(String, String)],
+) -> Option<Url> {
+    let path = transport_url.path();
+    let suffix = "/manifest.json";
+    if path.len() < suffix.len()
+        || !path[path.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+    {
+        return None;
+    }
+    let base_path = &path[..path.len() - suffix.len()];
+    let tail = if extra.is_empty() {
+        format!(
+            "/{}/{}/{}.json",
+            encode_uri_component(resource),
+            encode_uri_component(ty),
+            encode_uri_component(id),
+        )
+    } else {
+        let query = extra
+            .iter()
+            .map(|(k, v)| format!("{}={}", encode_uri_component(k), encode_uri_component(v)))
+            .collect::<Vec<_>>()
+            .join("&");
+        format!(
+            "/{}/{}/{}/{}.json",
+            encode_uri_component(resource),
+            encode_uri_component(ty),
+            encode_uri_component(id),
+            query,
+        )
+    };
+    let mut next = transport_url.clone();
+    next.set_path(&format!("{base_path}{tail}"));
+    valid_url(&next).then_some(next)
+}
+
+pub async fn fetch_addon_json(
+    url: &Url,
+    accept_language: Option<&str>,
+) -> crate::Result<serde_json::Value> {
+    #[cfg(test)]
+    if let Ok(fixture) = FIXTURE.try_with(|f| *f) {
+        let uri: http::Uri = url.as_str().parse().map_err(|_| "network")?;
+        return Ok(fixture(&uri, serde_json::Value::Null));
+    }
+    if !valid_url(url) {
+        return Err("network");
+    }
+    let mut req = HTTP.with(|c| c.get(url.clone()));
+    if let Some(lang) = accept_language.and_then(sanitize_accept_language) {
+        if let Ok(val) = HeaderValue::from_str(&lang) {
+            req = req.header(ACCEPT_LANGUAGE, val);
+        }
+    }
+    let mut response = req.send().await.map_err(|_| "network")?;
+    if !response.status().is_success() {
+        return Err("network");
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| "network")? {
+        if bytes.len() + chunk.len() > 8 * 1024 * 1024 {
+            return Err("network");
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "malformed")
 }
 
 impl Env for Host {
@@ -120,7 +253,7 @@ impl Env for Host {
         Box::pin(async { Err(EnvError::StorageUnavailable) })
     }
     fn exec_concurrent<F: Future<Output = ()> + Send + 'static>(future: F) {
-        tokio::spawn(HTTP.scope(HTTP.with(Clone::clone), future));
+        spawn_with_env(future);
     }
     fn exec_sequential<F: Future<Output = ()> + Send + 'static>(future: F) {
         static WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
