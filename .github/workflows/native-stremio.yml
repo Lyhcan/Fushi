@@ -120,7 +120,7 @@ jobs:
       - name: Analyze Fushi integration
         working-directory: fushi
         run: |
-          dart analyze lib/src/media/video/stremio lib/src/media/video/video_library_section.dart lib/src/pages/implementations/browse_online_sources_view.dart lib/src/pages/implementations/video_fushi_page.dart lib/src/pages/implementations/video_library_shell.dart lib/src/sync/remote_video_client.dart test/media/video/stremio
+          dart analyze lib/src/media/video/stremio lib/src/media/video/video_library_section.dart lib/src/pages/implementations/browse_online_sources_view.dart lib/src/pages/implementations/game_shared.dart lib/src/pages/implementations/library_layout/apple/apple_library_layout.dart lib/src/pages/implementations/media_library_shell.dart lib/src/pages/implementations/music/music_library_page.dart lib/src/pages/implementations/video_fushi_page.dart lib/src/pages/implementations/video_library_shell.dart lib/src/sync/remote_video_client.dart test/media/video/stremio
       - name: Generate an authorized HTTP fixture for the player
         run: |
           sudo apt-get update -qq

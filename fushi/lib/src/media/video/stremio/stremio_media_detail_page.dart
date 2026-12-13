@@ -5,6 +5,11 @@
 /// installed addons returned, with which addon produced it and what it is
 /// (direct, torrent, external, refused), before anything plays.
 ///
+/// The picker is **progressive**: it lists every stream addon at once (each as a
+/// pill that reads `…` while it answers) and adds streams, re-sorted, as each
+/// addon replies, so a slow addon never holds the others back. Choosing a
+/// stream (or dismissing the sheet) stops the addons that have not answered.
+///
 /// * A *direct* stream starts the existing immersion player with exactly that
 ///   stream pinned: the player is handed the picker's list, so the addons are
 ///   not asked a second time.
@@ -808,7 +813,11 @@ class _StreamPickerSheet extends StatefulWidget {
 }
 
 class _StreamPickerSheetState extends State<_StreamPickerSheet> {
-  bool _loading = true;
+  /// The live request: addons answer one by one and the list grows with them.
+  StreamSubscription<StremioStreamResult>? _sub;
+
+  /// Every addon has answered (or the request ended or was stopped).
+  bool _done = false;
   String? _error;
   String? _note;
   List<StremioStream> _raw = const <StremioStream>[];
@@ -821,13 +830,28 @@ class _StreamPickerSheetState extends State<_StreamPickerSheet> {
   /// Latest request; an answer to an older one is dropped.
   int _seq = 0;
 
+  bool get _loading => !_done;
+
   @override
   void initState() {
     super.initState();
-    unawaited(_load());
+    _begin();
   }
 
-  void _adopt(List<StremioStream> merged, List<StremioProviderStatus> status) {
+  @override
+  void dispose() {
+    // The sheet may be dismissed while addons are still answering: stop asking.
+    _halt();
+    super.dispose();
+  }
+
+  /// Shows the title's own streams plus [fetched] (what the addons returned so
+  /// far), re-sorted, with [status] as the provider strip.
+  void _adopt(List<StremioStream> fetched, List<StremioProviderStatus> status) {
+    final List<StremioStream> merged = mergeStremioStreams(
+      widget.video.streams,
+      fetched,
+    );
     _raw = merged;
     _providers = status;
     _classified = sortClassifiedStreams(merged.map(classifyStremioStream));
@@ -837,50 +861,84 @@ class _StreamPickerSheetState extends State<_StreamPickerSheet> {
     }
   }
 
-  Future<void> _load() async {
+  /// Starts (or restarts) the request. Callers outside [initState] run it
+  /// inside `setState`.
+  void _begin() {
+    _halt();
     final int seq = ++_seq;
-    setState(() {
-      _loading = true;
-      _error = null;
-      _note = null;
-    });
-    try {
-      final StremioStreamResult result = await widget.client.resolveStreams(
-        widget.item.type,
-        widget.video.id,
-      );
-      if (!mounted || seq != _seq) return;
-      setState(() {
-        _adopt(
-          mergeStremioStreams(widget.video.streams, result.streams),
-          result.providers,
+    _done = false;
+    _error = null;
+    _note = null;
+    // The title's own streams are usable at once, before any addon answers.
+    _adopt(const <StremioStream>[], const <StremioProviderStatus>[]);
+    _sub = widget.client
+        .watchStreams(widget.item.type, widget.video.id)
+        .listen(
+          (StremioStreamResult update) => _onUpdate(seq, update),
+          onError: (Object error) => _onError(seq, error),
+          onDone: () => _onDone(seq),
         );
-        _loading = false;
-      });
-    } on StremioException catch (e) {
-      _failed(seq, StremioText.errorFor(e.code));
-    } on Object {
-      _failed(seq, StremioText.errorFor(StremioText.unexpected));
-    }
   }
 
-  void _failed(int seq, String message) {
+  /// Ignores whatever the current request still has to say and tells the core
+  /// to stop the addons that have not answered.
+  void _halt() {
+    _seq++;
+    final StreamSubscription<StremioStreamResult>? sub = _sub;
+    _sub = null;
+    if (sub != null) unawaited(sub.cancel());
+  }
+
+  void _onUpdate(int seq, StremioStreamResult update) {
     if (!mounted || seq != _seq) return;
     setState(() {
-      // Streams the title's own metadata lists remain usable.
-      _adopt(
-        mergeStremioStreams(widget.video.streams, const <StremioStream>[]),
-        const <StremioProviderStatus>[],
-      );
-      _error = message;
-      _loading = false;
+      _adopt(update.streams, update.providers);
+      _done = update.done;
     });
   }
 
+  void _onError(int seq, Object error) {
+    if (!mounted || seq != _seq) return;
+    setState(() {
+      // What already arrived stays usable next to the error.
+      _error = StremioText.errorFor(
+        error is StremioException ? error.code : StremioText.unexpected,
+      );
+      _finish();
+    });
+  }
+
+  void _onDone(int seq) {
+    if (!mounted || seq != _seq || _done) return;
+    // The request ended without a final update: it was cut short.
+    setState(_finish);
+  }
+
+  /// No more answers are coming: addons that never replied read as stopped.
+  void _finish() {
+    _done = true;
+    _providers = <StremioProviderStatus>[
+      for (final StremioProviderStatus p in _providers)
+        if (p.status == 'loading')
+          StremioProviderStatus(
+            id: p.id,
+            name: p.name,
+            status: 'error',
+            count: 0,
+            error: 'cancelled',
+            index: p.index,
+          )
+        else
+          p,
+    ];
+  }
+
+  void _refresh() => setState(_begin);
+
+  /// Stops asking the remaining addons; what has arrived stays usable.
   void _cancel() {
-    // Cancels the core's pending reads; the request in flight then completes
-    // with a "cancelled" error shown below.
-    widget.client.cancel();
+    _halt();
+    setState(_finish);
   }
 
   List<StremioClassifiedStream> get _visible {
@@ -895,6 +953,9 @@ class _StreamPickerSheetState extends State<_StreamPickerSheet> {
   void _select(StremioClassifiedStream chosen) {
     switch (chosen.kind) {
       case StremioStreamKind.direct:
+        // Addons still answering are not waited for: playback starts now with
+        // the list gathered so far.
+        _halt();
         Navigator.of(
           context,
         ).pop(_PickerOutcome(chosen: chosen, streams: _raw));
@@ -903,6 +964,7 @@ class _StreamPickerSheetState extends State<_StreamPickerSheet> {
           setState(() => _note = StremioText.pickerDownloadsUnavailable);
           return;
         }
+        _halt();
         Navigator.of(
           context,
         ).pop(_PickerOutcome(chosen: chosen, streams: _raw));
@@ -946,9 +1008,13 @@ class _StreamPickerSheetState extends State<_StreamPickerSheet> {
   Widget _controls(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final bool noAnswer =
-        !_loading && _error == null && _providers.isEmpty && _raw.isEmpty;
+        _done && _error == null && _providers.isEmpty && _raw.isEmpty;
     final bool noStreams =
-        !_loading && _error == null && _providers.isNotEmpty && _raw.isEmpty;
+        _done && _error == null && _providers.isNotEmpty && _raw.isEmpty;
+    final int total = _providers.length;
+    final int answered = _providers
+        .where((StremioProviderStatus p) => p.status != 'loading')
+        .length;
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Column(
@@ -963,7 +1029,7 @@ class _StreamPickerSheetState extends State<_StreamPickerSheet> {
                   selected: false,
                   leadingIcon: FushiIcons.refresh,
                   allowLabelOverflow: true,
-                  onSelected: _loading ? null : (bool _) => unawaited(_load()),
+                  onSelected: _loading ? null : (bool _) => _refresh(),
                 ),
                 const SizedBox(width: 8),
                 FushiSelectableChip(
@@ -999,7 +1065,9 @@ class _StreamPickerSheetState extends State<_StreamPickerSheet> {
                   child: adaptiveIndicator(context: context, strokeWidth: 2),
                 ),
                 const SizedBox(width: 12),
-                const Expanded(child: Text(StremioText.pickerLoading)),
+                Expanded(
+                  child: Text(StremioText.streamLoading(answered, total)),
+                ),
                 FushiTextButton(
                   onPressed: _cancel,
                   child: const Text(StremioText.cancel),
@@ -1014,7 +1082,7 @@ class _StreamPickerSheetState extends State<_StreamPickerSheet> {
               message: _error!,
               actions: <Widget>[
                 FushiTextButton(
-                  onPressed: _loading ? null : () => unawaited(_load()),
+                  onPressed: _loading ? null : _refresh,
                   child: const Text(StremioText.retry),
                 ),
               ],

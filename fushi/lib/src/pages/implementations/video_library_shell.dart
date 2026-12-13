@@ -217,6 +217,8 @@ class _VideoLibraryShellState extends State<VideoLibraryShell> {
       switch (_groupOf(value)) {
         case LibrarySectionGroup.library:
           _librarySection = value;
+        case LibrarySectionGroup.stremio:
+          break;
         case LibrarySectionGroup.online:
           _onlineSection = value;
         case null:
@@ -249,6 +251,7 @@ class _VideoLibraryShellState extends State<VideoLibraryShell> {
   ) {
     final VideoLibrarySection? last = switch (group) {
       LibrarySectionGroup.library => _librarySection,
+      LibrarySectionGroup.stremio => VideoLibrarySection.stremio,
       LibrarySectionGroup.online => _onlineSection,
     };
     return members.any(
@@ -263,6 +266,7 @@ class _VideoLibraryShellState extends State<VideoLibraryShell> {
     List<LibrarySectionTab<VideoLibrarySection>> members,
   ) => switch (group) {
     LibrarySectionGroup.library => t.library_view_media,
+    LibrarySectionGroup.stremio => 'Stremio',
     LibrarySectionGroup.online =>
       members.length == 1 ? members.single.label : t.library_view_online,
   };
@@ -458,7 +462,7 @@ class _VideoLibraryShellState extends State<VideoLibraryShell> {
     VideoLibrarySection.series => FushiIcons.collections,
     VideoLibrarySection.allVideos => FushiIcons.video,
     VideoLibrarySection.mediaServers => FushiIcons.server,
-    VideoLibrarySection.stremio => FushiIcons.globe,
+    VideoLibrarySection.stremio => FushiIcons.play,
     VideoLibrarySection.discover => FushiIcons.globe,
     VideoLibrarySection.onlineSources => FushiIcons.cloud,
     VideoLibrarySection.extensions => FushiIcons.apps,
@@ -679,8 +683,8 @@ LibrarySectionGroup? _groupOf(VideoLibrarySection section) => switch (section) {
   VideoLibrarySection.home ||
   VideoLibrarySection.series ||
   VideoLibrarySection.allVideos ||
-  VideoLibrarySection.mediaServers ||
-  VideoLibrarySection.stremio => LibrarySectionGroup.library,
+  VideoLibrarySection.mediaServers => LibrarySectionGroup.library,
+  VideoLibrarySection.stremio => LibrarySectionGroup.stremio,
   VideoLibrarySection.discover ||
   VideoLibrarySection.onlineSources ||
   VideoLibrarySection.extensions => LibrarySectionGroup.online,

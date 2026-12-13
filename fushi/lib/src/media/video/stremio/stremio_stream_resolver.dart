@@ -273,6 +273,8 @@ String _providerResult(StremioProviderStatus provider) {
     case 'ok':
     case 'empty':
       return '${provider.count}';
+    case 'loading':
+      return 'loading';
     case 'timeout':
       return 'timeout';
     case 'skipped':
@@ -284,7 +286,8 @@ String _providerResult(StremioProviderStatus provider) {
 }
 
 /// A compact, secret-free summary of which addons answered:
-/// `AIOStreams: 12 · NoTorrent: 0 · Local Files: skipped`. Empty when
+/// `AIOStreams: 12 · NoTorrent: 0 · Local Files: skipped`. An addon that has
+/// not answered yet (a progressive request) reads `loading`. Empty when
 /// [providers] is.
 String describeStremioProviders(List<StremioProviderStatus> providers) {
   return providers
@@ -296,13 +299,16 @@ String describeStremioProviders(List<StremioProviderStatus> providers) {
 }
 
 /// The label of one provider filter pill: `AIOStreams (12)`,
-/// `NoTorrent (error: network)`, `Local Files (skipped)`.
+/// `NoTorrent (error: network)`, `Local Files (skipped)`, and `AIOStreams (…)`
+/// while the addon is still answering.
 String stremioProviderPillLabel(StremioProviderStatus provider) {
   final String name = safeStremioProviderName(provider.name);
   switch (provider.status) {
     case 'ok':
     case 'empty':
       return '$name (${provider.count})';
+    case 'loading':
+      return '$name (…)';
     case 'timeout':
       return '$name (timeout)';
     case 'skipped':

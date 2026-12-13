@@ -8,8 +8,6 @@ abstract final class StremioText {
   static const String devHint =
       'Validation route (FUSHI_STREMIO build). Addons are third-party sources; '
       'only HTTPS manifests can be installed.';
-  static const String embeddedHint =
-      'Validation build. Addons are third-party sources.';
   static const String openTile = 'Stremio (validation)';
   static const String openTileSubtitle =
       'Account, addons and catalogs from the official Stremio core';
@@ -84,17 +82,28 @@ abstract final class StremioText {
   static const String searchHint = 'Search all catalogs';
   static const String searchClear = 'Clear search';
   static const String searchResults = 'Search results';
+
+  /// Progress of a search that streams in as each addon answers.
+  static String searchingAddons(int done, int total) => total <= 0
+      ? 'Searching your addons…'
+      : 'Searching addons: $done of $total answered';
   static const String browse = 'Browse & genres';
   static const String browseCatalog = 'Catalog';
+  static const String browseBack = 'Back to shelves';
   static const String noCatalogsInSection =
       'No catalogs for this section. Install an addon that provides them.';
   static const String shelfFailed = 'Could not load this catalog.';
   static const String shelfLoading = 'Loading…';
+  static const String seeAll = 'See all';
+  static const String loadMoreCatalogs = 'Load more catalogs';
 
   // Cinematic cards.
   static const String chooseSource = 'Choose source';
+  static const String watch = 'Watch';
   static const String resume = 'Resume';
   static const String details = 'Details';
+  static const String save = 'Save';
+  static const String saved = 'Saved';
   static const String posterMissing = 'No poster';
 
   // Item page.
@@ -115,6 +124,11 @@ abstract final class StremioText {
   // Stream picker.
   static const String pickerTitle = 'Choose a source';
   static const String pickerLoading = 'Asking your addons for streams…';
+
+  /// Streams arrive addon by addon: how many have answered so far.
+  static String streamLoading(int answered, int total) => total <= 0
+      ? pickerLoading
+      : 'Asking your addons: $answered of $total answered';
   static const String pickerRefresh = 'Refresh';
   static const String pickerNoProviders =
       'No installed addon advertises streams for this title. Install or '

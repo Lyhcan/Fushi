@@ -167,6 +167,7 @@ class _AppleLibraryLayoutState<T extends Object>
                 label: group.label,
                 icon: switch (group.group) {
                   LibrarySectionGroup.library => FushiIcons.books,
+                  LibrarySectionGroup.stremio => FushiIcons.play,
                   LibrarySectionGroup.online => FushiIcons.globe,
                 },
                 selected: group.group == spec.currentGroup,

@@ -253,6 +253,100 @@ void main() {
       );
     });
 
+    test('an addon that has not answered yet reads as loading', () {
+      const List<StremioProviderStatus> providers = <StremioProviderStatus>[
+        StremioProviderStatus(
+          id: 'a',
+          name: 'AIOStreams',
+          status: 'loading',
+          count: 0,
+          index: 0,
+        ),
+        StremioProviderStatus(
+          id: 'n',
+          name: 'NoTorrent',
+          status: 'ok',
+          count: 3,
+          index: 1,
+        ),
+        StremioProviderStatus(
+          id: 't',
+          name: 'Torrentio',
+          status: 'timeout',
+          count: 0,
+          error: 'timeout',
+          index: 2,
+        ),
+      ];
+      expect(
+        describeStremioProviders(providers),
+        'AIOStreams: loading · NoTorrent: 3 · Torrentio: timeout',
+      );
+      expect(stremioProviderPillLabel(providers[0]), 'AIOStreams (…)');
+      expect(stremioProviderPillLabel(providers[1]), 'NoTorrent (3)');
+      expect(stremioProviderPillLabel(providers[2]), 'Torrentio (timeout)');
+    });
+
+    test('a loading addon with a hostile name still shows no URL', () {
+      const StremioProviderStatus loading = StremioProviderStatus(
+        id: 'x',
+        name: 'https://token@host.example/manifest.json',
+        status: 'loading',
+        count: 0,
+      );
+      expect(
+        describeStremioProviders(const <StremioProviderStatus>[loading]),
+        'Addon: loading',
+      );
+      expect(stremioProviderPillLabel(loading), 'Addon (…)');
+    });
+
+    test('a growing result keeps the title\'s own streams first, once', () {
+      const StremioStream inline = StremioStream(
+        name: 'inline',
+        url: 'https://cdn.example/i.mkv',
+      );
+      const StremioStream first = StremioStream(
+        name: 'A',
+        url: 'https://cdn.example/a.mkv',
+      );
+      const StremioStream second = StremioStream(
+        name: 'B',
+        magnet: 'magnet:?xt=urn:btih:$_hash',
+      );
+      List<String> names(List<StremioStream> streams) => <String>[
+        for (final StremioStream s in streams) s.name,
+      ];
+      // Before any addon answers: the inline streams alone.
+      expect(
+        names(
+          mergeStremioStreams(const <StremioStream>[
+            inline,
+          ], const <StremioStream>[]),
+        ),
+        <String>['inline'],
+      );
+      // Each update carries everything received so far.
+      expect(
+        names(
+          mergeStremioStreams(
+            const <StremioStream>[inline],
+            const <StremioStream>[first],
+          ),
+        ),
+        <String>['inline', 'A'],
+      );
+      expect(
+        names(
+          mergeStremioStreams(
+            const <StremioStream>[inline],
+            const <StremioStream>[inline, first, second],
+          ),
+        ),
+        <String>['inline', 'A', 'B'],
+      );
+    });
+
     test('error text that is not a short code never leaks', () {
       const StremioProviderStatus leaky = StremioProviderStatus(
         id: 'x',

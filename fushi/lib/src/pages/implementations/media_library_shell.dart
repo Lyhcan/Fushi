@@ -75,7 +75,7 @@ enum MediaLibraryViewKind {
 /// 导入（扫描根 + 快速导入）是低频管理页，不占页签：由工具栏右端的
 /// [libraryImportChromeButton] 进入。一级恒为一到两段，任何宽度都放得下；组内
 /// 多个视图由顶栏下方的二级胶囊切换。书 / 漫画 / 视频 / 游戏四个库页同一分法。
-enum LibrarySectionGroup { library, online }
+enum LibrarySectionGroup { library, stremio, online }
 
 /// [kind] 所属的一级分组；导入（[MediaLibraryViewKind.sources]）不属于任何组。
 LibrarySectionGroup? librarySectionGroupOf(MediaLibraryViewKind kind) =>
@@ -689,6 +689,7 @@ class _MediaLibraryShellState extends State<MediaLibraryShell>
           // 「我的」组叫组名「媒体库」（与视频页同一口径）：页名（书架 / 漫画）
           // 已画在标题上，组页签再叫「书架」就紧挨着重复一遍。
           LibrarySectionGroup.library => t.library_view_media,
+          LibrarySectionGroup.stremio => 'Stremio',
           LibrarySectionGroup.online => t.library_view_online,
         };
 }
