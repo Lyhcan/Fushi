@@ -74,10 +74,14 @@ void main() {
       libraryPath: '/missing/fushi_stremio.so',
     );
     expect(v.reads, 0);
-    await expectLater(
-      client.initialize(),
-      throwsA(isA<StremioException>().having((e) => e.code, 'code', 'native')),
-    );
+    for (int attempt = 0; attempt < 2; attempt++) {
+      await expectLater(
+        client.initialize(),
+        throwsA(
+          isA<StremioException>().having((e) => e.code, 'code', 'native'),
+        ),
+      );
+    }
     await client.dispose();
   });
   final library = Platform.environment['FUSHI_STREMIO_LIBRARY'];

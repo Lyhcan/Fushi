@@ -82,6 +82,7 @@ abstract final class StremioText {
     'storage' => 'Unable to access secure storage. Check the device keyring.',
     'conflict' || 'stale' => 'Your addons changed. Sync and try again.',
     'manifest' => 'Check the addon manifest and its HTTPS address.',
+    'sync_required' => 'Sync your library before changing this item.',
     'installed' => 'This addon is already installed.',
     'filter' => 'Check the filters required by this catalog.',
     'cancelled' => 'Request cancelled.',

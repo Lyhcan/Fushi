@@ -29,6 +29,7 @@ pub struct Session {
     key: Option<AuthKey>,
     addons: Vec<Descriptor>,
     library: LibraryBucket,
+    library_loaded: bool,
     dirty: HashMap<String, LibraryItem>,
     revision: u64,
 }
@@ -79,7 +80,9 @@ impl Session {
                 if self.key.is_none() {
                     self.addons = Profile::default().addons;
                 }
-                Ok(self.snapshot())
+                let mut snapshot = self.snapshot();
+                snapshot["library"] = self.library_view()["library"].take();
+                Ok(snapshot)
             }
             "login" => {
                 let login = AuthRequest::Login {
@@ -148,6 +151,7 @@ impl Session {
                         .await?;
                         self.reconcile(rows);
                     }
+                    self.library_loaded = true;
                     self.flush(&key).await?;
                 }
                 Ok(self.library_view())
@@ -343,7 +347,10 @@ impl Session {
         .buffered(3);
         let mut out = Vec::new();
         let mut valid = false;
-        while let Some(answer) = requests.next().await {
+        // Preserve successful responses even when a slow provider exhausts
+        // the per-command deadline. Dropping the stream cancels outstanding work.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(18);
+        while let Ok(Some(answer)) = tokio::time::timeout_at(deadline, requests.next()).await {
             match (op, answer) {
                 ("meta", Ok(ResourceResponse::Meta { meta }))
                     if meta.preview.id == r["id"] && meta.preview.r#type == r["type"] =>
@@ -379,6 +386,11 @@ impl Session {
     fn change(&mut self, req: &Value) -> Result<Value> {
         let preview: MetaItemPreview =
             serde_json::from_value(req["item"].clone()).map_err(|_| "invalid")?;
+        // The API replaces a complete LibraryItem. Until the first pull succeeds
+        // we can safely edit only records recovered from the secure queue.
+        if self.key.is_some() && !self.library_loaded && !self.dirty.contains_key(&preview.id) {
+            return Err("sync_required");
+        }
         let mut item = self
             .library
             .items
@@ -424,6 +436,9 @@ impl Session {
                 .is_some_and(|old| old.mtime.timestamp_millis() <= item.mtime.timestamp_millis())
             {
                 self.dirty.remove(&item.id);
+                // Remote timestamps have millisecond precision. Do not let a
+                // local sub-millisecond remainder win a tie in merge_items.
+                self.library.items.insert(item.id.clone(), item.clone());
             }
         }
         self.library.merge_items(remote);
@@ -487,6 +502,8 @@ mod tests {
             ..Default::default()
         };
         let req = json!({"item":{"id":"ep","type":"series","name":"Example"},"video":"ep:2:3","duration":90000,"position":2000});
+        assert_eq!(s.change(&req), Err("sync_required"));
+        s.library_loaded = true;
         let result = s.change(&req).unwrap();
         assert_eq!(result["entry"]["continue"], true);
         let mut remote = s.dirty["ep"].clone();
@@ -495,7 +512,7 @@ mod tests {
         s.reconcile(vec![remote.clone()]);
         assert_eq!(s.library.items["ep"].state.time_offset, 2000);
         assert_eq!(s.dirty.len(), 1);
-        remote.mtime += chrono::Duration::seconds(5);
+        remote.mtime += chrono::Duration::seconds(2);
         s.reconcile(vec![remote]);
         assert_eq!(s.library.items["ep"].state.time_offset, 10);
         assert!(s.dirty.is_empty());
@@ -607,7 +624,8 @@ mod protocol {
             assert_eq!(s.dispatch("subtitles",&video).await.unwrap()[0]["lang"],"eng");
             let changed=s.change(&json!({"item":page[0],"video":"episode","position":12000,"duration":30000})).unwrap();
             let mut restored=Session::default();
-            restored.dispatch("restore",&json!({"key":auth["key"],"pending":changed["pending"]})).await.unwrap();
+            let snapshot=restored.dispatch("restore",&json!({"key":auth["key"],"pending":changed["pending"]})).await.unwrap();
+            assert_eq!(snapshot["library"][0]["position"],12000);
             let flushed=restored.dispatch("flush",&Value::Null).await.unwrap();
             assert_eq!(flushed["changes"][0]["position"],12000);
             assert!(restored.dirty.is_empty());

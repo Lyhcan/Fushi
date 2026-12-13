@@ -26,7 +26,7 @@ final class StremioClient {
   }
 
   final StremioVault _vault;
-  final _Bridge _bridge;
+  _Bridge _bridge;
   final int cachePages;
   final Duration cacheLifetime;
   final _cache = LinkedHashMap<String, (DateTime, Object)>();
@@ -137,18 +137,23 @@ final class StremioClient {
     } catch (_) {
       throw const StremioException('storage');
     }
-    await _bridge.start();
     try {
-      _apply(
-        await _bridge.invoke({
-          'op': 'restore',
-          'key': _key,
-          'pending': _pending,
-        }),
-      );
+      await _bridge.start();
+      final restored =
+          await _bridge.invoke({
+                'op': 'restore',
+                'key': _key,
+                'pending': _pending,
+              })
+              as _Json;
+      _apply(restored);
+      _mergeEntries(restored);
       _ready = true;
     } catch (_) {
       await _bridge.close();
+      _bridge = _Bridge(_bridge.path);
+      _key = null;
+      _pending = const [];
       rethrow;
     }
     if (authenticated) await _sync();
@@ -207,15 +212,19 @@ final class StremioClient {
 
   Future<void> _updateLibrary(String op) async {
     final response = await _bridge.invoke({'op': op}) as _Json;
+    _mergeEntries(response);
+    final hadPending = pendingSync;
+    _pending = response['pending'];
+    if (authenticated && hadPending) await _save();
+  }
+
+  void _mergeEntries(_Json response) {
     if (response.containsKey('library')) _entries.clear();
     _sorted = null;
     for (final row in _rows(response['changes'] ?? response['library'])) {
       final entry = LibraryEntry._(row);
       _entries[entry.item.id] = entry;
     }
-    final hadPending = pendingSync;
-    _pending = response['pending'];
-    if (authenticated && hadPending) await _save();
   }
 
   Future<void> install(String manifestUrl) => _schedule('install', () async {
@@ -339,8 +348,10 @@ final class StremioClient {
         _sorted = null;
         _entries[item.id] = LibraryEntry._(response['entry']);
         _pending = response['pending'];
-        if (pendingSync) await _save();
       }
+      // A storage failure leaves the in-memory change dirty. A retry with the
+      // same position still has to persist the record before any network write.
+      if (pendingSync) await _save();
       if (pendingSync &&
           (flush ||
               _lastPush == null ||

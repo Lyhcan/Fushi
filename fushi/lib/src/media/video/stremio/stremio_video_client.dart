@@ -2,9 +2,8 @@
 ///
 /// [StremioVideoClient] adapts a Stremio [MediaItem] (a movie, or a series with
 /// its episode list) to the [RemoteVideoClient] contract that `VideoFushiPage`
-/// already consumes for media servers and Aniyomi sources. Nothing in the
-/// player changes, so every immersion feature (subtitle cues, lookup, mining,
-/// study stats ...) works unchanged.
+/// already consumes for media servers and Aniyomi sources. The page retains
+/// ownership of subtitle cues, lookup, mining and study statistics.
 ///
 /// * **Streams.** Only http(s) streams that pass [assessStremioStream] are
 ///   offered; headers go through [RemoteVideoStreamHeaders] already reduced to
@@ -380,7 +379,7 @@ class StremioVideoClient
           uri: uri,
           headers: assessment.headers,
           label: _streamLabel(stream, uri),
-          key: '${stream.name}|${uri.origin}${uri.path}',
+          key: '${stream.name}|$uri',
         );
         (uri.scheme == 'https' ? secure : cleartext).add(candidate);
       } else if ((stream.magnet ?? '').isNotEmpty) {

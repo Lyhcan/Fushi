@@ -117,6 +117,19 @@ void main() {
       expect(core.streamRequests, <String>['series/tt1:1:1']);
     });
 
+    test('variants sharing a path select the exact offered URL', () async {
+      core.streamList = const <StremioStream>[
+        StremioStream(name: 'cdn', url: 'https://media.example/a?quality=sd'),
+        StremioStream(name: 'cdn', url: 'https://media.example/a?quality=hd'),
+      ];
+      final String id = idOf('tt1:1:1');
+      await client.remoteVideoStreamUrls(id);
+      client.streamVariantIndex = 1;
+      final RemoteVideoStreamUrls urls = await client.remoteVideoStreamUrls(id);
+      expect(urls.streamUrl, 'https://media.example/a?quality=hd');
+      expect(core.streamRequests, hasLength(1));
+    });
+
     test('streams listed by the title itself play without an addon', () async {
       final MediaItem withStreams = MediaItem(
         id: 'tt2',
