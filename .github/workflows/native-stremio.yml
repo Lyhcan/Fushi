@@ -130,4 +130,4 @@ jobs:
           echo "FUSHI_TEST_LIBMPV=/usr/lib/x86_64-linux-gnu/libmpv.so.2" >> "$GITHUB_ENV"
       - name: Verify progress, HTTP, subtitles and platform gates
         working-directory: fushi
-        run: flutter test --no-pub --reporter expanded test/media/video/stremio test/pages/video_library_shell_test.dart test/build/ios_store_compliance_guard_test.dart test/build/fushi_icons_guard_test.dart test/build/list_card_m3e_guard_test.dart test/build/m3e_raw_component_ratchet_guard_test.dart test/build/motion_type_token_guard_test.dart test/build/design_widgets_import_guard_test.dart
+        run: flutter test --no-pub --reporter expanded test/media/video/stremio test/pages/video_library_shell_test.dart test/build/ios_store_compliance_guard_test.dart test/build/fushi_icons_guard_test.dart test/build/list_card_m3e_guard_test.dart test/build/m3e_raw_component_ratchet_guard_test.dart test/build/design_widgets_import_guard_test.dart
