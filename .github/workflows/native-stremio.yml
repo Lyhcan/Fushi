@@ -55,3 +55,17 @@ jobs:
         run: |
           cargo test --profile quick --locked --lib
           bash build_linux_so.sh
+      - if: matrix.platform == 'linux'
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.50.0'
+          channel: stable
+      - name: Run package tests against the release ABI
+        if: matrix.platform == 'linux'
+        working-directory: packages/fushi_stremio
+        env:
+          FUSHI_STREMIO_LIBRARY: ${{ github.workspace }}/native/fushi_stremio/target/release/libfushi_stremio.so
+        run: |
+          flutter pub get --enforce-lockfile
+          dart analyze lib test
+          dart test -r expanded

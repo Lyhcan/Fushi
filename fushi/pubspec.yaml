@@ -106,6 +106,8 @@ dependencies:
   fushi_corpus:
     path: ../packages/fushi_corpus
   # 网页广告 / 跟踪拦截（adblock-rust FFI + 过滤列表管理），WebView 接线在 lib/src/web_adblock/。
+  fushi_stremio:
+    path: ../packages/fushi_stremio
   fushi_web_core:
     path: ../packages/fushi_web_core
   fushi_audio:

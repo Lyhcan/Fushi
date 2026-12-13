@@ -1,0 +1,356 @@
+/// Lazy Stremio client. No plugin or widget dependency.
+library;
+
+import 'dart:async';
+import 'dart:collection';
+import 'dart:convert';
+import 'dart:ffi';
+import 'dart:io';
+import 'dart:isolate';
+
+import 'package:ffi/ffi.dart';
+
+part 'src/models.dart';
+part 'src/bridge.dart';
+
+final class StremioClient {
+  StremioClient({
+    required StremioVault vault,
+    String? libraryPath,
+    this.cachePages = 6,
+    this.cacheLifetime = const Duration(minutes: 2),
+  }) : _vault = vault,
+       _bridge = _Bridge(libraryPath) {
+    if (cachePages < 0 || cachePages > 64)
+      throw RangeError.range(cachePages, 0, 64);
+  }
+
+  final StremioVault _vault;
+  final _Bridge _bridge;
+  final int cachePages;
+  final Duration cacheLifetime;
+  final _cache = LinkedHashMap<String, (DateTime, Object)>();
+  final _events = StreamController<StremioEvent>.broadcast();
+  Stream<StremioEvent> get events => _events.stream;
+  Stream<StremioEvent> watch(String operation) =>
+      events.where((e) => e.operation == operation);
+  List<StremioAddon> _addons = const [];
+  List<StremioCatalog> _catalogs = const [];
+  final _entries = <String, LibraryEntry>{};
+  List<StremioAddon> get addons => _addons;
+  List<StremioCatalog> get catalogs => _catalogs;
+  List<LibraryEntry> get library => List.unmodifiable(
+    _entries.values.toList()
+      ..sort((a, b) => b.updatedAtMs.compareTo(a.updatedAtMs)),
+  );
+  Iterable<LibraryEntry> get favorites => library.where((e) => e.favorite);
+  Iterable<LibraryEntry> get history =>
+      library.where((e) => e.watched || e.positionMs > 0);
+  Iterable<LibraryEntry> get continueWatching =>
+      library.where((e) => e.continueWatching);
+
+  String? _key;
+  List<dynamic> _pending = const [];
+  bool get authenticated => _key != null;
+  bool get pendingSync => _pending.isNotEmpty;
+  bool _ready = false, _closing = false;
+  Future<void> _tail = Future.value();
+  int _queued = 0;
+  Future<void>? _disposed;
+
+  // Serialize mutations and credential writes, including restore vs logout.
+  // Provider fan-out is limited to three requests inside the Rust command.
+  Future<T> _schedule<T>(
+    String op,
+    Future<T> Function() body, {
+    bool read = false,
+  }) {
+    if (_closing) return Future.error(const StremioException('closed'));
+    if (_queued >= 24) return Future.error(const StremioException('busy'));
+    _queued++;
+    final generation = _bridge._generation;
+    final result = Completer<T>();
+    _tail = _tail.then((_) async {
+      String? error;
+      _events.add(StremioEvent(op, loading: true));
+      try {
+        if (!_ready && op != 'initialize')
+          throw const StremioException('closed');
+        if (read && generation != _bridge._generation)
+          throw const StremioException('cancelled');
+        final value = await body();
+        if (read && generation != _bridge._generation)
+          throw const StremioException('cancelled');
+        result.complete(value);
+      } catch (e) {
+        error = e is StremioException ? e.code : 'malformed';
+        if (error == 'expired') {
+          try {
+            await _reset();
+          } catch (_) {
+            error = 'storage';
+          }
+        }
+        result.completeError(StremioException(error));
+      } finally {
+        _queued--;
+        _events.add(StremioEvent(op, loading: false, error: error));
+      }
+    });
+    return result.future;
+  }
+
+  void _apply(_Json data) {
+    final addons = <StremioAddon>[];
+    final catalogs = <StremioCatalog>[];
+    for (final row in _rows(data['addons'])) {
+      final a = StremioAddon._(row);
+      addons.add(a);
+      catalogs.addAll(
+        _rows(row['catalogs']).map((m) => StremioCatalog._(a, m)),
+      );
+    }
+    _addons = List.unmodifiable(addons);
+    _catalogs = List.unmodifiable(catalogs);
+    _cache.clear();
+  }
+
+  Future<void> _save() async {
+    try {
+      await _vault.write(
+        _key == null ? null : jsonEncode({'key': _key, 'pending': _pending}),
+      );
+    } catch (_) {
+      throw const StremioException('storage');
+    }
+  }
+
+  Future<void> initialize() => _schedule('initialize', () async {
+    if (_ready) return;
+    _Json record;
+    try {
+      final saved = await _vault.read();
+      record = saved == null ? {} : jsonDecode(saved) as _Json;
+      _key = record['key'] as String?;
+      _pending = record['pending'] as List? ?? const [];
+    } catch (_) {
+      throw const StremioException('storage');
+    }
+    await _bridge.start();
+    try {
+      _apply(
+        await _bridge.invoke({
+          'op': 'restore',
+          'key': _key,
+          'pending': _pending,
+        }),
+      );
+      _ready = true;
+    } catch (_) {
+      await _bridge.close();
+      rethrow;
+    }
+    if (authenticated) await _sync();
+  });
+
+  Future<void> login(String email, String password) =>
+      _schedule('login', () async {
+        if (authenticated) throw const StremioException('authenticated');
+        final response =
+            await _bridge.invoke({
+                  'op': 'login',
+                  'email': email.trim(),
+                  'password': password,
+                })
+                as _Json;
+        _key = response['key'] as String;
+        _pending = const [];
+        _entries.clear();
+        _apply({});
+        try {
+          await _save();
+        } catch (_) {
+          await _reset();
+          rethrow;
+        }
+        await _sync();
+      });
+
+  Future<void> _reset() async {
+    _key = null;
+    _pending = const [];
+    _entries.clear();
+    _apply(await _bridge.invoke({'op': 'restore'}));
+    await _save();
+  }
+
+  Future<void> logout() {
+    cancel();
+    return _schedule('logout', () async {
+      try {
+        await _bridge.invoke({'op': 'logout'});
+      } finally {
+        await _reset();
+      }
+    });
+  }
+
+  Future<void> sync() => _schedule('sync', _sync);
+  Future<void> _sync() async {
+    _apply(await _bridge.invoke({'op': 'addons'}));
+    await _updateLibrary('sync');
+  }
+
+  Future<void> _updateLibrary(String op) async {
+    final response = await _bridge.invoke({'op': op}) as _Json;
+    _entries.clear();
+    for (final row in _rows(response['library'])) {
+      final entry = LibraryEntry._(row);
+      _entries[entry.item.id] = entry;
+    }
+    final hadPending = pendingSync;
+    _pending = response['pending'];
+    if (authenticated && hadPending) await _save();
+  }
+
+  Future<void> install(String manifestUrl) => _schedule('install', () async {
+    _apply(await _bridge.invoke({'op': 'install', 'url': manifestUrl.trim()}));
+  });
+  Future<void> uninstall(StremioAddon addon) =>
+      _schedule('uninstall', () async {
+        _apply(await _bridge.invoke({'op': 'uninstall', ...addon._ref}));
+      });
+
+  Future<T> _read<T extends Object>(
+    String op,
+    _Json fields,
+    T Function(dynamic) decode, {
+    bool cache = false,
+  }) => _schedule(op, () async {
+    final key = jsonEncode([op, fields]);
+    final hit = _cache.remove(key);
+    if (hit != null && hit.$1.isAfter(DateTime.now())) {
+      _cache[key] = hit;
+      return hit.$2 as T;
+    }
+    final value = decode(
+      await _bridge.invoke({
+        'op': op,
+        ...fields,
+        'generation': _bridge._generation,
+      }),
+    );
+    if (cache && cachePages > 0) {
+      if (_cache.length >= cachePages) _cache.remove(_cache.keys.first);
+      _cache[key] = (DateTime.now().add(cacheLifetime), value);
+    }
+    return value;
+  }, read: true);
+
+  List<MediaItem> _media(dynamic rows) =>
+      List.unmodifiable(_rows(rows).map(MediaItem.fromJson));
+  Future<List<MediaItem>> browse(
+    StremioCatalog catalog, {
+    String? search,
+    String? genre,
+    int skip = 0,
+    Map<String, String> filters = const {},
+  }) {
+    if (skip < 0 || (skip > 0 && !catalog.paginated))
+      return Future.error(const StremioException('filter'));
+    return _read(
+      'browse',
+      {
+        ...catalog._addon._ref,
+        'type': catalog.type,
+        'id': catalog.id,
+        if (search != null) 'search': search,
+        if (genre != null) 'genre': genre,
+        if (skip > 0) 'skip': '$skip',
+        'filters': filters,
+      },
+      _media,
+      cache: true,
+    );
+  }
+
+  Future<List<MediaItem>> search(String query) =>
+      _read('search', {'search': query.trim()}, _media, cache: true);
+  Future<MediaItem> details(MediaItem item) => _read(
+    'meta',
+    {'type': item.type, 'id': item.id},
+    (v) => MediaItem.fromJson(v as _Json),
+    cache: true,
+  );
+  Future<List<StremioStream>> streams(String type, String videoId) => _read(
+    'streams',
+    {'type': type, 'id': videoId},
+    (v) =>
+        List<StremioStream>.unmodifiable(_rows(v).map(StremioStream.fromJson)),
+  );
+  Future<List<StremioSubtitle>> subtitles(String type, String videoId) => _read(
+    'subtitles',
+    {'type': type, 'id': videoId},
+    (v) => List<StremioSubtitle>.unmodifiable(_rows(v).map(StremioSubtitle._)),
+  );
+
+  Future<void> favorite(MediaItem item, bool enabled) =>
+      _change(item, {'favorite': enabled}, true);
+  Future<void> progress(
+    MediaItem item,
+    String videoId,
+    int positionMs,
+    int durationMs, {
+    bool flush = false,
+  }) => _change(item, {
+    'video': videoId,
+    'position': positionMs,
+    'duration': durationMs,
+  }, flush);
+  DateTime? _lastPush;
+  Future<void> _change(MediaItem item, _Json fields, bool flush) => _schedule(
+    fields.containsKey('favorite') ? 'favorite' : 'progress',
+    () async {
+      final old = _entries[item.id];
+      final same =
+          old != null &&
+          old.videoId == fields['video'] &&
+          old.positionMs == fields['position'] &&
+          old.durationMs == fields['duration'];
+      if (!same) {
+        final response =
+            await _bridge.invoke({
+                  'op': 'change',
+                  'item': item._preview,
+                  ...fields,
+                })
+                as _Json;
+        _entries[item.id] = LibraryEntry._(response['entry']);
+        _pending = response['pending'];
+        if (pendingSync) await _save();
+      }
+      if (pendingSync &&
+          (flush ||
+              _lastPush == null ||
+              DateTime.now().difference(_lastPush!) >=
+                  const Duration(seconds: 30))) {
+        _lastPush = DateTime.now();
+        await _updateLibrary('flush');
+      }
+    },
+  );
+
+  void cancel() => _bridge.cancel();
+  Future<void> dispose() => _disposed ??= _close();
+  Future<void> _close() async {
+    _closing = true;
+    cancel();
+    await _tail;
+    await _bridge.close();
+    _key = null;
+    _pending = const [];
+    _entries.clear();
+    _apply({});
+    await _events.close();
+  }
+}
