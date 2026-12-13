@@ -1,6 +1,6 @@
 use crate::{
     Result,
-    env::{Host, valid_url},
+    env::{Host, normalize_transport_url, parse_manifest_url},
 };
 use chrono::Utc;
 use futures::{StreamExt, stream};
@@ -11,11 +11,11 @@ use stremio_core::{
     constants::LIBRARY_COLLECTION_NAME,
     runtime::{Env, EnvError},
     types::{
-        addon::{Descriptor, ExtraValue, ResourcePath, ResourceResponse},
+        addon::{Descriptor, ExtraValue, Manifest, ManifestResource, ResourcePath, ResourceResponse},
         api::{
             APIRequest, AddonAction, AuthRequest, AuthResponse, CollectionResponse,
             DatastoreCommand, DatastoreRequest, FetchRequestParams, LibraryItemModified,
-            SuccessResponse, fetch_api,
+            LibraryItemsResponse, SuccessResponse, fetch_api,
         },
         library::{LibraryBucket, LibraryItem},
         profile::{AuthKey, Profile},
@@ -141,7 +141,7 @@ impl Session {
                         })
                         .collect();
                     for batch in ids.chunks(100) {
-                        let rows: Vec<LibraryItem> = datastore(
+                        let LibraryItemsResponse(rows) = datastore(
                             &key,
                             DatastoreCommand::Get {
                                 ids: batch.to_vec(),
@@ -161,7 +161,7 @@ impl Session {
                 if let Some(key) = self.key.clone() {
                     if !self.dirty.is_empty() {
                         let ids: Vec<_> = self.dirty.keys().cloned().collect();
-                        let remote: Vec<LibraryItem> = datastore(
+                        let LibraryItemsResponse(remote) = datastore(
                             &key,
                             DatastoreCommand::Get {
                                 ids: ids.clone(),
@@ -198,9 +198,26 @@ impl Session {
                     .collect();
                 catalogs.push(json!({"type":c.r#type,"name":c.name,"id":c.id,"extras":extras}));
             }
+            let mut resources: Vec<&str> = Vec::new();
+            for res in &d.manifest.resources {
+                let name = res.name();
+                if !resources.contains(&name) {
+                    resources.push(name);
+                }
+            }
+            if !d.manifest.catalogs.is_empty() && !resources.contains(&"catalog") {
+                resources.push("catalog");
+            }
+            let usable = normalize_transport_url(&d.transport_url).is_some();
             addons.push(json!({
-                "index":index,"revision":self.revision,"id":d.manifest.id,
-                "name":d.manifest.name,"protected":d.flags.protected,"catalogs":catalogs
+                "index": index,
+                "revision": self.revision,
+                "id": d.manifest.id,
+                "name": d.manifest.name,
+                "protected": d.flags.protected,
+                "usable": usable,
+                "resources": resources,
+                "catalogs": catalogs,
             }));
         }
         json!({"addons":addons})
@@ -209,10 +226,7 @@ impl Session {
     async fn edit_addons(&mut self, req: &Value, install: bool) -> Result<Value> {
         let mut next = self.addons.clone();
         if install {
-            let url = Url::parse(field(req, "url")?).map_err(|_| "manifest")?;
-            if !valid_url(&url) || !url.path().ends_with("/manifest.json") {
-                return Err("manifest");
-            }
+            let url = parse_manifest_url(field(req, "url")?).ok_or("manifest")?;
             let manifest = Host::addon_transport(&url)
                 .manifest()
                 .await
@@ -223,7 +237,9 @@ impl Session {
             {
                 return Err("manifest");
             }
-            if next.iter().any(|d| d.transport_url == url) {
+            if next.iter().any(|d| {
+                d.transport_url == url || normalize_transport_url(&d.transport_url).as_ref() == Some(&url)
+            }) {
                 return Err("installed");
             }
             next.push(Descriptor {
@@ -269,7 +285,6 @@ impl Session {
     }
 
     async fn resources(&self, op: &str, r: &Value) -> Result<Value> {
-        let mut jobs = vec![];
         let path = |resource: &str, ty: &str, id: &str| {
             let mut path = ResourcePath::without_extra(resource, ty, id);
             for k in ["search", "genre", "skip"] {
@@ -292,6 +307,109 @@ impl Session {
             }
             path
         };
+        if op == "streams" {
+            let p = path("stream", field(r, "type")?, field(r, "id")?);
+            let matching: Vec<&Descriptor> = self
+                .addons
+                .iter()
+                .filter(|d| supports_resource(&d.manifest, &p))
+                .collect();
+            let mut providers = vec![Value::Null; matching.len()];
+            let mut buckets: Vec<Vec<Value>> = vec![Vec::new(); matching.len()];
+            let mut active_jobs = Vec::new();
+            for (job_idx, d) in matching.iter().enumerate() {
+                let Some(normalized_url) = normalize_transport_url(&d.transport_url) else {
+                    providers[job_idx] = json!({
+                        "id": d.manifest.id,
+                        "name": d.manifest.name,
+                        "status": "skipped",
+                        "count": 0,
+                        "error": "unsupported_transport",
+                    });
+                    continue;
+                };
+                providers[job_idx] = json!({
+                    "id": d.manifest.id,
+                    "name": d.manifest.name,
+                    "status": "timeout",
+                    "count": 0,
+                    "error": "timeout",
+                });
+                active_jobs.push((
+                    job_idx,
+                    d.manifest.id.clone(),
+                    d.manifest.name.clone(),
+                    normalized_url,
+                    p.clone(),
+                ));
+            }
+            let mut requests = stream::iter(active_jobs.into_iter().map(
+                |(job_idx, addon_id, addon_name, url, path)| async move {
+                    let answer = Host::addon_transport(&url)
+                        .resource(&path)
+                        .await
+                        .map_err(network);
+                    (job_idx, addon_id, addon_name, answer)
+                },
+            ))
+            .buffer_unordered(6);
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+            while let Ok(Some((job_idx, addon_id, addon_name, answer))) =
+                tokio::time::timeout_at(deadline, requests.next()).await
+            {
+                match answer {
+                    Ok(ResourceResponse::Streams { streams }) => {
+                        let count = streams.len();
+                        let mut items = Vec::with_capacity(count);
+                        for v in streams {
+                            let mut val = json!(v);
+                            if let Some(obj) = val.as_object_mut() {
+                                obj.insert("addonId".into(), json!(addon_id.as_str()));
+                                obj.insert("addonName".into(), json!(addon_name.as_str()));
+                            }
+                            items.push(val);
+                        }
+                        buckets[job_idx] = items;
+                        providers[job_idx] = json!({
+                            "id": addon_id,
+                            "name": addon_name,
+                            "status": if count == 0 { "empty" } else { "ok" },
+                            "count": count,
+                            "error": Value::Null,
+                        });
+                    }
+                    Ok(_) => {
+                        providers[job_idx] = json!({
+                            "id": addon_id,
+                            "name": addon_name,
+                            "status": "error",
+                            "count": 0,
+                            "error": "malformed",
+                        });
+                    }
+                    Err(code) => {
+                        providers[job_idx] = json!({
+                            "id": addon_id,
+                            "name": addon_name,
+                            "status": "error",
+                            "count": 0,
+                            "error": code,
+                        });
+                    }
+                }
+            }
+            let mut out = Vec::new();
+            'collect: for bucket in buckets {
+                for item in bucket {
+                    if out.len() >= 2000 {
+                        break 'collect;
+                    }
+                    out.push(item);
+                }
+            }
+            return Ok(json!({"streams": out, "providers": providers}));
+        }
+        let mut jobs = vec![];
         if op == "search" {
             field(r, "search")?;
             for d in &self.addons {
@@ -304,25 +422,19 @@ impl Session {
             }
         } else {
             let p = path(
-                if op == "browse" {
-                    "catalog"
-                } else if op == "streams" {
-                    "stream"
-                } else {
-                    op
-                },
+                if op == "browse" { "catalog" } else { op },
                 field(r, "type")?,
                 field(r, "id")?,
             );
             if op == "browse" {
                 let d = &self.addons[self.index(r)?];
-                if !d.manifest.is_resource_supported(&p) {
+                if !supports_resource(&d.manifest, &p) {
                     return Err("filter");
                 }
                 jobs.push((d, p));
             } else {
                 for d in &self.addons {
-                    if d.manifest.is_resource_supported(&p) {
+                    if supports_resource(&d.manifest, &p) {
                         jobs.push((d, p.clone()))
                     }
                 }
@@ -335,48 +447,59 @@ impl Session {
                 Ok(json!([]))
             };
         }
-        let mut requests = stream::iter(jobs.into_iter().map(|(addon, path)| async move {
-            if !valid_url(&addon.transport_url) {
-                return Err("unsupported");
+        let job_count = jobs.len();
+        let mut requests = stream::iter(jobs.into_iter().enumerate().map(|(job_idx, (addon, path))| {
+            let url = normalize_transport_url(&addon.transport_url);
+            async move {
+                let Some(url) = url else {
+                    return (job_idx, Err("unsupported"));
+                };
+                let answer = Host::addon_transport(&url)
+                    .resource(&path)
+                    .await
+                    .map_err(network);
+                (job_idx, answer)
             }
-            Host::addon_transport(&addon.transport_url)
-                .resource(&path)
-                .await
-                .map_err(network)
         }))
-        .buffered(3);
-        let mut out = Vec::new();
+        .buffer_unordered(6);
+        let mut buckets: Vec<Vec<Value>> = vec![Vec::new(); job_count];
         let mut valid = false;
         // Preserve successful responses even when a slow provider exhausts
         // the per-command deadline. Dropping the stream cancels outstanding work.
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(18);
-        while let Ok(Some(answer)) = tokio::time::timeout_at(deadline, requests.next()).await {
+        let deadline = tokio::time::Instant::now()
+            + std::time::Duration::from_secs(if op == "subtitles" { 10 } else { 20 });
+        while let Ok(Some((job_idx, answer))) =
+            tokio::time::timeout_at(deadline, requests.next()).await
+        {
             match (op, answer) {
                 ("meta", Ok(ResourceResponse::Meta { meta }))
-                    if meta.preview.id == r["id"] && meta.preview.r#type == r["type"] =>
+                    if !meta.preview.id.is_empty() && !meta.preview.r#type.is_empty() =>
                 {
                     return Ok(json!(meta));
                 }
                 ("browse" | "search", Ok(ResourceResponse::Metas { metas })) => {
-                    out.extend(metas.iter().map(|v| json!(v)))
+                    buckets[job_idx] = metas.iter().map(|v| json!(v)).collect();
                 }
                 ("browse" | "search", Ok(ResourceResponse::MetasDetailed { metas_detailed })) => {
-                    out.extend(metas_detailed.iter().map(|v| json!(v.preview)))
-                }
-                ("streams", Ok(ResourceResponse::Streams { streams })) => {
-                    out.extend(streams.iter().map(|v| json!(v)))
+                    buckets[job_idx] = metas_detailed.iter().map(|v| json!(v.preview)).collect();
                 }
                 ("subtitles", Ok(ResourceResponse::Subtitles { subtitles })) => {
-                    out.extend(subtitles.iter().map(|v| json!(v)))
+                    buckets[job_idx] = subtitles.iter().map(|v| json!(v)).collect();
                 }
                 _ => continue,
             }
             valid = true;
-            if out.len() > 2000 {
-                return Err("size");
-            }
         }
         if valid {
+            let mut out = Vec::new();
+            'collect: for bucket in buckets {
+                for item in bucket {
+                    if out.len() >= 2000 {
+                        break 'collect;
+                    }
+                    out.push(item);
+                }
+            }
             Ok(Value::Array(out))
         } else {
             Err("unavailable")
@@ -466,6 +589,36 @@ impl Session {
         json!({"library":items,"pending":self.pending()})
     }
 }
+fn supports_resource(manifest: &Manifest, path: &ResourcePath) -> bool {
+    match path.resource.as_str() {
+        "catalog" | "addon_catalog" => manifest.is_resource_supported(path),
+        _ => manifest
+            .resources
+            .iter()
+            .filter(|r| r.name() == path.resource)
+            .any(|resource| {
+                let types = match resource {
+                    ManifestResource::Short(_) => manifest.types.as_slice(),
+                    ManifestResource::Full { types, .. } => {
+                        types.as_deref().unwrap_or(manifest.types.as_slice())
+                    }
+                };
+                let id_prefixes = match resource {
+                    ManifestResource::Short(_) => manifest.id_prefixes.as_deref(),
+                    ManifestResource::Full { id_prefixes, .. } => {
+                        id_prefixes.as_deref().or(manifest.id_prefixes.as_deref())
+                    }
+                };
+                let type_supported = types.iter().any(|t| t == &path.r#type);
+                let id_supported = id_prefixes.is_none_or(|prefixes| {
+                    prefixes.is_empty()
+                        || prefixes.iter().any(|prefix| path.id.starts_with(prefix))
+                });
+                type_supported && id_supported
+            }),
+    }
+}
+
 fn entry(i: &LibraryItem) -> Value {
     json!({"id":i.id,"name":i.name,"type":i.r#type,"poster":i.poster,"video":i.state.video_id,
         "position":i.state.time_offset,"duration":i.state.duration,"updated":i.mtime.timestamp_millis(),
@@ -494,6 +647,7 @@ async fn datastore<R: DeserializeOwned + Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::env::valid_url;
 
     #[test]
     fn pending_and_remote_changes_obey_core_timestamps() {
@@ -528,6 +682,25 @@ mod tests {
         ] {
             assert!(!valid_url(&Url::parse(raw).unwrap()));
         }
+    }
+    #[test]
+    fn stremio_scheme_normalizes_and_rejects_invalid_manifest_urls() {
+        let normalized = parse_manifest_url("STREMIO://addon.example/cfg/manifest.json").unwrap();
+        assert_eq!(normalized.as_str(), "https://addon.example/cfg/manifest.json");
+        assert!(parse_manifest_url("https://addon.example/manifest.json").is_some());
+        assert!(parse_manifest_url("http://addon.example/manifest.json").is_none());
+        assert!(parse_manifest_url("stremio://127.0.0.1/manifest.json").is_none());
+        assert!(parse_manifest_url("https://addon.example/not-manifest").is_none());
+        assert_eq!(
+            normalize_transport_url(&Url::parse("stremio://addon.example/manifest.json").unwrap())
+                .unwrap()
+                .as_str(),
+            "https://addon.example/manifest.json"
+        );
+        assert!(
+            normalize_transport_url(&Url::parse("http://127.0.0.1:11470/manifest.json").unwrap())
+                .is_none()
+        );
     }
     #[test]
     fn guest_catalogs_do_not_expose_configured_transport_urls() {
@@ -613,14 +786,22 @@ mod protocol {
             s.dispatch("restore",&auth).await.unwrap();
             let addons=s.dispatch("addons",&Value::Null).await.unwrap();
             assert_eq!(addons["addons"][0]["catalogs"][0]["type"],"anime");
+            assert_eq!(addons["addons"][0]["usable"],true);
+            assert!(addons["addons"][0]["resources"].as_array().unwrap().contains(&json!("stream")));
             s.dispatch("sync",&Value::Null).await.unwrap();
             let page=s.dispatch("browse",&json!({"revision":s.revision,"index":0,"type":"anime","id":"shows","genre":"Drama","skip":"5"})).await.unwrap();
             assert_eq!(page,s.dispatch("search",&json!({"search":"Show"})).await.unwrap());
             let details=s.dispatch("meta",&page[0]).await.unwrap();
             assert_eq!(details["videos"][0]["id"],"episode");
+            assert_eq!(details["videos"][0]["season"],1);
+            assert_eq!(details["videos"][0]["episode"],1);
             let video=json!({"type":"anime","id":"episode"});
             let streams=s.dispatch("streams",&video).await.unwrap();
-            assert_eq!(streams[0]["behaviorHints"]["proxyHeaders"]["request"]["Referer"],"https://media.example/");
+            assert_eq!(streams["streams"][0]["addonId"],"org.example.media");
+            assert_eq!(streams["streams"][0]["addonName"],"Example");
+            assert_eq!(streams["streams"][0]["behaviorHints"]["proxyHeaders"]["request"]["Referer"],"https://media.example/");
+            assert_eq!(streams["providers"][0]["status"],"ok");
+            assert_eq!(streams["providers"][0]["count"],1);
             assert_eq!(s.dispatch("subtitles",&video).await.unwrap()[0]["lang"],"eng");
             let changed=s.change(&json!({"item":page[0],"video":"episode","position":12000,"duration":30000})).unwrap();
             let mut restored=Session::default();
@@ -632,6 +813,147 @@ mod protocol {
             s.dispatch("uninstall",&addons["addons"][0]).await.unwrap();
             s.dispatch("logout",&Value::Null).await.unwrap();
             assert!(s.key.is_none()&&s.library.items.is_empty());
+        }).await;
+    }
+
+    fn multi_fixture(uri: &http::Uri, _body: Value) -> Value {
+        let stamp = "2026-01-01T00:00:00Z";
+        if uri.host() == Some("api.strem.io") {
+            let result = match uri.path() {
+                "/api/login" => json!({"authKey":"fixture","user":{
+                    "_id":"sample","email":"sample@example.org","lastModified":stamp,"dateRegistered":stamp,
+                    "gdpr_consent":{"tos":true,"privacy":true,"marketing":false}
+                }}),
+                "/api/addonCollectionGet" => json!({
+                    "addons": [
+                        {
+                            "manifest": {
+                                "id": "org.stream.only",
+                                "name": "Stream OK",
+                                "version": "1.0.0",
+                                "types": ["series", "anime"],
+                                "resources": [{"name": "stream", "idPrefixes": ["tt", "kitsu:"]}],
+                                "catalogs": []
+                            },
+                            "transportUrl": "https://stream-ok.example/manifest.json"
+                        },
+                        {
+                            "manifest": {
+                                "id": "org.stream.broken",
+                                "name": "Stream Err",
+                                "version": "1.0.0",
+                                "types": ["series", "anime"],
+                                "resources": ["stream"],
+                                "catalogs": []
+                            },
+                            "transportUrl": "stremio://stream-err.example/manifest.json"
+                        },
+                        {
+                            "manifest": {
+                                "id": "org.local.files",
+                                "name": "Local Files",
+                                "version": "1.0.0",
+                                "types": ["series", "anime"],
+                                "resources": ["stream", "meta"],
+                                "catalogs": []
+                            },
+                            "transportUrl": "http://127.0.0.1:11470/manifest.json"
+                        },
+                        {
+                            "manifest": {
+                                "id": "org.aio.meta",
+                                "name": "AIO Meta",
+                                "version": "1.0.0",
+                                "types": ["anime", "series"],
+                                "resources": ["meta"],
+                                "catalogs": []
+                            },
+                            "transportUrl": "https://meta-ok.example/manifest.json"
+                        }
+                    ],
+                    "lastModified": stamp
+                }),
+                "/api/datastoreMeta" => json!([["valid_show", 1767225600000_i64]]),
+                "/api/datastoreGet" => json!([
+                    {
+                        "_id": "valid_show",
+                        "name": "Valid Show",
+                        "type": "series",
+                        "removed": false,
+                        "temp": false,
+                        "_mtime": stamp,
+                        "state": {
+                            "timeWatched": 5000,
+                            "timeOffset": 5000,
+                            "overallTimeWatched": 5000,
+                            "timesWatched": 0,
+                            "flaggedWatched": 0,
+                            "duration": 60000,
+                            "video_id": "valid_show:1:1"
+                        }
+                    },
+                    {"_id": "corrupt_row", "name": 12345}
+                ]),
+                _ => panic!("unexpected API route"),
+            };
+            return json!({"result": result});
+        }
+        match uri.host() {
+            Some("meta-ok.example") => json!({
+                "meta": {
+                    "type": "series",
+                    "id": "tt0000042",
+                    "name": "Remapped Show",
+                    "videos": [{"id": "tt0000042:1:1", "title": "Ep 1", "season": 1, "episode": 1}]
+                }
+            }),
+            Some("stream-ok.example") => json!({
+                "streams": [{"url": "https://cdn.example/ep.mp4", "name": "4K Stream"}]
+            }),
+            Some("stream-err.example") => json!({"broken": true}),
+            other => panic!("unexpected host {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn multi_addon_diagnostics_remapped_meta_and_resilient_sync() {
+        FIXTURE.scope(multi_fixture, async {
+            let mut s = Session::default();
+            let auth = s.dispatch("login", &json!({"email":"sample@example.org","password":"fixture"})).await.unwrap();
+            s.dispatch("restore", &auth).await.unwrap();
+            let addons = s.dispatch("addons", &Value::Null).await.unwrap();
+            let list = addons["addons"].as_array().unwrap();
+            assert_eq!(list.len(), 4);
+            assert_eq!(list[0]["usable"], true);
+            assert_eq!(list[1]["usable"], true);
+            assert_eq!(list[2]["usable"], false);
+            assert_eq!(list[3]["usable"], true);
+            assert!(list[0]["resources"].as_array().unwrap().contains(&json!("stream")));
+
+            let library = s.dispatch("sync", &Value::Null).await.unwrap();
+            assert_eq!(library["library"].as_array().unwrap().len(), 1);
+            assert_eq!(library["library"][0]["id"], "valid_show");
+
+            let details = s.dispatch("meta", &json!({"type": "anime", "id": "tmdb:42"})).await.unwrap();
+            assert_eq!(details["id"], "tt0000042");
+            assert_eq!(details["type"], "series");
+            assert_eq!(details["videos"][0]["season"], 1);
+
+            let streams = s.dispatch("streams", &json!({"type": "series", "id": "tt0000042:1:1"})).await.unwrap();
+            assert_eq!(streams["streams"].as_array().unwrap().len(), 1);
+            assert_eq!(streams["streams"][0]["addonId"], "org.stream.only");
+            assert_eq!(streams["streams"][0]["addonName"], "Stream OK");
+            let providers = streams["providers"].as_array().unwrap();
+            assert_eq!(providers.len(), 3);
+            assert_eq!(providers[0]["id"], "org.stream.only");
+            assert_eq!(providers[0]["status"], "ok");
+            assert_eq!(providers[0]["count"], 1);
+            assert_eq!(providers[1]["id"], "org.stream.broken");
+            assert_eq!(providers[1]["status"], "error");
+            assert_eq!(providers[1]["error"], "malformed");
+            assert_eq!(providers[2]["id"], "org.local.files");
+            assert_eq!(providers[2]["status"], "skipped");
+            assert_eq!(providers[2]["error"], "unsupported_transport");
         }).await;
     }
 }

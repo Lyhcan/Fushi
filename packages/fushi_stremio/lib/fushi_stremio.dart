@@ -228,7 +228,11 @@ final class StremioClient {
   }
 
   Future<void> install(String manifestUrl) => _schedule('install', () async {
-    _apply(await _bridge.invoke({'op': 'install', 'url': manifestUrl.trim()}));
+    final trimmed = manifestUrl.trim();
+    final normalized = trimmed.toLowerCase().startsWith('stremio://')
+        ? 'https://${trimmed.substring(10)}'
+        : trimmed;
+    _apply(await _bridge.invoke({'op': 'install', 'url': normalized}));
   });
   Future<void> uninstall(StremioAddon addon) =>
       _schedule('uninstall', () async {
@@ -302,16 +306,34 @@ final class StremioClient {
     (v) => MediaItem.fromJson(v as _Json),
     cache: true,
   );
-  Future<List<StremioStream>> streams(String type, String videoId) => _read(
-    'streams',
-    {'type': type, 'id': videoId},
-    (v) =>
-        List<StremioStream>.unmodifiable(_rows(v).map(StremioStream.fromJson)),
-  );
+  Future<StremioStreamResult> resolveStreams(String type, String videoId) =>
+      _read('streams', {'type': type, 'id': videoId}, (v) {
+        if (v is List) {
+          return StremioStreamResult(
+            streams: List<StremioStream>.unmodifiable(
+              _rows(v).map(StremioStream.fromJson),
+            ),
+            providers: const [],
+          );
+        }
+        final map = v as _Json;
+        return StremioStreamResult(
+          streams: List<StremioStream>.unmodifiable(
+            _rows(map['streams']).map(StremioStream.fromJson),
+          ),
+          providers: List<StremioProviderStatus>.unmodifiable(
+            _rows(map['providers']).map(StremioProviderStatus._),
+          ),
+        );
+      });
+  Future<List<StremioStream>> streams(String type, String videoId) async =>
+      (await resolveStreams(type, videoId)).streams;
   Future<List<StremioSubtitle>> subtitles(String type, String videoId) => _read(
     'subtitles',
     {'type': type, 'id': videoId},
-    (v) => List<StremioSubtitle>.unmodifiable(_rows(v).map(StremioSubtitle._)),
+    (v) => List<StremioSubtitle>.unmodifiable(
+      _rows(v).map(StremioSubtitle._).where((sub) => sub.url.isNotEmpty),
+    ),
   );
 
   Future<void> favorite(MediaItem item, bool enabled) =>

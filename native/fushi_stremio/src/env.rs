@@ -20,11 +20,18 @@ tokio::task_local! {
 tokio::task_local! {pub static HTTP: reqwest::Client;}
 
 pub fn client() -> crate::Result<reqwest::Client> {
+    let redirect = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() > 5 || !valid_url(attempt.url()) {
+            attempt.stop()
+        } else {
+            attempt.follow()
+        }
+    });
     reqwest::Client::builder()
         .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(15))
-        .pool_max_idle_per_host(1)
+        .redirect(redirect)
+        .timeout(Duration::from_secs(25))
+        .pool_max_idle_per_host(2)
         .pool_idle_timeout(Duration::from_secs(30))
         .user_agent("Fushi-Stremio/0.1")
         .build()
@@ -37,6 +44,30 @@ pub fn valid_url(url: &Url) -> bool {
         && url.password().is_none()
         && url.fragment().is_none()
         && matches!(url.host(),Some(url::Host::Domain(d)) if d.contains('.') && !d.ends_with(".localhost") && !d.ends_with(".local"))
+}
+
+pub fn normalize_transport_url(url: &Url) -> Option<Url> {
+    let normalized = if url.scheme() == "stremio" {
+        let rest = url.as_str().strip_prefix("stremio://")?;
+        Url::parse(&format!("https://{rest}")).ok()?
+    } else {
+        url.clone()
+    };
+    valid_url(&normalized).then_some(normalized)
+}
+
+pub fn parse_manifest_url(raw: &str) -> Option<Url> {
+    let trimmed = raw.trim();
+    let rewritten = if trimmed
+        .get(..10)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("stremio://"))
+    {
+        format!("https://{}", &trimmed[10..])
+    } else {
+        trimmed.to_owned()
+    };
+    let url = Url::parse(&rewritten).ok()?;
+    (valid_url(&url) && url.path().ends_with("/manifest.json")).then_some(url)
 }
 
 impl Env for Host {

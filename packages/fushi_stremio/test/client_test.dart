@@ -22,18 +22,25 @@ void main() {
     'stream projection preserves headers, subtitles and torrent selection',
     () {
       final direct = StremioStream.fromJson({
+        'addonId': 'org.example.stream',
+        'addonName': 'Example Stream',
         'url': 'https://media.example/clip.mp4',
         'behaviorHints': {
           'proxyHeaders': {
-            'request': {'Referer': 'https://media.example/'},
+            'request': {'Referer': 'https://media.example/', 'Bad': 42},
+            'response': {'Content-Type': 'video/mp4'},
           },
         },
         'subtitles': [
           {'id': 'a', 'lang': 'eng', 'url': 'https://media.example/a.vtt'},
         ],
       });
+      expect(direct.addonId, 'org.example.stream');
+      expect(direct.addonName, 'Example Stream');
       expect(direct.supported, isTrue);
+      expect(direct.requiresProxy, isTrue);
       expect(direct.headers['Referer'], 'https://media.example/');
+      expect(direct.headers.containsKey('Bad'), isFalse);
       expect(direct.subtitles.single.lang, 'eng');
       final torrent = StremioStream.fromJson({
         'infoHash': 'a' * 40,
@@ -47,12 +54,13 @@ void main() {
         StremioStream.fromJson({'url': 'file:///example'}).supported,
         isFalse,
       );
-      expect(
-        StremioStream.fromJson({
-          'externalUrl': 'https://example.org',
-        }).supported,
-        isFalse,
-      );
+      final external = StremioStream.fromJson({
+        'externalUrl': 'https://example.org',
+        'ytId': 'dQw4w9WgXcQ',
+      });
+      expect(external.supported, isFalse);
+      expect(external.externalUrl, 'https://example.org');
+      expect(external.youtubeId, 'dQw4w9WgXcQ');
     },
   );
   test('metadata preserves provider-specific ids and episode coordinates', () {
@@ -60,12 +68,26 @@ void main() {
       'id': 'custom:show',
       'type': 'anime',
       'name': 'Example',
+      'releaseInfo': '2024',
       'videos': [
         {'id': 'custom:episode', 'season': 2, 'episode': 7, 'title': 'Chapter'},
       ],
     });
     expect(item.defaultVideoId, 'custom:episode');
+    expect(item.releaseInfo, '2024');
     expect(item.videos.single.episode, 7);
+  });
+  test('stream result and provider status hold diagnostics safely', () {
+    const status = StremioProviderStatus(
+      id: 'org.test',
+      name: 'Test',
+      status: 'error',
+      count: 0,
+      error: 'network',
+    );
+    const result = StremioStreamResult(streams: [], providers: [status]);
+    expect(result.providers.single.status, 'error');
+    expect(result.providers.single.error, 'network');
   });
   test('construction is lazy and a missing library fails closed', () async {
     final v = _Vault();
@@ -104,6 +126,8 @@ void main() {
       );
       expect(client.authenticated, isFalse);
       expect(client.addons, isNotEmpty);
+      expect(client.addons.every((a) => a.resources.isNotEmpty), isTrue);
+      expect(client.addons.any((a) => a.usable), isTrue);
       expect(client.catalogs, isNotEmpty);
       await expectLater(
         client.install('file:///no'),

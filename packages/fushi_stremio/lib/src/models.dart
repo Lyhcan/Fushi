@@ -27,13 +27,18 @@ final class StremioEvent {
 
 final class StremioAddon {
   StremioAddon._(_Json data)
-    : id = data['id'],
-      name = data['name'],
-      protected = data['protected'],
+    : id = data['id']?.toString() ?? '',
+      name = data['name']?.toString() ?? '',
+      protected = data['protected'] == true,
+      usable = data['usable'] != false,
+      resources = List<String>.unmodifiable(
+        (data['resources'] as List? ?? const []).whereType<String>(),
+      ),
       _index = data['index'],
       _revision = data['revision'];
   final String id, name;
-  final bool protected;
+  final bool protected, usable;
+  final List<String> resources;
   final int _index, _revision;
   _Json get _ref => {'index': _index, 'revision': _revision};
 }
@@ -45,7 +50,10 @@ final class StremioCatalog {
       name = data['name'] ?? data['id'],
       filters = Map.unmodifiable({
         for (final _Json e in _rows(data['extras']))
-          e['name'] as String: List<String>.unmodifiable(e['options'] as List),
+          if (e['name'] is String)
+            e['name'] as String: List<String>.unmodifiable(
+              (e['options'] as List? ?? const []).whereType<String>(),
+            ),
       }),
       requiredFilters = Set.unmodifiable(
         _rows(
@@ -75,10 +83,10 @@ final class StremioVideo {
   final int? season, episode;
   final List<StremioStream> streams;
   factory StremioVideo._(_Json v) => StremioVideo(
-    id: v['id'],
-    title: v['title'] ?? '',
-    season: v['season'],
-    episode: v['episode'],
+    id: v['id']?.toString() ?? '',
+    title: v['title']?.toString() ?? '',
+    season: v['season'] is int ? v['season'] as int : null,
+    episode: v['episode'] is int ? v['episode'] as int : null,
     streams: List.unmodifiable(_rows(v['streams']).map(StremioStream.fromJson)),
   );
 }
@@ -91,22 +99,24 @@ final class MediaItem {
     this.poster,
     this.background,
     this.description,
+    this.releaseInfo,
     this.videos = const [],
     String? defaultVideoId,
   }) : _default = defaultVideoId;
   final String id, type, name;
-  final String? poster, background, description, _default;
+  final String? poster, background, description, releaseInfo, _default;
   final List<StremioVideo> videos;
   String get defaultVideoId =>
       _default ?? (videos.isEmpty ? id : videos.first.id);
   factory MediaItem.fromJson(Map<String, dynamic> m) => MediaItem(
-    id: m['id'],
-    type: m['type'],
-    name: m['name'],
-    poster: m['poster'],
-    background: m['background'],
-    description: m['description'],
-    defaultVideoId: m['behaviorHints']?['defaultVideoId'],
+    id: m['id']?.toString() ?? '',
+    type: m['type']?.toString() ?? 'other',
+    name: m['name']?.toString() ?? m['id']?.toString() ?? '',
+    poster: m['poster']?.toString(),
+    background: m['background']?.toString(),
+    description: m['description']?.toString(),
+    releaseInfo: m['releaseInfo']?.toString(),
+    defaultVideoId: (m['behaviorHints'] as Map?)?['defaultVideoId']?.toString(),
     videos: List.unmodifiable(_rows(m['videos']).map(StremioVideo._)),
   );
   _Json get _preview => {
@@ -114,6 +124,7 @@ final class MediaItem {
     'type': type,
     'name': name,
     'poster': poster,
+    if (releaseInfo != null) 'releaseInfo': releaseInfo,
     'behaviorHints': {'defaultVideoId': _default},
   };
 }
@@ -125,15 +136,22 @@ final class StremioSubtitle {
     required this.url,
   });
   final String id, lang, url;
-  factory StremioSubtitle._(_Json s) =>
-      StremioSubtitle(id: s['id'], lang: s['lang'], url: s['url']);
+  factory StremioSubtitle._(_Json s) => StremioSubtitle(
+    id: s['id']?.toString() ?? '',
+    lang: s['lang']?.toString() ?? '',
+    url: s['url']?.toString() ?? '',
+  );
 }
 
 final class StremioStream {
   const StremioStream({
     required this.name,
+    this.addonId,
+    this.addonName,
     this.url,
     this.magnet,
+    this.externalUrl,
+    this.youtubeId,
     this.fileIndex,
     this.headers = const {},
     this.subtitles = const [],
@@ -142,13 +160,19 @@ final class StremioStream {
     this.requiresProxy = false,
   });
   final String name;
-  final String? url, magnet, description, filename;
+  final String? addonId,
+      addonName,
+      url,
+      magnet,
+      externalUrl,
+      youtubeId,
+      description,
+      filename;
   final bool requiresProxy;
   final int? fileIndex;
   final Map<String, String> headers;
   final List<StremioSubtitle> subtitles;
   bool get supported {
-    if (requiresProxy) return false;
     if (magnet != null) return true;
     final uri = Uri.tryParse(url ?? '');
     return uri != null &&
@@ -158,9 +182,16 @@ final class StremioStream {
   }
 
   factory StremioStream.fromJson(Map<String, dynamic> s) {
-    final String? hash = s['infoHash'];
+    final String? hash = s['infoHash']?.toString();
     final hints = s['behaviorHints'] as _Json?;
     final proxy = hints?['proxyHeaders'] as _Json?;
+    final rawHeaders = proxy?['request'] as Map?;
+    final safeHeaders = <String, String>{
+      if (rawHeaders != null)
+        for (final entry in rawHeaders.entries)
+          if (entry.key is String && entry.value is String)
+            entry.key as String: entry.value as String,
+    };
     final trackers = (s['announce'] as List? ?? const [])
         .whereType<String>()
         .map((e) => e.replaceFirst(RegExp('^tracker:'), ''))
@@ -172,33 +203,67 @@ final class StremioStream {
         ? 'magnet:?xt=urn:btih:$hash${trackers.map((t) => '&tr=${Uri.encodeComponent(t)}').join()}'
         : null;
     return StremioStream(
-      name: s['name'] ?? s['description'] ?? s['title'] ?? 'Stream',
-      url: s['url'],
+      name:
+          (s['name'] ?? s['description'] ?? s['title'])?.toString() ?? 'Stream',
+      addonId: s['addonId']?.toString(),
+      addonName: s['addonName']?.toString(),
+      url: s['url']?.toString(),
       magnet: magnet,
-      fileIndex: s['fileIdx'],
-      description: s['description'],
-      filename: hints?['filename'],
-      headers: Map<String, String>.unmodifiable(
-        proxy?['request'] as Map? ?? const {},
-      ),
+      externalUrl: s['externalUrl']?.toString(),
+      youtubeId: s['ytId']?.toString(),
+      fileIndex: s['fileIdx'] is int ? s['fileIdx'] as int : null,
+      description: (s['description'] ?? s['title'])?.toString(),
+      filename: hints?['filename']?.toString(),
+      headers: Map<String, String>.unmodifiable(safeHeaders),
       requiresProxy: (proxy?['response'] as Map?)?.isNotEmpty ?? false,
       subtitles: List.unmodifiable(
-        _rows(s['subtitles']).map(StremioSubtitle._),
+        _rows(
+          s['subtitles'],
+        ).map(StremioSubtitle._).where((sub) => sub.url.isNotEmpty),
       ),
     );
   }
 }
 
+final class StremioProviderStatus {
+  const StremioProviderStatus({
+    required this.id,
+    required this.name,
+    required this.status,
+    required this.count,
+    this.error,
+  });
+
+  factory StremioProviderStatus._(_Json data) => StremioProviderStatus(
+    id: data['id']?.toString() ?? '',
+    name: data['name']?.toString() ?? '',
+    status: data['status']?.toString() ?? 'error',
+    count: (data['count'] as num?)?.toInt() ?? 0,
+    error: data['error']?.toString(),
+  );
+
+  final String id, name, status;
+  final int count;
+  final String? error;
+}
+
+final class StremioStreamResult {
+  const StremioStreamResult({required this.streams, required this.providers});
+
+  final List<StremioStream> streams;
+  final List<StremioProviderStatus> providers;
+}
+
 final class LibraryEntry {
   LibraryEntry._(_Json v)
     : item = MediaItem.fromJson(v),
-      videoId = v['video'],
-      positionMs = v['position'],
-      durationMs = v['duration'],
-      updatedAtMs = v['updated'],
-      favorite = v['favorite'],
-      continueWatching = v['continue'],
-      watched = v['watched'];
+      videoId = v['video']?.toString(),
+      positionMs = (v['position'] as num?)?.toInt() ?? 0,
+      durationMs = (v['duration'] as num?)?.toInt() ?? 0,
+      updatedAtMs = (v['updated'] as num?)?.toInt() ?? 0,
+      favorite = v['favorite'] == true,
+      continueWatching = v['continue'] == true,
+      watched = v['watched'] == true;
   final MediaItem item;
   final String? videoId;
   final int positionMs, durationMs, updatedAtMs;
