@@ -8,6 +8,10 @@ on:
       - 'native/fushi_stremio/**'
       - 'packages/fushi_stremio/**'
       - 'fushi/lib/src/media/video/stremio/**'
+      - 'fushi/test/media/video/stremio/**'
+      - 'fushi/lib/src/sync/remote_video_client.dart'
+      - 'fushi/lib/src/pages/implementations/video_fushi_page.dart'
+      - 'fushi/lib/src/pages/implementations/browse_online_sources_view.dart'
       - '.github/workflows/native-stremio.yml'
 
 permissions:
@@ -19,12 +23,23 @@ env:
   CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
 jobs:
   native:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        platform: [linux, android]
+        include:
+          - platform: linux
+            runner: ubuntu-24.04
+            library: libfushi_stremio.so
+          - platform: android
+            runner: ubuntu-24.04
+          - platform: windows
+            runner: windows-2025
+            library: fushi_stremio.dll
+          - platform: macos
+            runner: macos-15
+            library: libfushi_stremio.dylib
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -32,7 +47,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: '1.98.1'
-          targets: aarch64-linux-android
+          targets: ${{ matrix.platform == 'android' && 'aarch64-linux-android' || '' }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           workspaces: native/fushi_stremio -> target
@@ -55,16 +70,22 @@ jobs:
         run: |
           cargo test --profile quick --locked --lib
           bash build_linux_so.sh
-      - if: matrix.platform == 'linux'
+      - name: Test Rust and build desktop library
+        if: matrix.platform == 'macos' || matrix.platform == 'windows'
+        working-directory: native/fushi_stremio
+        run: |
+          cargo test --profile quick --locked --lib
+          cargo build --release --locked
+      - if: matrix.platform != 'android'
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
         with:
           flutter-version: '3.50.0'
           channel: stable
       - name: Run package tests against the release ABI
-        if: matrix.platform == 'linux'
+        if: matrix.platform != 'android'
         working-directory: packages/fushi_stremio
         env:
-          FUSHI_STREMIO_LIBRARY: ${{ github.workspace }}/native/fushi_stremio/target/release/libfushi_stremio.so
+          FUSHI_STREMIO_LIBRARY: ${{ github.workspace }}/native/fushi_stremio/target/release/${{ matrix.library }}
         run: |
           flutter pub get --enforce-lockfile
           dart analyze lib test
