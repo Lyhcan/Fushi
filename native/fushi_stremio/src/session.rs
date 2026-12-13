@@ -15,7 +15,7 @@ use std::{
 };
 use stremio_core::{
     constants::LIBRARY_COLLECTION_NAME,
-    runtime::EnvError,
+    runtime::{Env, EnvError},
     types::{
         addon::{Descriptor, Manifest, ManifestCatalog, ManifestResource, ResourcePath},
         api::{
@@ -581,22 +581,22 @@ impl Session {
         }
         let raw_reqs = r["requests"].as_array().ok_or("invalid")?;
         let mut active_jobs = Vec::new();
-        let mut immediate_events = Vec::new();
+        let mut immediate_events: Vec<(usize, &'static str)> = Vec::new();
         for item in raw_reqs.iter().take(12) {
             let Some(slot) = item["slot"].as_u64().and_then(|v| usize::try_from(v).ok()) else {
                 continue;
             };
             let Some(addon_idx) = self.index(item).ok() else {
-                immediate_events.push((slot, Err("stale")));
+                immediate_events.push((slot, "stale"));
                 continue;
             };
             let addon = &self.addons[addon_idx];
             let Ok(ty) = field(item, "type") else {
-                immediate_events.push((slot, Err("invalid")));
+                immediate_events.push((slot, "invalid"));
                 continue;
             };
             let Ok(id) = field(item, "id") else {
-                immediate_events.push((slot, Err("invalid")));
+                immediate_events.push((slot, "invalid"));
                 continue;
             };
             let catalog = addon
@@ -607,16 +607,16 @@ impl Session {
             let extras = match build_catalog_extras(catalog, item) {
                 Ok(e) => e,
                 Err(code) => {
-                    immediate_events.push((slot, Err(code)));
+                    immediate_events.push((slot, code));
                     continue;
                 }
             };
             let Some(base) = normalize_transport_url(&addon.transport_url) else {
-                immediate_events.push((slot, Err("unsupported")));
+                immediate_events.push((slot, "unsupported"));
                 continue;
             };
             let Some(url) = build_addon_resource_url(&base, "catalog", ty, id, &extras) else {
-                immediate_events.push((slot, Err("unsupported")));
+                immediate_events.push((slot, "unsupported"));
                 continue;
             };
             active_jobs.push((
@@ -632,11 +632,11 @@ impl Session {
             return Ok(json!({"job": 0, "total": 0}));
         }
         let (tx, rx) = mpsc::unbounded_channel();
-        for (slot, res) in immediate_events {
+        for (slot, err) in immediate_events {
             let _ = tx.send(StreamJobEvent::Shelf {
                 slot,
                 items: Vec::new(),
-                error: res.err(),
+                error: Some(err),
             });
         }
         let lang = self.accept_language.clone();
