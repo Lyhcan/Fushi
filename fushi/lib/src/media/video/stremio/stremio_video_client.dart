@@ -22,11 +22,10 @@ import 'package:fushi/src/media/video/online/anime_source_video_client.dart'
     show AnimeSourceTorrentVideoException;
 import 'package:fushi/src/media/video/stremio/stremio_progress_reporter.dart';
 import 'package:fushi/src/media/video/stremio/stremio_strings.dart';
+import 'package:fushi/src/media/video/stremio/stremio_stream_resolver.dart';
 import 'package:fushi/src/media/video/stremio/stremio_stream_safety.dart';
 import 'package:fushi/src/media/video/stremio/stremio_subtitle_fetch.dart';
 import 'package:fushi/src/sync/remote_video_client.dart';
-import 'package:fushi_engine/media/torrent/magnet_utils.dart'
-    show isMagnetUri, magnetUriFromInfoHash;
 import 'package:fushi_engine/sync/fushi_library_host_service.dart'
     show
         RemoteCollectionMembership,
@@ -56,6 +55,8 @@ String stremioPlayerVideoId(String type, String videoId) =>
 /// client depends on this interface instead and [StremioClientPlayback] adapts
 /// the real thing.
 abstract interface class StremioPlayback {
+  /// Streams plus which addons answered (see [StremioProviderStatus]).
+  Future<StremioStreamResult> resolveStreams(String type, String videoId);
   Future<List<StremioStream>> streams(String type, String videoId);
   Future<List<StremioSubtitle>> subtitles(String type, String videoId);
   Future<void> progress(
@@ -75,6 +76,10 @@ final class StremioClientPlayback implements StremioPlayback {
   const StremioClientPlayback(this._client);
 
   final StremioClient _client;
+
+  @override
+  Future<StremioStreamResult> resolveStreams(String type, String videoId) =>
+      _client.resolveStreams(type, videoId);
 
   @override
   Future<List<StremioStream>> streams(String type, String videoId) =>
@@ -112,10 +117,13 @@ class StremioVideoClient
     http.Client? httpClient,
     StremioProgressReporter? reporter,
     this.subtitleTimeout = kStremioSubtitleTimeout,
+    this.preloadedStreams = const <String, List<StremioStream>>{},
+    Map<String, String> initialPinnedStreamKeys = const <String, String>{},
   }) : _stremio = stremio,
        _ownsHttpClient = httpClient == null,
        _http = httpClient ?? createAppHttpIoClient() {
     _videos = orderedVideos(item);
+    _pinnedKeyById.addAll(initialPinnedStreamKeys);
     _reporter =
         reporter ??
         StremioProgressReporter(
@@ -136,6 +144,15 @@ class StremioVideoClient
 
   /// Budget of one subtitle download (tests shorten it).
   final Duration subtitleTimeout;
+
+  /// Streams the stream picker already resolved, keyed by the Stremio video id
+  /// (not the player id). A video listed here is not asked of the addons again:
+  /// the picker's list is the one the user chose from.
+  final Map<String, List<StremioStream>> preloadedStreams;
+
+  /// How long playback waits for addon subtitles once the streams are known.
+  /// Subtitles never delay playback for longer than this.
+  static const Duration kSubtitleWait = Duration(seconds: 6);
 
   /// Last progress-delivery failure, kept for diagnostics (never shown: a
   /// failed checkpoint must not interrupt playback).
@@ -285,33 +302,41 @@ class StremioVideoClient
     if (reuse) {
       resolved = _current!;
     } else {
-      List<StremioStream> fetched;
-      final List<StremioSubtitle> addonSubtitles;
-      // Addon subtitles are fetched alongside the streams (they never throw, see
-      // [_subtitlesOrEmpty]); awaited one after the other because
-      // `(a, b).wait` would wrap a StremioException in a ParallelWaitError.
-      final Future<List<StremioSubtitle>> subtitlesFuture = _subtitlesOrEmpty(
-        video,
-      );
-      try {
-        fetched = await _stremio.streams(item.type, video.id);
-      } on StremioException catch (e) {
-        // Streams the title's own metadata already lists still play when the
-        // stream addons are unreachable.
-        if (video.streams.isEmpty) {
-          throw RemoteVideoStreamRefusedException(
-            StremioText.errorFor(e.code),
-            e,
+      // Streams first, subtitles after: the core serializes its requests, and
+      // a slow subtitle addon queued ahead of the streams held playback back
+      // for as long as its own timeout.
+      List<StremioStream> fetched = const <StremioStream>[];
+      List<StremioProviderStatus> providers = const <StremioProviderStatus>[];
+      final List<StremioStream>? preloaded = preloadedStreams[video.id];
+      if (preloaded != null) {
+        fetched = preloaded;
+      } else {
+        try {
+          final StremioStreamResult result = await _stremio.resolveStreams(
+            item.type,
+            video.id,
           );
+          fetched = result.streams;
+          providers = result.providers;
+        } on StremioException catch (e) {
+          // Streams the title's own metadata already lists still play when the
+          // stream addons are unreachable.
+          if (video.streams.isEmpty) {
+            throw RemoteVideoStreamRefusedException(
+              StremioText.errorFor(e.code),
+              e,
+            );
+          }
         }
-        fetched = const <StremioStream>[];
       }
-      addonSubtitles = await subtitlesFuture;
       final List<StremioStream> streams = mergeStremioStreams(
         video.streams,
         fetched,
       );
-      resolved = _resolve(id, video, streams, addonSubtitles);
+      final List<StremioSubtitle> addonSubtitles = await _subtitlesOrEmpty(
+        video,
+      ).timeout(kSubtitleWait, onTimeout: () => const <StremioSubtitle>[]);
+      resolved = _resolve(id, video, streams, addonSubtitles, providers);
     }
 
     final _Candidate? chosen = resolved.pick(_pinnedKeyById[id]);
@@ -356,44 +381,45 @@ class StremioVideoClient
     StremioVideo video,
     List<StremioStream> streams,
     List<StremioSubtitle> addonSubtitles,
+    List<StremioProviderStatus> providers,
   ) {
     final List<_Candidate> secure = <_Candidate>[];
     final List<_Candidate> cleartext = <_Candidate>[];
-    StremioStream? magnetStream;
+    String? magnet;
+    bool externalSeen = false;
     StremioRejection? firstRejection;
     for (final StremioStream stream in streams) {
-      final String? url = stream.url;
-      if (url != null && url.isNotEmpty) {
-        if (!stream.supported) continue;
-        final StremioAssessment assessment = assessStremioStream(
-          url: url,
-          headers: stream.headers,
-        );
-        if (!assessment.accepted) {
-          firstRejection ??= assessment.rejection;
-          continue;
-        }
-        final Uri uri = assessment.uri!;
-        final _Candidate candidate = _Candidate(
-          stream: stream,
-          uri: uri,
-          headers: assessment.headers,
-          label: _streamLabel(stream, uri),
-          key: '${stream.name}|$uri',
-        );
-        (uri.scheme == 'https' ? secure : cleartext).add(candidate);
-      } else if ((stream.magnet ?? '').isNotEmpty) {
-        magnetStream ??= stream;
+      final StremioClassifiedStream classified = classifyStremioStream(stream);
+      switch (classified.kind) {
+        case StremioStreamKind.direct:
+          final Uri uri = classified.uri!;
+          final _Candidate candidate = _Candidate(
+            stream: stream,
+            uri: uri,
+            headers: classified.headers,
+            label: _streamLabel(classified, uri),
+            key: classified.key,
+          );
+          (uri.scheme == 'https' ? secure : cleartext).add(candidate);
+        case StremioStreamKind.magnet:
+          magnet ??= classified.magnetUri;
+        case StremioStreamKind.external:
+          externalSeen = true;
+        case StremioStreamKind.refused:
+          firstRejection ??= classified.rejection;
       }
     }
     final List<_Candidate> candidates = <_Candidate>[...secure, ...cleartext];
+    // What the addons said, as names and counts only.
+    final String summary = describeStremioProviders(providers);
+    String withSummary(String message) =>
+        summary.isEmpty ? message : '$message $summary';
     Exception failure = RemoteVideoStreamRefusedException(
-      StremioText.streamNone,
+      withSummary(
+        externalSeen ? StremioText.streamExternalOnly : StremioText.streamNone,
+      ),
     );
     if (candidates.isEmpty) {
-      final String? magnet = magnetStream == null
-          ? null
-          : _magnetUri(magnetStream);
       if (magnet != null) {
         failure = AnimeSourceTorrentVideoException(
           magnetUri: magnet,
@@ -401,7 +427,7 @@ class StremioVideoClient
         );
       } else if (firstRejection != null) {
         failure = RemoteVideoStreamRefusedException(
-          StremioText.refusal(firstRejection.name),
+          withSummary(StremioText.refusal(firstRejection.name)),
         );
       }
     }
@@ -420,17 +446,17 @@ class StremioVideoClient
         : item.name;
   }
 
-  /// A magnet URI for [stream], or null when the addon gave nothing usable.
-  static String? _magnetUri(StremioStream stream) {
-    final String raw = (stream.magnet ?? '').trim();
-    if (raw.isEmpty) return null;
-    if (isMagnetUri(raw)) return raw;
-    return magnetUriFromInfoHash(raw);
-  }
-
-  static String _streamLabel(StremioStream stream, Uri uri) {
-    final String name = stream.name.replaceAll(RegExp(r'\s+'), ' ').trim();
-    return name.isEmpty ? uri.host : '$name · ${uri.host}';
+  /// `provider · name · host`, leaving out whatever the addon did not say.
+  static String _streamLabel(StremioClassifiedStream classified, Uri uri) {
+    final String name = classified.title.length > 60
+        ? '${classified.title.substring(0, 59)}…'
+        : classified.title;
+    final String? provider = classified.providerLabel;
+    return <String>[
+      if (provider != null && provider != name) provider,
+      if (name.isNotEmpty) name,
+      uri.host,
+    ].join(' · ');
   }
 
   static bool _isHls(Uri uri) {
@@ -772,6 +798,13 @@ List<StremioStream> mergeStremioStreams(
   final Set<String> seen = <String>{};
   return <StremioStream>[
     for (final StremioStream stream in <StremioStream>[...embedded, ...fetched])
-      if (seen.add(stream.url ?? stream.magnet ?? stream.name)) stream,
+      if (seen.add(
+        stream.url ??
+            stream.magnet ??
+            stream.externalUrl ??
+            stream.youtubeId ??
+            stream.name,
+      ))
+        stream,
   ];
 }

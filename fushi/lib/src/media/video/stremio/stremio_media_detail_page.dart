@@ -1,0 +1,1125 @@
+/// Detail page of one Stremio title and its pre-playback stream picker.
+///
+/// A cinematic header (backdrop, poster, badges), the episode list of a series
+/// grouped by season, and a **stream picker** sheet that shows every stream the
+/// installed addons returned, with which addon produced it and what it is
+/// (direct, torrent, external, refused), before anything plays.
+///
+/// * A *direct* stream starts the existing immersion player with exactly that
+///   stream pinned: the player is handed the picker's list, so the addons are
+///   not asked a second time.
+/// * A *torrent* goes to the existing download dialog (Fushi does not stream
+///   torrents), where the platform allows downloads.
+/// * *External* and *refused* streams only explain themselves. No URL, header
+///   or token is ever shown or logged here.
+///
+/// Only reachable through the Stremio validation route, which is gated by
+/// `isStremioSourcesAvailable`; this file never creates the core itself.
+library;
+
+import 'dart:async';
+
+import 'package:fushi/src/media/video/stremio/stremio_stream_resolver.dart';
+import 'package:fushi/src/media/video/stremio/stremio_strings.dart';
+import 'package:fushi/src/media/video/stremio/stremio_video_client.dart';
+import 'package:fushi/src/models/app_model.dart';
+import 'package:fushi/src/models/store_compliance.dart';
+import 'package:fushi/src/pages/implementations/manual_download_task_dialog.dart';
+import 'package:fushi/src/pages/implementations/video_fushi_page.dart';
+import 'package:fushi/src/utils/adaptive/adaptive_widgets.dart';
+import 'package:fushi/src/utils/components/fushi_floating_chrome.dart';
+import 'package:fushi/src/utils/components/fushi_inline_notice.dart';
+import 'package:fushi/src/utils/components/fushi_material_components.dart';
+import 'package:fushi/src/utils/components/fushi_staggered_entrance.dart';
+import 'package:fushi/src/utils/components/glass/fushi_glass_buttons.dart';
+import 'package:fushi/src/utils/components/glass/fushi_icon.dart';
+import 'package:fushi/src/utils/fushi_icons.dart';
+import 'package:fushi_engine/media/video/video_book_repository.dart';
+import 'package:fushi_engine/sync/fushi_library_host_service.dart'
+    show RemoteVideoInfo;
+import 'package:fushi_stremio/fushi_stremio.dart';
+import 'package:material_ui/material_ui.dart';
+
+/// `movie` -> `Movie`, `tv` -> `TV`, anything else capitalized.
+String stremioTypeLabel(String type) {
+  final String t = type.trim();
+  if (t.isEmpty) return StremioText.sectionOther;
+  if (t.toLowerCase() == 'tv') return StremioText.sectionTv;
+  return '${t[0].toUpperCase()}${t.substring(1)}';
+}
+
+/// A small rounded label (type, year, quality, provider).
+///
+/// Layout only: it takes its colors from the theme and works under both design
+/// systems.
+class StremioPill extends StatelessWidget {
+  const StremioPill({
+    super.key,
+    required this.label,
+    this.emphasis = false,
+    this.onImage = false,
+  });
+
+  final String label;
+
+  /// Accent fill (the provider badge) instead of the neutral one.
+  final bool emphasis;
+
+  /// Drawn on top of artwork: translucent light fill and white text.
+  final bool onImage;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme colors = theme.colorScheme;
+    final Color fill = onImage
+        ? Colors.white24
+        : (emphasis
+              ? colors.secondaryContainer
+              : colors.surfaceContainerHighest);
+    final Color text = onImage
+        ? Colors.white
+        : (emphasis ? colors.onSecondaryContainer : colors.onSurfaceVariant);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: fill,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+        child: Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.labelSmall?.copyWith(color: text),
+        ),
+      ),
+    );
+  }
+}
+
+/// An addon-supplied image: only a plain, safe http(s) address is fetched, it is
+/// decoded at [cacheWidth] (not full size), and a missing or broken image shows
+/// [placeholder].
+class StremioNetworkImage extends StatelessWidget {
+  const StremioNetworkImage({
+    super.key,
+    required this.url,
+    required this.cacheWidth,
+    required this.placeholder,
+    this.fit = BoxFit.cover,
+  });
+
+  final String? url;
+  final int cacheWidth;
+  final Widget placeholder;
+  final BoxFit fit;
+
+  @override
+  Widget build(BuildContext context) {
+    final String? safe = stremioSafeImageUrl(url);
+    if (safe == null) return placeholder;
+    return Image.network(
+      safe,
+      cacheWidth: cacheWidth,
+      fit: fit,
+      filterQuality: FilterQuality.low,
+      gaplessPlayback: true,
+      errorBuilder:
+          (BuildContext context, Object error, StackTrace? stackTrace) =>
+              placeholder,
+    );
+  }
+}
+
+/// A thin watched-progress bar (`0..1`). Layout only.
+class StremioProgressBar extends StatelessWidget {
+  const StremioProgressBar({
+    super.key,
+    required this.fraction,
+    this.onImage = false,
+  });
+
+  final double fraction;
+
+  /// Drawn on artwork: a translucent track.
+  final bool onImage;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    final double f = fraction.isNaN ? 0 : fraction.clamp(0.0, 1.0).toDouble();
+    return SizedBox(
+      height: 3,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: onImage ? Colors.white30 : colors.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(2),
+        ),
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: FractionallySizedBox(
+            widthFactor: f,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: colors.primary,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class StremioMediaDetailPage extends StatefulWidget {
+  const StremioMediaDetailPage({
+    super.key,
+    required this.client,
+    required this.item,
+    required this.appModel,
+    this.initialVideo,
+    this.openPickerOnLoad = false,
+  });
+
+  final StremioClient client;
+  final MediaItem item;
+  final AppModel appModel;
+
+  /// The episode (or movie) to pick a source for first: where the user left
+  /// off. Matched by id against the loaded details.
+  final StremioVideo? initialVideo;
+
+  /// Open the stream picker as soon as the details are in.
+  final bool openPickerOnLoad;
+
+  @override
+  State<StremioMediaDetailPage> createState() => _StremioMediaDetailPageState();
+}
+
+class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
+  static const int _allSeasons = -1;
+
+  late MediaItem _item = widget.item;
+  bool _loading = false;
+
+  /// Details arrived (the item may still have no videos).
+  bool _loaded = false;
+  String? _error;
+  String? _notice;
+  bool _favoriteBusy = false;
+  bool _picking = false;
+  bool _autoOpened = false;
+  int? _season;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadDetails());
+  }
+
+  Future<void> _loadDetails() async {
+    if (!mounted) return;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final MediaItem detailed = await widget.client.details(widget.item);
+      if (!mounted) return;
+      setState(() {
+        _item = detailed;
+        _loaded = true;
+      });
+    } on StremioException catch (e) {
+      if (mounted) setState(() => _error = StremioText.errorFor(e.code));
+    } on Object {
+      if (mounted) {
+        setState(() => _error = StremioText.errorFor(StremioText.unexpected));
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+    _maybeAutoOpen();
+  }
+
+  void _maybeAutoOpen() {
+    if (!mounted || _autoOpened || !widget.openPickerOnLoad) return;
+    _autoOpened = true;
+    final StremioVideo? video = _initialOrDefaultVideo();
+    if (video != null) unawaited(_openPicker(video));
+  }
+
+  // ── what can be played ───────────────────────────────────────────────────
+
+  /// A series whose episode list is not (yet) known has nothing to play: the
+  /// title's own id is not a video id, so no "Play" may stand in for it.
+  bool get _episodeListPending =>
+      _item.videos.isEmpty &&
+      (_item.type == 'series' || (_item.type == 'anime' && !_loaded));
+
+  List<StremioVideo> get _videos => _episodeListPending
+      ? const <StremioVideo>[]
+      : StremioVideoClient.orderedVideos(_item);
+
+  bool get _isMultiVideo => _videos.length > 1;
+
+  List<int> get _seasons => <int>{
+    for (final StremioVideo v in _videos)
+      if (v.season != null) v.season!,
+  }.toList()..sort();
+
+  LibraryEntry? _entryFor(String videoId) {
+    for (final LibraryEntry entry in widget.client.library) {
+      if (entry.item.id == _item.id && entry.videoId == videoId) return entry;
+    }
+    return null;
+  }
+
+  LibraryEntry? get _resumeEntry {
+    for (final LibraryEntry entry in widget.client.library) {
+      if (entry.item.id == _item.id && entry.videoId != null) return entry;
+    }
+    return null;
+  }
+
+  StremioVideo? _videoById(String id) {
+    for (final StremioVideo video in _videos) {
+      if (video.id == id) return video;
+    }
+    return null;
+  }
+
+  int get _effectiveSeason {
+    final List<int> seasons = _seasons;
+    if (seasons.length < 2) return _allSeasons;
+    final int? chosen = _season;
+    if (chosen != null && (chosen == _allSeasons || seasons.contains(chosen))) {
+      return chosen;
+    }
+    final String? resumeId = _resumeEntry?.videoId;
+    final StremioVideo? resume = resumeId == null ? null : _videoById(resumeId);
+    if (resume?.season != null) return resume!.season!;
+    for (final int season in seasons) {
+      if (season > 0) return season;
+    }
+    return seasons.first;
+  }
+
+  List<StremioVideo> get _shownVideos {
+    final int season = _effectiveSeason;
+    if (season == _allSeasons) return _videos;
+    return <StremioVideo>[
+      for (final StremioVideo v in _videos)
+        if (v.season == season) v,
+    ];
+  }
+
+  /// The video the main button works on: where the user left off, else the
+  /// first of the shown season, else the first.
+  StremioVideo? _initialOrDefaultVideo() {
+    final StremioVideo? asked = widget.initialVideo;
+    if (asked != null) return _videoById(asked.id) ?? asked;
+    final List<StremioVideo> videos = _videos;
+    if (videos.isEmpty) return null;
+    final String? resumeId = _resumeEntry?.videoId;
+    final StremioVideo? resume = resumeId == null ? null : _videoById(resumeId);
+    if (resume != null) return resume;
+    final List<StremioVideo> shown = _shownVideos;
+    return shown.isNotEmpty ? shown.first : videos.first;
+  }
+
+  bool get _isFavorite {
+    for (final LibraryEntry entry in widget.client.library) {
+      if (entry.item.id == _item.id) return entry.favorite;
+    }
+    return false;
+  }
+
+  String _episodeTitle(StremioVideo video) {
+    final String title = video.title.trim();
+    if (title.isNotEmpty) return title;
+    final int? episode = video.episode;
+    return episode == null
+        ? _item.name
+        : '${StremioText.episodeNumber} $episode';
+  }
+
+  String? _episodeCode(StremioVideo video) {
+    final int? season = video.season;
+    final int? episode = video.episode;
+    if (episode == null) return null;
+    final String e = 'E${episode.toString().padLeft(2, '0')}';
+    return season == null ? e : 'S${season.toString().padLeft(2, '0')}$e';
+  }
+
+  // ── actions ──────────────────────────────────────────────────────────────
+
+  Future<void> _toggleFavorite() async {
+    setState(() {
+      _favoriteBusy = true;
+      _notice = null;
+    });
+    try {
+      await widget.client.favorite(_item, !_isFavorite);
+    } on StremioException catch (e) {
+      if (mounted) setState(() => _error = StremioText.errorFor(e.code));
+    } on Object {
+      if (mounted) {
+        setState(() => _error = StremioText.errorFor(StremioText.unexpected));
+      }
+    } finally {
+      if (mounted) setState(() => _favoriteBusy = false);
+    }
+  }
+
+  Future<void> _openPicker(StremioVideo video) async {
+    if (_picking || !mounted) return;
+    setState(() {
+      _picking = true;
+      _notice = null;
+    });
+    final bool multi = _isMultiVideo;
+    final String subtitle = multi
+        ? '${_item.name} · ${_episodeCode(video) ?? _episodeTitle(video)}'
+        : _item.name;
+    _PickerOutcome? outcome;
+    try {
+      outcome = await adaptiveModalSheet<_PickerOutcome>(
+        context: context,
+        builder: (BuildContext sheetContext) => _StreamPickerSheet(
+          client: widget.client,
+          item: _item,
+          video: video,
+          subtitle: subtitle,
+          downloadsAvailable: StoreRestrictedCapability.downloads.isAvailable,
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _picking = false);
+    }
+    if (outcome == null || !mounted) return;
+    final StremioClassifiedStream chosen = outcome.chosen;
+    switch (chosen.kind) {
+      case StremioStreamKind.direct:
+        await _play(video, outcome);
+      case StremioStreamKind.magnet:
+        final String? magnet = chosen.magnetUri;
+        if (magnet == null) return;
+        final String title = multi
+            ? '${_item.name} - ${_episodeTitle(video)}'
+            : _item.name;
+        await showManualDownloadTaskDialog(
+          context: context,
+          appModel: widget.appModel,
+          initialMagnet: magnet,
+          initialTitle: title,
+        );
+      case StremioStreamKind.external:
+      case StremioStreamKind.refused:
+        break;
+    }
+  }
+
+  Future<void> _play(StremioVideo video, _PickerOutcome outcome) async {
+    final String playerId = stremioPlayerVideoId(_item.type, video.id);
+    final StremioVideoClient videoClient = StremioVideoClient(
+      stremio: StremioClientPlayback(widget.client),
+      item: _item,
+      // The list the user chose from: the addons are not asked again, and the
+      // exact stream stays selected.
+      preloadedStreams: <String, List<StremioStream>>{
+        video.id: outcome.streams,
+      },
+      initialPinnedStreamKeys: <String, String>{playerId: outcome.chosen.key},
+    );
+    final List<RemoteVideoInfo> members = videoClient.remoteVideos;
+    final int index = members.indexWhere(
+      (RemoteVideoInfo info) => info.id == playerId,
+    );
+    if (index < 0) {
+      videoClient.close();
+      return;
+    }
+    await Navigator.of(context).push(
+      adaptivePageRoute<void>(
+        context: context,
+        builder: (BuildContext context) => VideoFushiPage.neutralizedRemote(
+          info: members[index],
+          repo: VideoBookRepository(widget.appModel.database),
+          client: videoClient,
+          remoteCollectionMembers: members.length > 1 ? members : null,
+          initialEpisodeIndex: members.length > 1 ? index : null,
+          // The page tears the client down after its final progress report.
+          ownsRemoteClient: true,
+        ),
+      ),
+    );
+    if (mounted) setState(() {});
+  }
+
+  // ── view ─────────────────────────────────────────────────────────────────
+
+  @override
+  Widget build(BuildContext context) {
+    return FushiPageScaffold(
+      title: _item.name,
+      body: Builder(
+        builder: (BuildContext context) => FushiFloatingChromeInset(
+          top: MediaQuery.paddingOf(context).top,
+          child: _content(context),
+        ),
+      ),
+    );
+  }
+
+  Widget _content(BuildContext context) {
+    final double top = FushiFloatingChromeInset.of(context) + 8;
+    final List<StremioVideo> shown = _shownVideos;
+    final List<int> seasons = _seasons;
+    return FushiEntranceScope(
+      child: CustomScrollView(
+        slivers: <Widget>[
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(16, top, 16, 0),
+            sliver: SliverList.list(
+              children: <Widget>[
+                FushiStaggeredEntrance(index: 0, child: _header(context)),
+                const SizedBox(height: 12),
+                FushiStaggeredEntrance(index: 1, child: _actions(context)),
+                const SizedBox(height: 12),
+                if (seasons.length > 1) _seasonStrip(seasons),
+              ],
+            ),
+          ),
+          if (_isMultiVideo || _episodeListPending)
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              sliver: SliverList.builder(
+                itemCount: shown.length,
+                itemBuilder: (BuildContext context, int i) =>
+                    _episodeCard(context, shown[i]),
+              ),
+            ),
+          if (_episodeListPending)
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              sliver: SliverToBoxAdapter(child: _pendingEpisodes(context)),
+            ),
+          const SliverToBoxAdapter(child: SizedBox(height: 96)),
+        ],
+      ),
+    );
+  }
+
+  Widget _header(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final String? releaseInfo = _item.releaseInfo?.trim();
+    final Widget backdropPlaceholder = ColoredBox(
+      color: theme.colorScheme.surfaceContainerHighest,
+    );
+    final Widget posterPlaceholder = ColoredBox(
+      color: theme.colorScheme.surfaceContainerHigh,
+      child: const Center(child: FushiIcon(FushiIcons.brokenImage)),
+    );
+    return FushiCard(
+      padding: EdgeInsets.zero,
+      child: SizedBox(
+        height: 240,
+        child: Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            StremioNetworkImage(
+              url: _item.background ?? _item.poster,
+              cacheWidth: 960,
+              placeholder: backdropPlaceholder,
+            ),
+            const DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.bottomCenter,
+                  end: Alignment.topCenter,
+                  colors: <Color>[Colors.black87, Colors.transparent],
+                ),
+              ),
+            ),
+            Positioned(
+              left: 16,
+              right: 16,
+              bottom: 16,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: <Widget>[
+                  SizedBox(
+                    width: 84,
+                    height: 126,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(12),
+                      child: StremioNetworkImage(
+                        url: _item.poster,
+                        cacheWidth: 320,
+                        placeholder: posterPlaceholder,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Text(
+                          _item.name,
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.titleLarge?.copyWith(
+                            color: Colors.white,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: <Widget>[
+                            StremioPill(
+                              label: stremioTypeLabel(_item.type),
+                              onImage: true,
+                            ),
+                            if (releaseInfo != null && releaseInfo.isNotEmpty)
+                              StremioPill(label: releaseInfo, onImage: true),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _actions(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final String? description = _item.description?.trim();
+    final StremioVideo? main = _initialOrDefaultVideo();
+    final bool hasResume = _resumeEntry != null && main != null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        if (_error != null) ...<Widget>[
+          FushiInlineNotice(
+            severity: FushiNoticeSeverity.error,
+            message: _error!,
+            actions: <Widget>[
+              FushiTextButton(
+                onPressed: _loading ? null : () => unawaited(_loadDetails()),
+                child: const Text(StremioText.retry),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+        ],
+        if (_notice != null) ...<Widget>[
+          FushiInlineNotice(message: _notice!),
+          const SizedBox(height: 12),
+        ],
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: <Widget>[
+            FushiFilledButton.icon(
+              onPressed: main == null || _picking
+                  ? null
+                  : () => unawaited(_openPicker(main)),
+              icon: const FushiIcon(FushiIcons.play),
+              label: Text(
+                hasResume ? StremioText.resume : StremioText.chooseSource,
+              ),
+            ),
+            FushiOutlinedButton(
+              onPressed: _favoriteBusy
+                  ? null
+                  : () => unawaited(_toggleFavorite()),
+              child: Text(
+                _isFavorite ? StremioText.unfavorite : StremioText.favorite,
+              ),
+            ),
+            if (_loading || _favoriteBusy)
+              SizedBox.square(
+                dimension: 20,
+                child: adaptiveIndicator(context: context, strokeWidth: 2),
+              ),
+          ],
+        ),
+        if (description != null && description.isNotEmpty) ...<Widget>[
+          const SizedBox(height: 12),
+          Text(description, style: theme.textTheme.bodyMedium),
+        ],
+      ],
+    );
+  }
+
+  Widget _seasonStrip(List<int> seasons) {
+    final int selected = _effectiveSeason;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: <Widget>[
+            FushiSelectableChip(
+              label: StremioText.seasonAll,
+              selected: selected == _allSeasons,
+              allowLabelOverflow: true,
+              onSelected: (bool _) => setState(() => _season = _allSeasons),
+            ),
+            for (final int season in seasons) ...<Widget>[
+              const SizedBox(width: 8),
+              FushiSelectableChip(
+                label: StremioText.seasonLabel(season),
+                selected: selected == season,
+                allowLabelOverflow: true,
+                onSelected: (bool _) => setState(() => _season = season),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// What stands where the episodes would be, for a series without any yet.
+  Widget _pendingEpisodes(BuildContext context) {
+    if (_loading) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 24),
+        child: Row(
+          children: <Widget>[
+            SizedBox.square(
+              dimension: 20,
+              child: adaptiveIndicator(context: context, strokeWidth: 2),
+            ),
+            const SizedBox(width: 12),
+            const Text(StremioText.detailsLoading),
+          ],
+        ),
+      );
+    }
+    // A failed load already shows its notice with Retry above.
+    if (_error != null) return const SizedBox.shrink();
+    return const Padding(
+      padding: EdgeInsets.symmetric(vertical: 24),
+      child: Text(StremioText.noEpisodes),
+    );
+  }
+
+  Widget _episodeCard(BuildContext context, StremioVideo video) {
+    final ThemeData theme = Theme.of(context);
+    final LibraryEntry? entry = _entryFor(video.id);
+    final double fraction = entry != null && entry.durationMs > 0
+        ? entry.positionMs / entry.durationMs
+        : 0;
+    final String? code = _episodeCode(video);
+    final int? number = video.episode;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: FushiCard(
+        onTap: _picking ? null : () => unawaited(_openPicker(video)),
+        padding: const EdgeInsets.all(12),
+        child: Row(
+          children: <Widget>[
+            SizedBox(
+              width: 40,
+              child: Text(
+                number == null ? '·' : '$number',
+                textAlign: TextAlign.center,
+                style: theme.textTheme.titleMedium,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    _episodeTitle(video),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodyLarge,
+                  ),
+                  if (code != null || (entry?.watched ?? false))
+                    Text(
+                      <String>[
+                        if (code != null) code,
+                        if (entry?.watched ?? false) StremioText.watched,
+                      ].join(' · '),
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  if (fraction > 0) ...<Widget>[
+                    const SizedBox(height: 6),
+                    StremioProgressBar(fraction: fraction),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            const FushiIcon(FushiIcons.chevronRight),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// What the picker hands back: the stream picked and the list it came from.
+class _PickerOutcome {
+  const _PickerOutcome({required this.chosen, required this.streams});
+
+  final StremioClassifiedStream chosen;
+
+  /// The raw streams the picker showed (inline ones first), for the player.
+  final List<StremioStream> streams;
+}
+
+class _StreamPickerSheet extends StatefulWidget {
+  const _StreamPickerSheet({
+    required this.client,
+    required this.item,
+    required this.video,
+    required this.subtitle,
+    required this.downloadsAvailable,
+  });
+
+  final StremioClient client;
+  final MediaItem item;
+  final StremioVideo video;
+  final String subtitle;
+  final bool downloadsAvailable;
+
+  @override
+  State<_StreamPickerSheet> createState() => _StreamPickerSheetState();
+}
+
+class _StreamPickerSheetState extends State<_StreamPickerSheet> {
+  bool _loading = true;
+  String? _error;
+  String? _note;
+  List<StremioStream> _raw = const <StremioStream>[];
+  List<StremioClassifiedStream> _classified = const <StremioClassifiedStream>[];
+  List<StremioProviderStatus> _providers = const <StremioProviderStatus>[];
+
+  /// Provider id the list is narrowed to; null = all.
+  String? _filter;
+
+  /// Latest request; an answer to an older one is dropped.
+  int _seq = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  void _adopt(List<StremioStream> merged, List<StremioProviderStatus> status) {
+    _raw = merged;
+    _providers = status;
+    _classified = sortClassifiedStreams(merged.map(classifyStremioStream));
+    if (_filter != null &&
+        !status.any((StremioProviderStatus p) => p.id == _filter)) {
+      _filter = null;
+    }
+  }
+
+  Future<void> _load() async {
+    final int seq = ++_seq;
+    setState(() {
+      _loading = true;
+      _error = null;
+      _note = null;
+    });
+    try {
+      final StremioStreamResult result = await widget.client.resolveStreams(
+        widget.item.type,
+        widget.video.id,
+      );
+      if (!mounted || seq != _seq) return;
+      setState(() {
+        _adopt(
+          mergeStremioStreams(widget.video.streams, result.streams),
+          result.providers,
+        );
+        _loading = false;
+      });
+    } on StremioException catch (e) {
+      _failed(seq, StremioText.errorFor(e.code));
+    } on Object {
+      _failed(seq, StremioText.errorFor(StremioText.unexpected));
+    }
+  }
+
+  void _failed(int seq, String message) {
+    if (!mounted || seq != _seq) return;
+    setState(() {
+      // Streams the title's own metadata lists remain usable.
+      _adopt(
+        mergeStremioStreams(widget.video.streams, const <StremioStream>[]),
+        const <StremioProviderStatus>[],
+      );
+      _error = message;
+      _loading = false;
+    });
+  }
+
+  void _cancel() {
+    // Cancels the core's pending reads; the request in flight then completes
+    // with a "cancelled" error shown below.
+    widget.client.cancel();
+  }
+
+  List<StremioClassifiedStream> get _visible {
+    final String? filter = _filter;
+    if (filter == null) return _classified;
+    return <StremioClassifiedStream>[
+      for (final StremioClassifiedStream c in _classified)
+        if (c.stream.addonId == filter) c,
+    ];
+  }
+
+  void _select(StremioClassifiedStream chosen) {
+    switch (chosen.kind) {
+      case StremioStreamKind.direct:
+        Navigator.of(
+          context,
+        ).pop(_PickerOutcome(chosen: chosen, streams: _raw));
+      case StremioStreamKind.magnet:
+        if (!widget.downloadsAvailable) {
+          setState(() => _note = StremioText.pickerDownloadsUnavailable);
+          return;
+        }
+        Navigator.of(
+          context,
+        ).pop(_PickerOutcome(chosen: chosen, streams: _raw));
+      case StremioStreamKind.external:
+        setState(() => _note = StremioText.pickerExternalNote);
+      case StremioStreamKind.refused:
+        final StremioRejection? why = chosen.rejection;
+        setState(
+          () => _note = why == null
+              ? StremioText.pickerRefusedNote
+              : StremioText.refusal(why.name),
+        );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final List<StremioClassifiedStream> visible = _visible;
+    return FushiModalSheetFrame(
+      title: StremioText.pickerTitle,
+      subtitle: widget.subtitle,
+      leadingIcon: FushiIcons.video,
+      maxHeightFactor: 0.9,
+      // The list is the body's own scroller (the frame bounds it); the
+      // controls are its first row so everything scrolls together.
+      body: ListView.builder(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+        itemCount: visible.length + 1,
+        itemBuilder: (BuildContext context, int index) {
+          if (index == 0) return _controls(context);
+          final StremioClassifiedStream classified = visible[index - 1];
+          return _StreamCard(
+            classified: classified,
+            onTap: () => _select(classified),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _controls(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final bool noAnswer =
+        !_loading && _error == null && _providers.isEmpty && _raw.isEmpty;
+    final bool noStreams =
+        !_loading && _error == null && _providers.isNotEmpty && _raw.isEmpty;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: <Widget>[
+                FushiSelectableChip(
+                  label: StremioText.pickerRefresh,
+                  selected: false,
+                  leadingIcon: FushiIcons.refresh,
+                  allowLabelOverflow: true,
+                  onSelected: _loading ? null : (bool _) => unawaited(_load()),
+                ),
+                const SizedBox(width: 8),
+                FushiSelectableChip(
+                  label: StremioText.pickerAll(_classified.length),
+                  selected: _filter == null,
+                  allowLabelOverflow: true,
+                  onSelected: (bool _) => setState(() => _filter = null),
+                ),
+                for (final StremioProviderStatus p in _providers) ...<Widget>[
+                  const SizedBox(width: 8),
+                  FushiSelectableChip(
+                    label: stremioProviderPillLabel(p),
+                    selected: _filter == p.id,
+                    allowLabelOverflow: true,
+                    // Only a provider that returned something can narrow the
+                    // list; the others explain themselves in their label.
+                    onSelected: p.count > 0
+                        ? (bool _) => setState(
+                            () => _filter = _filter == p.id ? null : p.id,
+                          )
+                        : null,
+                  ),
+                ],
+              ],
+            ),
+          ),
+          if (_loading) ...<Widget>[
+            const SizedBox(height: 12),
+            Row(
+              children: <Widget>[
+                SizedBox.square(
+                  dimension: 20,
+                  child: adaptiveIndicator(context: context, strokeWidth: 2),
+                ),
+                const SizedBox(width: 12),
+                const Expanded(child: Text(StremioText.pickerLoading)),
+                FushiTextButton(
+                  onPressed: _cancel,
+                  child: const Text(StremioText.cancel),
+                ),
+              ],
+            ),
+          ],
+          if (_error != null) ...<Widget>[
+            const SizedBox(height: 12),
+            FushiInlineNotice(
+              severity: FushiNoticeSeverity.error,
+              message: _error!,
+              actions: <Widget>[
+                FushiTextButton(
+                  onPressed: _loading ? null : () => unawaited(_load()),
+                  child: const Text(StremioText.retry),
+                ),
+              ],
+            ),
+          ],
+          if (_note != null) ...<Widget>[
+            const SizedBox(height: 12),
+            FushiInlineNotice(
+              severity: FushiNoticeSeverity.warning,
+              message: _note!,
+            ),
+          ],
+          if (noAnswer) ...<Widget>[
+            const SizedBox(height: 12),
+            const FushiInlineNotice(message: StremioText.pickerNoProviders),
+          ],
+          if (noStreams) ...<Widget>[
+            const SizedBox(height: 12),
+            FushiInlineNotice(
+              message:
+                  '${StremioText.pickerNoStreams} '
+                  '${describeStremioProviders(_providers)}',
+            ),
+          ],
+          if (_classified.isNotEmpty) const SizedBox(height: 12),
+          if (_classified.isNotEmpty && _visible.isEmpty)
+            Text(StremioText.resultsEmpty, style: theme.textTheme.bodyMedium),
+        ],
+      ),
+    );
+  }
+}
+
+/// One stream in the picker: where it came from, what it is, how it looks.
+class _StreamCard extends StatelessWidget {
+  const _StreamCard({required this.classified, required this.onTap});
+
+  final StremioClassifiedStream classified;
+  final VoidCallback onTap;
+
+  String get _note => switch (classified.kind) {
+    StremioStreamKind.direct => StremioText.pickerDirectNote,
+    StremioStreamKind.magnet => StremioText.pickerMagnetNote,
+    StremioStreamKind.external => StremioText.pickerExternalNote,
+    StremioStreamKind.refused =>
+      classified.rejection == null
+          ? StremioText.pickerRefusedNote
+          : StremioText.refusal(classified.rejection!.name),
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final String? provider = classified.providerLabel;
+    final String? description = classified.description;
+    final bool usable =
+        classified.kind == StremioStreamKind.direct ||
+        classified.kind == StremioStreamKind.magnet;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: FushiCard(
+        onTap: onTap,
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: <Widget>[
+                if (provider != null)
+                  StremioPill(
+                    label: safeStremioProviderName(provider),
+                    emphasis: true,
+                  ),
+                for (final String badge in classified.badges)
+                  StremioPill(label: badge),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              classified.title,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodyLarge?.copyWith(
+                color: usable ? null : theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            if (description != null) ...<Widget>[
+              const SizedBox(height: 4),
+              Text(
+                description,
+                maxLines: 4,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall,
+              ),
+            ],
+            const SizedBox(height: 6),
+            Text(
+              _note,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

@@ -3,6 +3,9 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fushi/src/media/video/online/anime_source_video_client.dart'
     show AnimeSourceTorrentVideoException;
+import 'package:fushi/src/media/video/stremio/stremio_stream_resolver.dart';
+import 'package:fushi/src/media/video/stremio/stremio_stream_safety.dart'
+    show StremioRejection;
 import 'package:fushi/src/media/video/stremio/stremio_video_client.dart';
 import 'package:fushi/src/sync/remote_video_client.dart';
 import 'package:fushi_engine/sync/fushi_library_host_service.dart'
@@ -23,25 +26,39 @@ class _Progress {
 /// Stands in for the core: the real client is a final class.
 class _FakePlayback implements StremioPlayback {
   List<StremioStream> streamList = const <StremioStream>[];
+  List<StremioProviderStatus> providerList = const <StremioProviderStatus>[];
   List<StremioSubtitle> subtitleList = const <StremioSubtitle>[];
   StremioException? streamsError;
   final List<_Progress> progressCalls = <_Progress>[];
   final List<String> streamRequests = <String>[];
 
+  /// `streams` / `subtitles`, in the order the core was asked.
+  final List<String> calls = <String>[];
+
   @override
   List<LibraryEntry> get library => const <LibraryEntry>[];
 
   @override
-  Future<List<StremioStream>> streams(String type, String videoId) async {
+  Future<StremioStreamResult> resolveStreams(
+    String type,
+    String videoId,
+  ) async {
+    calls.add('streams');
     streamRequests.add('$type/$videoId');
     final StremioException? error = streamsError;
     if (error != null) throw error;
-    return streamList;
+    return StremioStreamResult(streams: streamList, providers: providerList);
   }
 
   @override
-  Future<List<StremioSubtitle>> subtitles(String type, String videoId) async =>
-      subtitleList;
+  Future<List<StremioStream>> streams(String type, String videoId) async =>
+      (await resolveStreams(type, videoId)).streams;
+
+  @override
+  Future<List<StremioSubtitle>> subtitles(String type, String videoId) async {
+    calls.add('subtitles');
+    return subtitleList;
+  }
 
   @override
   Future<void> progress(
@@ -56,6 +73,9 @@ class _FakePlayback implements StremioPlayback {
 }
 
 const String _hash = '0123456789abcdef0123456789abcdef01234567';
+
+http.Client _noNetwork() =>
+    MockClient((http.Request _) async => http.Response('', 404));
 
 void main() {
   late _FakePlayback core;
@@ -78,11 +98,196 @@ void main() {
     client = StremioVideoClient(
       stremio: core,
       item: series,
-      httpClient: MockClient((http.Request _) async => http.Response('', 404)),
+      httpClient: _noNetwork(),
     );
   });
 
   tearDown(() => client.close());
+
+  group('classifyStremioStream', () {
+    test('an https url is direct, with the safe headers only', () {
+      final StremioClassifiedStream c = classifyStremioStream(
+        const StremioStream(
+          name: 'AIOStreams 4K DV HDR10 HEVC Atmos',
+          addonId: 'aio',
+          addonName: 'AIOStreams',
+          url: 'https://cdn.example/a.mkv',
+          headers: <String, String>{
+            'Referer': 'https://cdn.example/',
+            'X-Forwarded-For': '1.2.3.4',
+          },
+        ),
+      );
+      expect(c.kind, StremioStreamKind.direct);
+      expect(c.uri.toString(), 'https://cdn.example/a.mkv');
+      expect(c.headers, <String, String>{'Referer': 'https://cdn.example/'});
+      expect(c.providerLabel, 'AIOStreams');
+      expect(c.badges, <String>['4K', 'DV', 'HDR', 'HEVC', 'Atmos', 'HTTPS']);
+      expect(c.key, 'aio|AIOStreams 4K DV HDR10 HEVC Atmos|${c.uri}');
+    });
+
+    test('a stream that needs response rewriting is still direct', () {
+      final StremioClassifiedStream c = classifyStremioStream(
+        const StremioStream(
+          name: 'proxy',
+          url: 'https://cdn.example/a.mkv',
+          requiresProxy: true,
+        ),
+      );
+      expect(c.kind, StremioStreamKind.direct);
+    });
+
+    test('plain http is direct and tagged HTTP', () {
+      final StremioClassifiedStream c = classifyStremioStream(
+        const StremioStream(
+          name: 'Show',
+          description: '1080p WEB-DL x265',
+          url: 'http://cdn.example/a.mkv',
+        ),
+      );
+      expect(c.kind, StremioStreamKind.direct);
+      expect(c.badges, <String>['1080p', 'HEVC', 'HTTP']);
+    });
+
+    test('a magnet is a torrent', () {
+      final StremioClassifiedStream c = classifyStremioStream(
+        const StremioStream(
+          name: 'torrent',
+          magnet: 'magnet:?xt=urn:btih:$_hash',
+        ),
+      );
+      expect(c.kind, StremioStreamKind.magnet);
+      expect(c.magnetUri, contains(_hash));
+      expect(c.badges.last, 'Torrent');
+    });
+
+    test('links for other apps are external', () {
+      expect(
+        classifyStremioStream(
+          const StremioStream(
+            name: 'watch',
+            externalUrl: 'https://example.org/watch/1',
+          ),
+        ).kind,
+        StremioStreamKind.external,
+      );
+      expect(
+        classifyStremioStream(
+          const StremioStream(name: 'trailer', youtubeId: 'abc123'),
+        ).kind,
+        StremioStreamKind.external,
+      );
+    });
+
+    test('unsafe or empty streams are refused with the reason', () {
+      final StremioClassifiedStream loopback = classifyStremioStream(
+        const StremioStream(name: 'local', url: 'http://127.0.0.1:8080/a.mkv'),
+      );
+      expect(loopback.kind, StremioStreamKind.refused);
+      expect(loopback.rejection, StremioRejection.blockedHost);
+
+      final StremioClassifiedStream secret = classifyStremioStream(
+        const StremioStream(
+          name: 'auth',
+          url: 'https://cdn.example/a.mkv',
+          headers: <String, String>{'Authorization': 'Bearer x'},
+        ),
+      );
+      expect(secret.kind, StremioStreamKind.refused);
+      expect(secret.rejection, StremioRejection.sensitiveHeaders);
+
+      final StremioClassifiedStream empty = classifyStremioStream(
+        const StremioStream(name: 'nothing'),
+      );
+      expect(empty.kind, StremioStreamKind.refused);
+      expect(empty.rejection, StremioRejection.badUrl);
+    });
+
+    test('streams sort direct (https first), torrent, external, refused', () {
+      final List<StremioClassifiedStream> sorted = sortClassifiedStreams(
+        <StremioStream>[
+          const StremioStream(name: 'nothing'),
+          const StremioStream(name: 'ext', externalUrl: 'https://e.example/'),
+          const StremioStream(
+            name: 'mag',
+            magnet: 'magnet:?xt=urn:btih:$_hash',
+          ),
+          const StremioStream(name: 'plain', url: 'http://cdn.example/p.mkv'),
+          const StremioStream(name: 'secure', url: 'https://cdn.example/s.mkv'),
+        ].map(classifyStremioStream),
+      );
+      expect(sorted.map((StremioClassifiedStream c) => c.stream.name), <String>[
+        'secure',
+        'plain',
+        'mag',
+        'ext',
+        'nothing',
+      ]);
+    });
+  });
+
+  group('provider summaries', () {
+    test('counts and statuses, nothing else', () {
+      expect(
+        describeStremioProviders(const <StremioProviderStatus>[
+          StremioProviderStatus(
+            id: 'a',
+            name: 'AIOStreams',
+            status: 'ok',
+            count: 12,
+          ),
+          StremioProviderStatus(
+            id: 'n',
+            name: 'NoTorrent',
+            status: 'empty',
+            count: 0,
+          ),
+          StremioProviderStatus(
+            id: 'l',
+            name: 'Local Files',
+            status: 'skipped',
+            count: 0,
+          ),
+        ]),
+        'AIOStreams: 12 · NoTorrent: 0 · Local Files: skipped',
+      );
+    });
+
+    test('error text that is not a short code never leaks', () {
+      const StremioProviderStatus leaky = StremioProviderStatus(
+        id: 'x',
+        name: 'https://token@host.example/manifest.json',
+        status: 'error',
+        count: 0,
+        error: 'GET https://host.example/secret-token/stream failed',
+      );
+      final String summary = describeStremioProviders(
+        const <StremioProviderStatus>[leaky],
+      );
+      expect(summary, 'Addon: error');
+      expect(summary, isNot(contains('token')));
+      expect(stremioProviderPillLabel(leaky), 'Addon (error)');
+      expect(
+        stremioProviderPillLabel(
+          const StremioProviderStatus(
+            id: 'n',
+            name: 'NoTorrent',
+            status: 'error',
+            count: 0,
+            error: 'network',
+          ),
+        ),
+        'NoTorrent (error: network)',
+      );
+    });
+
+    test('image urls from addons must be safe http(s)', () {
+      expect(stremioSafeImageUrl('https://img.example/p.jpg'), isNotNull);
+      expect(stremioSafeImageUrl('http://127.0.0.1/p.jpg'), isNull);
+      expect(stremioSafeImageUrl('file:///etc/passwd'), isNull);
+      expect(stremioSafeImageUrl(null), isNull);
+    });
+  });
 
   group('listing', () {
     test('episodes are ordered and carry stable player ids', () {
@@ -130,6 +335,14 @@ void main() {
       expect(core.streamRequests, hasLength(1));
     });
 
+    test('streams are asked for before subtitles', () async {
+      core.streamList = const <StremioStream>[
+        StremioStream(name: 'secure', url: 'https://cdn.example/b.mkv'),
+      ];
+      await client.remoteVideoStreamUrls(idOf('tt1:1:1'));
+      expect(core.calls, <String>['streams', 'subtitles']);
+    });
+
     test('streams listed by the title itself play without an addon', () async {
       final MediaItem withStreams = MediaItem(
         id: 'tt2',
@@ -149,9 +362,7 @@ void main() {
       final StremioVideoClient inline = StremioVideoClient(
         stremio: core,
         item: withStreams,
-        httpClient: MockClient(
-          (http.Request _) async => http.Response('', 404),
-        ),
+        httpClient: _noNetwork(),
       );
       addTearDown(inline.close);
       final RemoteVideoStreamUrls urls = await inline.remoteVideoStreamUrls(
@@ -200,6 +411,37 @@ void main() {
       );
     });
 
+    test(
+      'with nothing playable the message says which addons answered',
+      () async {
+        core.providerList = const <StremioProviderStatus>[
+          StremioProviderStatus(
+            id: 'a',
+            name: 'AIOStreams',
+            status: 'ok',
+            count: 0,
+          ),
+          StremioProviderStatus(
+            id: 'l',
+            name: 'Local Files',
+            status: 'skipped',
+            count: 0,
+          ),
+        ];
+        Object? caught;
+        try {
+          await client.remoteVideoStreamUrls(idOf('tt1:1:1'));
+        } on Object catch (e) {
+          caught = e;
+        }
+        expect(caught, isA<RemoteVideoStreamRefusedException>());
+        expect(
+          (caught! as RemoteVideoStreamRefusedException).message,
+          contains('AIOStreams: 0 · Local Files: skipped'),
+        );
+      },
+    );
+
     test('a magnet goes to the download dialog path', () async {
       core.streamList = const <StremioStream>[
         StremioStream(name: 'torrent', magnet: 'magnet:?xt=urn:btih:$_hash'),
@@ -225,6 +467,87 @@ void main() {
         idOf('tt1:1:1'),
       );
       expect(urls.streamUrl, 'https://cdn.example/d.mkv');
+    });
+  });
+
+  group('the stream picker hand-off', () {
+    const StremioStream first = StremioStream(
+      name: 'Stream A',
+      addonId: 'a',
+      addonName: 'AIOStreams',
+      url: 'https://cdn.example/1.mkv',
+    );
+    const StremioStream second = StremioStream(
+      name: 'Stream B',
+      addonId: 'a',
+      addonName: 'AIOStreams',
+      url: 'https://cdn.example/2.mkv',
+    );
+
+    test('a preloaded list with a pinned key plays that exact stream, '
+        'without asking the addons again', () async {
+      final StremioVideoClient picked = StremioVideoClient(
+        stremio: core,
+        item: series,
+        httpClient: _noNetwork(),
+        preloadedStreams: const <String, List<StremioStream>>{
+          'tt1:1:1': <StremioStream>[first, second],
+        },
+        initialPinnedStreamKeys: <String, String>{
+          idOf('tt1:1:1'): classifyStremioStream(second).key,
+        },
+      );
+      addTearDown(picked.close);
+      final RemoteVideoStreamUrls urls = await picked.remoteVideoStreamUrls(
+        idOf('tt1:1:1'),
+      );
+      expect(urls.streamUrl, 'https://cdn.example/2.mkv');
+      expect(core.streamRequests, isEmpty);
+      expect(picked.streamVariantIndex, 1);
+      final List<String> labels = <String>[
+        for (final RemoteVideoStreamVariant v in picked.streamVariants) v.label,
+      ];
+      expect(labels, <String>[
+        'AIOStreams · Stream A · cdn.example',
+        'AIOStreams · Stream B · cdn.example',
+      ]);
+    });
+
+    test('without a pin the first candidate still wins', () async {
+      final StremioVideoClient picked = StremioVideoClient(
+        stremio: core,
+        item: series,
+        httpClient: _noNetwork(),
+        preloadedStreams: const <String, List<StremioStream>>{
+          'tt1:1:1': <StremioStream>[first, second],
+        },
+      );
+      addTearDown(picked.close);
+      final RemoteVideoStreamUrls urls = await picked.remoteVideoStreamUrls(
+        idOf('tt1:1:1'),
+      );
+      expect(urls.streamUrl, 'https://cdn.example/1.mkv');
+      expect(core.streamRequests, isEmpty);
+    });
+
+    test('other episodes are still asked of the addons', () async {
+      core.streamList = const <StremioStream>[
+        StremioStream(name: 'ep2', url: 'https://cdn.example/ep2.mkv'),
+      ];
+      final StremioVideoClient picked = StremioVideoClient(
+        stremio: core,
+        item: series,
+        httpClient: _noNetwork(),
+        preloadedStreams: const <String, List<StremioStream>>{
+          'tt1:1:1': <StremioStream>[first],
+        },
+      );
+      addTearDown(picked.close);
+      final RemoteVideoStreamUrls urls = await picked.remoteVideoStreamUrls(
+        idOf('tt1:1:2'),
+      );
+      expect(urls.streamUrl, 'https://cdn.example/ep2.mkv');
+      expect(core.streamRequests, <String>['series/tt1:1:2']);
     });
   });
 

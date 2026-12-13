@@ -8,6 +8,8 @@ abstract final class StremioText {
   static const String devHint =
       'Validation route (FUSHI_STREMIO build). Addons are third-party sources; '
       'only HTTPS manifests can be installed.';
+  static const String embeddedHint =
+      'Validation build. Addons are third-party sources.';
   static const String openTile = 'Stremio (validation)';
   static const String openTileSubtitle =
       'Account, addons and catalogs from the official Stremio core';
@@ -39,7 +41,22 @@ abstract final class StremioText {
   static const String addonUrlHint = 'https://…/manifest.json';
   static const String addonInstall = 'Install';
   static const String addonUninstall = 'Uninstall';
-  static const String addonHttpsOnly = 'Only HTTPS manifest URLs are accepted.';
+  static const String addonHttpsOnly =
+      'Only https:// and stremio:// manifest URLs are accepted.';
+  static const String addonUrlHintBoth =
+      'https:// or stremio://…/manifest.json';
+  static const String addonNotUsable = 'Not usable (HTTPS domain required)';
+  static const String addonNoResources = 'No resources advertised';
+  static const String accountAndAddons = 'Account & Addons';
+  static const String accountSheetSubtitle =
+      'Sign in, sync and manage the addons of your Stremio account.';
+  static String addonCount(int count) =>
+      count == 1 ? '1 addon' : '$count addons';
+  static const String connectAccountTitle = 'Connect your Stremio account';
+  static const String connectAccountBody =
+      'Sign in to use your own addons and sync your library. Guest catalogs '
+      'keep working without it.';
+  static const String connectAccount = 'Connect account';
 
   // Browse.
   static const String catalogs = 'Catalogs';
@@ -52,6 +69,33 @@ abstract final class StremioText {
   static const String library = 'Library';
   static const String libraryEmpty = 'Your library is empty.';
   static const String continueWatching = 'Continue watching';
+  static const String favorites = 'Favorites';
+  static const String history = 'Watch history';
+
+  // Sections.
+  static const String sectionHome = 'Home';
+  static const String sectionMovies = 'Movies';
+  static const String sectionSeries = 'Series';
+  static const String sectionAnime = 'Anime';
+  static const String sectionLibrary = 'Library';
+  static const String sectionChannels = 'Channels';
+  static const String sectionTv = 'TV';
+  static const String sectionOther = 'Other';
+  static const String searchHint = 'Search all catalogs';
+  static const String searchClear = 'Clear search';
+  static const String searchResults = 'Search results';
+  static const String browse = 'Browse & genres';
+  static const String browseCatalog = 'Catalog';
+  static const String noCatalogsInSection =
+      'No catalogs for this section. Install an addon that provides them.';
+  static const String shelfFailed = 'Could not load this catalog.';
+  static const String shelfLoading = 'Loading…';
+
+  // Cinematic cards.
+  static const String chooseSource = 'Choose source';
+  static const String resume = 'Resume';
+  static const String details = 'Details';
+  static const String posterMissing = 'No poster';
 
   // Item page.
   static const String episodes = 'Episodes';
@@ -60,10 +104,45 @@ abstract final class StremioText {
   static const String unfavorite = 'Remove favorite';
   static const String noEpisodes = 'No episodes listed.';
   static const String watched = 'Watched';
+  static const String detailsLoading = 'Loading details…';
+  static const String detailsFailed = 'Could not load the details.';
+  static const String season = 'Season';
+  static const String seasonAll = 'All';
+  static String seasonLabel(int season) =>
+      season == 0 ? 'Specials' : 'Season $season';
+  static const String episodeNumber = 'Episode';
+
+  // Stream picker.
+  static const String pickerTitle = 'Choose a source';
+  static const String pickerLoading = 'Asking your addons for streams…';
+  static const String pickerRefresh = 'Refresh';
+  static const String pickerNoProviders =
+      'No installed addon advertises streams for this title. Install or '
+      'enable a stream addon, then sync.';
+  static const String pickerNoStreams =
+      'The addons answered, but returned no streams for this title.';
+  static String pickerAll(int count) => 'All ($count)';
+  static const String pickerDirectNote =
+      'Plays inside Fushi with the immersion tools.';
+  static const String pickerMagnetNote =
+      'Torrent. Opens the download dialog; Fushi does not stream torrents.';
+  static const String pickerExternalNote =
+      'This stream opens in another app and cannot play inside Fushi.';
+  static const String pickerRefusedNote =
+      'Fushi refused this stream for safety or because it is unusable.';
+  static const String pickerDownloadsUnavailable =
+      'Downloads are not available on this platform.';
+  static const String kindDirect = 'Direct';
+  static const String kindMagnet = 'Torrent';
+  static const String kindExternal = 'External';
+  static const String kindRefused = 'Refused';
+  static const String providerUnknown = 'Addon';
 
   // Stream refusals (player failure text). Never include URLs or headers.
   static const String streamNone =
       'No playable stream was returned for this title.';
+  static const String streamExternalOnly =
+      'Only links for other apps were returned for this title.';
   static const String streamBlockedHost =
       'The addon returned a stream pointing at this device or a link-local '
       'address; it was refused.';

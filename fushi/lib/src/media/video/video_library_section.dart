@@ -6,6 +6,9 @@ enum VideoLibrarySection {
   /// 用户自己登录的媒体服务器（Jellyfin / Emby），按服务器自己的树浏览。
   mediaServers,
 
+  /// Stremio discovery & playback view (flag-gated, lazily initialized on tap).
+  stremio,
+
   /// 视频在线发现（与「浏览 › 发现 › 视频」同一个生产发现页）。
   discover,
 

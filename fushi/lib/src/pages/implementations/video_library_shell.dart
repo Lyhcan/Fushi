@@ -7,6 +7,8 @@ import 'package:fushi/src/media/source_library/source_library_scanner.dart';
 import 'package:fushi_engine/media/video/metadata/video_library_scrape_sweep.dart';
 import 'package:fushi_engine/media/video/metadata/video_source_scrape_task.dart';
 import 'package:fushi_engine/media/video/video_book_repository.dart';
+import 'package:fushi/src/media/video/stremio/stremio_dev_page.dart';
+import 'package:fushi/src/media/video/stremio/stremio_gate.dart';
 import 'package:fushi/src/media/video/video_library_section.dart';
 import 'package:fushi/src/models/store_compliance.dart';
 import 'package:fushi/src/pages/implementations/video_library_drop_port.dart';
@@ -147,6 +149,7 @@ class _VideoLibraryShellState extends State<VideoLibraryShell> {
   /// 进导入页之前停留的分区：再点一次导入钮回到这里。
   VideoLibrarySection _beforeImport = VideoLibrarySection.home;
   bool _mediaServersVisited = false;
+  bool _stremioVisited = false;
   bool _sourcesVisited = false;
 
   /// 发现 / 在线来源 / 扩展三个分区的已访问集合（惰性构建 + 保活）。
@@ -228,6 +231,7 @@ class _VideoLibraryShellState extends State<VideoLibraryShell> {
       if (value == VideoLibrarySection.mediaServers) {
         _mediaServersVisited = true;
       }
+      if (value == VideoLibrarySection.stremio) _stremioVisited = true;
       if (value == VideoLibrarySection.sources) _sourcesVisited = true;
       if (value == VideoLibrarySection.discover ||
           value == VideoLibrarySection.onlineSources ||
@@ -275,6 +279,7 @@ class _VideoLibraryShellState extends State<VideoLibraryShell> {
     VideoLibrarySection.series ||
     VideoLibrarySection.allVideos => true,
     VideoLibrarySection.mediaServers ||
+    VideoLibrarySection.stremio ||
     VideoLibrarySection.discover ||
     VideoLibrarySection.onlineSources ||
     VideoLibrarySection.extensions ||
@@ -333,6 +338,11 @@ class _VideoLibraryShellState extends State<VideoLibraryShell> {
             value: VideoLibrarySection.mediaServers,
             label: t.video_library_media_servers,
           ),
+          if (isStremioSourcesAvailable)
+            const LibrarySectionTab<VideoLibrarySection>(
+              value: VideoLibrarySection.stremio,
+              label: 'Stremio',
+            ),
           if (StoreRestrictedCapability.externalDiscovery.isAvailable)
             LibrarySectionTab<VideoLibrarySection>(
               value: VideoLibrarySection.discover,
@@ -448,6 +458,7 @@ class _VideoLibraryShellState extends State<VideoLibraryShell> {
     VideoLibrarySection.series => FushiIcons.collections,
     VideoLibrarySection.allVideos => FushiIcons.video,
     VideoLibrarySection.mediaServers => FushiIcons.server,
+    VideoLibrarySection.stremio => FushiIcons.globe,
     VideoLibrarySection.discover => FushiIcons.globe,
     VideoLibrarySection.onlineSources => FushiIcons.cloud,
     VideoLibrarySection.extensions => FushiIcons.apps,
@@ -545,6 +556,23 @@ class _VideoLibraryShellState extends State<VideoLibraryShell> {
                               widget.mediaServerServersLoader ??
                               () async => const <MediaServerEntry>[],
                         ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        if (_stremioVisited && isStremioSourcesAvailable)
+          Offstage(
+            offstage: _section != VideoLibrarySection.stremio,
+            child: SectionVisibilityScope(
+              visible: _section == VideoLibrarySection.stremio,
+              child: TickerMode(
+                enabled: _section == VideoLibrarySection.stremio,
+                child: _dropScoped(
+                  () => _section == VideoLibrarySection.stremio,
+                  _chromeFeed(
+                    _VideoShellPage.stremio,
+                    const StremioDevPage(embedded: true),
                   ),
                 ),
               ),
@@ -651,7 +679,8 @@ LibrarySectionGroup? _groupOf(VideoLibrarySection section) => switch (section) {
   VideoLibrarySection.home ||
   VideoLibrarySection.series ||
   VideoLibrarySection.allVideos ||
-  VideoLibrarySection.mediaServers => LibrarySectionGroup.library,
+  VideoLibrarySection.mediaServers ||
+  VideoLibrarySection.stremio => LibrarySectionGroup.library,
   VideoLibrarySection.discover ||
   VideoLibrarySection.onlineSources ||
   VideoLibrarySection.extensions => LibrarySectionGroup.online,
@@ -663,6 +692,7 @@ LibrarySectionGroup? _groupOf(VideoLibrarySection section) => switch (section) {
 enum _VideoShellPage {
   local,
   mediaServers,
+  stremio,
   discover,
   onlineSources,
   extensions,
@@ -673,6 +703,7 @@ enum _VideoShellPage {
     VideoLibrarySection.series ||
     VideoLibrarySection.allVideos => local,
     VideoLibrarySection.mediaServers => mediaServers,
+    VideoLibrarySection.stremio => stremio,
     VideoLibrarySection.discover => discover,
     VideoLibrarySection.onlineSources => onlineSources,
     VideoLibrarySection.extensions => extensions,
