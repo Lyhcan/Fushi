@@ -7,6 +7,9 @@ import 'package:fushi_engine/media/video/metadata/video_metadata_languages.dart'
 import 'package:fushi_engine/media/video/metadata/video_source_scrape_config.dart';
 import 'package:fushi/src/media/video/scraper/tmdb_default_key.dart';
 import 'package:fushi/src/media/video/video_settings_actions.dart';
+import 'package:fushi/src/media/video/stremio/stremio_gate.dart';
+import 'package:fushi/src/media/video/stremio/stremio_settings_page.dart';
+import 'package:fushi/src/media/video/stremio/stremio_strings.dart';
 import 'package:fushi/src/pages/implementations/discovery_source_settings_section.dart';
 import 'package:fushi/src/pages/implementations/alist_site_settings_section.dart';
 import 'package:fushi/src/pages/implementations/bt_site_settings_section.dart';
@@ -999,6 +1002,26 @@ SettingsSection buildMediaServersSection() {
         title: t.music_servers_title,
         subtitleBuilder: musicServersSettingsStatus,
         child: buildMusicServersDestination,
+      ),
+      // Stremio (validation route): account, addon editor, top-bar categories,
+      // catalog manager and playback preferences. Same shape as the Plex row: a
+      // `.subPage` detail shell whose body is [StremioSettingsPage]. The row is
+      // visible only in builds with FUSHI_STREMIO on a platform that allows
+      // online video sources (the check lives in stremio_gate.dart alone, so iOS
+      // never shows it); this file does not touch the Stremio core package.
+      SettingsNavigationItem(
+        id: 'services.stremio',
+        title: 'Stremio',
+        subtitle: StremioText.settingsRowSubtitle,
+        visible: (_) => isStremioSourcesAvailable,
+        child: () => SettingsDestination(
+          id: SettingsDestinationId.services,
+          title: 'Stremio',
+          icon: FushiIcons.globe,
+          sections: const <SettingsSection>[],
+          body: (SettingsContext c) =>
+              StremioSettingsPage(appModel: c.appModel),
+        ),
       ),
     ],
   );

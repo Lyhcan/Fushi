@@ -1481,6 +1481,103 @@ void main() {
         ),
       );
     });
+
+    test(
+      'the settings row is behind the gate, after the music servers row',
+      () {
+        final String schema = compactCode(
+          read('lib/src/settings/settings_schema_services.dart'),
+        );
+        final int media = schema.indexOf("id:'services.media'");
+        final int music = schema.indexOf("id:'services.music_servers'");
+        final int stremio = schema.indexOf("id:'services.stremio'");
+        expect(media, greaterThanOrEqualTo(0));
+        expect(music, greaterThan(media));
+        expect(
+          stremio,
+          greaterThan(music),
+          reason: 'appended after the music servers row, never before it.',
+        );
+        expect(
+          "id:'services.stremio'".allMatches(schema).length,
+          1,
+          reason: 'one row.',
+        );
+        final String row = schema.substring(stremio);
+        expect(
+          row.substring(0, row.indexOf('body:')),
+          contains('visible:(_)=>isStremioSourcesAvailable,'),
+          reason: 'the row is shown only where the Stremio gate says so.',
+        );
+        expect(
+          schema,
+          contains(
+            "import'package:fushi/src/media/video/stremio/stremio_gate.dart';",
+          ),
+        );
+        expect(schema, isNot(contains('package:fushi_stremio')));
+        expect(schema, isNot(contains('StremioClient(')));
+        expect(schema, isNot(contains('StremioSessionHub')));
+      },
+    );
+
+    test('no Stremio file branches on the iOS platform itself', () {
+      final List<String> offenders = <String>[
+        for (final FileSystemEntity e in Directory(
+          dir,
+        ).listSync(recursive: true))
+          if (e is File &&
+              e.path.endsWith('.dart') &&
+              compactCode(e.readAsStringSync()).contains('Platform.isIOS'))
+            e.path,
+      ];
+      expect(
+        offenders,
+        isEmpty,
+        reason: 'the gate in stremio_gate.dart is the only decision.',
+      );
+    });
+
+    test('the session hub and the settings page stay inside the folder', () {
+      final List<String> offenders = <String>[];
+      for (final FileSystemEntity e in Directory(
+        'lib',
+      ).listSync(recursive: true)) {
+        if (e is! File || !e.path.endsWith('.dart')) continue;
+        final String path = e.path.replaceAll('\\', '/');
+        if (path.contains('/media/video/stremio/')) continue;
+        // The settings schema row and the video shell may name the page, the
+        // gate and the strings; the hub is never touched from outside.
+        final String code = compactCode(e.readAsStringSync());
+        if (code.contains('StremioSessionHub') ||
+            code.contains('stremio_session_hub.dart')) {
+          offenders.add(e.path);
+        }
+      }
+      expect(
+        offenders,
+        isEmpty,
+        reason: 'the hub starts only from the Stremio tab and its settings.',
+      );
+    });
+
+    test('the settings page and the hub check the gate before the core', () {
+      final String page = compactCode(read('$dir/stremio_settings_page.dart'));
+      expect(
+        page,
+        contains(
+          'voidinitState(){super.initState();'
+          'if(!isStremioSourcesAvailable)return;',
+        ),
+      );
+      expect(page, isNot(contains('StremioClient(')));
+      final String hub = compactCode(read('$dir/stremio_session_hub.dart'));
+      expect(
+        hub,
+        contains('if(!_gate()||_initialized)returnFuture<void>.value();'),
+      );
+      expect(hub, isNot(contains('StremioClient(')));
+    });
   });
 
   group('Aidoku 已从本仓整体移除', () {

@@ -18,12 +18,25 @@
 /// * *External* and *refused* streams only explain themselves. No URL, header
 ///   or token is ever shown or logged here.
 ///
+/// **Keeping the source you watched.** "Watch" / "Resume" and an episode tap open
+/// the picker in *auto-pick* mode: when the user has watched this title (or any
+/// title) through an addon before, the picker shows a small "Waiting for
+/// <addon>" card instead of the list and starts the matching direct stream the
+/// moment that addon answers (see `matchRememberedStream`). **Cancel** reveals
+/// the list at once with whatever has arrived while the other addons keep
+/// loading live, and when the remembered addon never delivers, the full list
+/// appears with a note. The separate **Sources** button always opens the plain
+/// list. What is remembered is metadata only (addon, binge group, resolution):
+/// never a URL.
+///
 /// Only reachable through the Stremio validation route, which is gated by
 /// `isStremioSourcesAvailable`; this file never creates the core itself.
 library;
 
 import 'dart:async';
+import 'dart:math' as math;
 
+import 'package:fushi/src/media/video/stremio/stremio_source_memory.dart';
 import 'package:fushi/src/media/video/stremio/stremio_stream_resolver.dart';
 import 'package:fushi/src/media/video/stremio/stremio_stream_safety.dart'
     show StremioRejection;
@@ -105,30 +118,80 @@ class StremioPill extends StatelessWidget {
   }
 }
 
-/// An addon-supplied image: only a plain, safe http(s) address is fetched, it is
-/// decoded at [cacheWidth] (not full size), and a missing or broken image shows
-/// [placeholder].
+/// What stands where an addon image is missing, still loading or broken.
+///
+/// A `const` widget, so every card shares one canonical instance per variant
+/// (no per-card allocation); it reads its colors from the theme when built.
+class StremioImagePlaceholder extends StatelessWidget {
+  const StremioImagePlaceholder({
+    super.key,
+    this.icon = false,
+    this.elevated = false,
+  });
+
+  /// Draws the broken-image glyph in the middle (posters); a plain tinted
+  /// surface otherwise (backdrops).
+  final bool icon;
+
+  /// One surface step lighter (the poster sitting on a backdrop).
+  final bool elevated;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    return ColoredBox(
+      color: elevated
+          ? colors.surfaceContainerHigh
+          : colors.surfaceContainerHighest,
+      child: icon
+          ? const Center(child: FushiIcon(FushiIcons.brokenImage))
+          : null,
+    );
+  }
+}
+
+/// An addon-supplied image: only a plain, safe http(s) address is fetched, and a
+/// missing or broken image shows [placeholder].
+///
+/// It is decoded small, never at full size: [cacheWidth] is the **cap** in
+/// pixels (320 for a poster, 960 for a backdrop), which keeps a low-memory
+/// device safe. With [logicalWidth] (the width it is drawn at) the decode width
+/// follows the screen instead, `logicalWidth x devicePixelRatio` (the ratio held
+/// to 1..2.5), but never above the cap.
 class StremioNetworkImage extends StatelessWidget {
   const StremioNetworkImage({
     super.key,
     required this.url,
     required this.cacheWidth,
     required this.placeholder,
+    this.logicalWidth,
     this.fit = BoxFit.cover,
   });
 
   final String? url;
   final int cacheWidth;
   final Widget placeholder;
+  final double? logicalWidth;
   final BoxFit fit;
 
   @override
   Widget build(BuildContext context) {
     final String? safe = stremioSafeImageUrl(url);
     if (safe == null) return placeholder;
+    final double? logical = logicalWidth;
+    final int decodeWidth = logical == null || logical <= 0
+        ? cacheWidth
+        : math.min(
+            cacheWidth,
+            (logical *
+                    MediaQuery.devicePixelRatioOf(
+                      context,
+                    ).clamp(1.0, 2.5).toDouble())
+                .ceil(),
+          );
     return Image.network(
       safe,
-      cacheWidth: cacheWidth,
+      cacheWidth: decodeWidth,
       fit: fit,
       filterQuality: FilterQuality.low,
       gaplessPlayback: true,
@@ -188,11 +251,24 @@ class StremioMediaDetailPage extends StatefulWidget {
     required this.appModel,
     this.initialVideo,
     this.openPickerOnLoad = false,
+    this.sourceMemory,
+    this.autoPickEnabled = false,
+    this.onPlaybackEnded,
   });
 
   final StremioClient client;
   final MediaItem item;
   final AppModel appModel;
+
+  /// What was watched through which addon; null disables remembering.
+  final StremioSourceMemory? sourceMemory;
+
+  /// The "auto-select last provider" preference.
+  final bool autoPickEnabled;
+
+  /// Called after the player closes (the way back from playback): the Stremio
+  /// tab uses it to run a quiet sync. Never throws into the page.
+  final Future<void> Function()? onPlaybackEnded;
 
   /// The episode (or movie) to pick a source for first: where the user left
   /// off. Matched by id against the loaded details.
@@ -255,10 +331,28 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
     if (!mounted || _autoOpened || !widget.openPickerOnLoad) return;
     _autoOpened = true;
     final StremioVideo? video = _initialOrDefaultVideo();
-    if (video != null) unawaited(_openPicker(video));
+    if (video != null) unawaited(_openPicker(video, allowAutoPick: true));
   }
 
   // ── what can be played ───────────────────────────────────────────────────
+
+  // Everything derived from the title and the user's library is computed once
+  // and reused until one of them changes (the library list is replaced, never
+  // mutated, so an identity check is enough): `build` and every episode card
+  // used to sort the videos and scan the whole library again and again.
+  MediaItem? _derivedItem;
+  List<LibraryEntry>? _derivedLibrary;
+  bool _derivedLoaded = false;
+  List<StremioVideo> _videosCache = const <StremioVideo>[];
+  List<int> _seasonsCache = const <int>[];
+  Map<String, StremioVideo> _videoByIdCache = const <String, StremioVideo>{};
+
+  /// This title's library entry per video id (the newest one wins).
+  Map<String, LibraryEntry> _libraryByVideoId = const <String, LibraryEntry>{};
+  LibraryEntry? _resumeCache;
+  bool _favoriteCache = false;
+  int? _shownSeasonCache;
+  List<StremioVideo>? _shownCache;
 
   /// A series whose episode list is not (yet) known has nothing to play: the
   /// title's own id is not a video id, so no "Play" may stand in for it.
@@ -266,36 +360,72 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
       _item.videos.isEmpty &&
       (_item.type == 'series' || (_item.type == 'anime' && !_loaded));
 
-  List<StremioVideo> get _videos => _episodeListPending
-      ? const <StremioVideo>[]
-      : StremioVideoClient.orderedVideos(_item);
+  void _ensureDerived() {
+    final List<LibraryEntry> library = widget.client.library;
+    if (identical(_derivedItem, _item) &&
+        identical(_derivedLibrary, library) &&
+        _derivedLoaded == _loaded) {
+      return;
+    }
+    _derivedItem = _item;
+    _derivedLibrary = library;
+    _derivedLoaded = _loaded;
+    final List<StremioVideo> videos = _episodeListPending
+        ? const <StremioVideo>[]
+        : StremioVideoClient.orderedVideos(_item);
+    _videosCache = videos;
+    _seasonsCache = <int>{
+      for (final StremioVideo v in videos)
+        if (v.season != null) v.season!,
+    }.toList()..sort();
+    final Map<String, StremioVideo> byId = <String, StremioVideo>{};
+    for (final StremioVideo v in videos) {
+      byId.putIfAbsent(v.id, () => v);
+    }
+    _videoByIdCache = byId;
+    final Map<String, LibraryEntry> byVideo = <String, LibraryEntry>{};
+    LibraryEntry? resume;
+    bool? favorite;
+    for (final LibraryEntry entry in library) {
+      if (entry.item.id != _item.id) continue;
+      favorite ??= entry.favorite;
+      final String? videoId = entry.videoId;
+      if (videoId == null) continue;
+      resume ??= entry;
+      byVideo.putIfAbsent(videoId, () => entry);
+    }
+    _libraryByVideoId = byVideo;
+    _resumeCache = resume;
+    _favoriteCache = favorite ?? false;
+    _shownCache = null;
+    _shownSeasonCache = null;
+  }
+
+  List<StremioVideo> get _videos {
+    _ensureDerived();
+    return _videosCache;
+  }
 
   bool get _isMultiVideo => _videos.length > 1;
 
-  List<int> get _seasons => <int>{
-    for (final StremioVideo v in _videos)
-      if (v.season != null) v.season!,
-  }.toList()..sort();
+  List<int> get _seasons {
+    _ensureDerived();
+    return _seasonsCache;
+  }
 
   LibraryEntry? _entryFor(String videoId) {
-    for (final LibraryEntry entry in widget.client.library) {
-      if (entry.item.id == _item.id && entry.videoId == videoId) return entry;
-    }
-    return null;
+    _ensureDerived();
+    return _libraryByVideoId[videoId];
   }
 
   LibraryEntry? get _resumeEntry {
-    for (final LibraryEntry entry in widget.client.library) {
-      if (entry.item.id == _item.id && entry.videoId != null) return entry;
-    }
-    return null;
+    _ensureDerived();
+    return _resumeCache;
   }
 
   StremioVideo? _videoById(String id) {
-    for (final StremioVideo video in _videos) {
-      if (video.id == id) return video;
-    }
-    return null;
+    _ensureDerived();
+    return _videoByIdCache[id];
   }
 
   int get _effectiveSeason {
@@ -316,11 +446,16 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
 
   List<StremioVideo> get _shownVideos {
     final int season = _effectiveSeason;
-    if (season == _allSeasons) return _videos;
-    return <StremioVideo>[
-      for (final StremioVideo v in _videos)
-        if (v.season == season) v,
-    ];
+    final List<StremioVideo>? cached = _shownCache;
+    if (cached != null && _shownSeasonCache == season) return cached;
+    final List<StremioVideo> shown = season == _allSeasons
+        ? _videos
+        : <StremioVideo>[
+            for (final StremioVideo v in _videos)
+              if (v.season == season) v,
+          ];
+    _shownSeasonCache = season;
+    return _shownCache = shown;
   }
 
   /// The video the main button works on: where the user left off, else the
@@ -338,10 +473,8 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
   }
 
   bool get _isFavorite {
-    for (final LibraryEntry entry in widget.client.library) {
-      if (entry.item.id == _item.id) return entry.favorite;
-    }
-    return false;
+    _ensureDerived();
+    return _favoriteCache;
   }
 
   String _episodeTitle(StremioVideo video) {
@@ -381,7 +514,13 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
     }
   }
 
-  Future<void> _openPicker(StremioVideo video) async {
+  /// Opens the stream picker for [video]. With [allowAutoPick] it may start the
+  /// remembered source by itself (Watch / Resume / an episode); the "Sources"
+  /// button passes false and always shows the list.
+  Future<void> _openPicker(
+    StremioVideo video, {
+    bool allowAutoPick = false,
+  }) async {
     if (_picking || !mounted) return;
     setState(() {
       _picking = true;
@@ -401,6 +540,9 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
           video: video,
           subtitle: subtitle,
           downloadsAvailable: StoreRestrictedCapability.downloads.isAvailable,
+          sourceMemory: widget.sourceMemory,
+          autoPickEnabled: widget.autoPickEnabled,
+          allowAutoPick: allowAutoPick,
         ),
       );
     } finally {
@@ -463,7 +605,20 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
         ),
       ),
     );
+    _notifyPlaybackEnded();
     if (mounted) setState(() {});
+  }
+
+  /// The way back from the player: lets the Stremio tab sync quietly. A failure
+  /// there never reaches this page.
+  void _notifyPlaybackEnded() {
+    final Future<void> Function()? callback = widget.onPlaybackEnded;
+    if (callback == null) return;
+    try {
+      unawaited(callback().catchError((Object _) {}));
+    } on Object {
+      // Quiet by design.
+    }
   }
 
   // ── view ─────────────────────────────────────────────────────────────────
@@ -523,13 +678,6 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
   Widget _header(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final String? releaseInfo = _item.releaseInfo?.trim();
-    final Widget backdropPlaceholder = ColoredBox(
-      color: theme.colorScheme.surfaceContainerHighest,
-    );
-    final Widget posterPlaceholder = ColoredBox(
-      color: theme.colorScheme.surfaceContainerHigh,
-      child: const Center(child: FushiIcon(FushiIcons.brokenImage)),
-    );
     return FushiCard(
       padding: EdgeInsets.zero,
       child: SizedBox(
@@ -540,7 +688,7 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
             StremioNetworkImage(
               url: _item.background ?? _item.poster,
               cacheWidth: 960,
-              placeholder: backdropPlaceholder,
+              placeholder: const StremioImagePlaceholder(),
             ),
             const DecoratedBox(
               decoration: BoxDecoration(
@@ -566,7 +714,11 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
                       child: StremioNetworkImage(
                         url: _item.poster,
                         cacheWidth: 320,
-                        placeholder: posterPlaceholder,
+                        logicalWidth: 84,
+                        placeholder: const StremioImagePlaceholder(
+                          icon: true,
+                          elevated: true,
+                        ),
                       ),
                     ),
                   ),
@@ -642,11 +794,16 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
             FushiFilledButton.icon(
               onPressed: main == null || _picking
                   ? null
-                  : () => unawaited(_openPicker(main)),
+                  : () => unawaited(_openPicker(main, allowAutoPick: true)),
               icon: const FushiIcon(FushiIcons.play),
-              label: Text(
-                hasResume ? StremioText.resume : StremioText.chooseSource,
-              ),
+              label: Text(hasResume ? StremioText.resume : StremioText.watch),
+            ),
+            // The plain list of sources, never skipped by the auto-pick.
+            FushiOutlinedButton(
+              onPressed: main == null || _picking
+                  ? null
+                  : () => unawaited(_openPicker(main)),
+              child: const Text(StremioText.sources),
             ),
             FushiOutlinedButton(
               onPressed: _favoriteBusy
@@ -736,7 +893,9 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: FushiCard(
-        onTap: _picking ? null : () => unawaited(_openPicker(video)),
+        onTap: _picking
+            ? null
+            : () => unawaited(_openPicker(video, allowAutoPick: true)),
         padding: const EdgeInsets.all(12),
         child: Row(
           children: <Widget>[
@@ -800,6 +959,9 @@ class _StreamPickerSheet extends StatefulWidget {
     required this.video,
     required this.subtitle,
     required this.downloadsAvailable,
+    this.sourceMemory,
+    this.autoPickEnabled = false,
+    this.allowAutoPick = false,
   });
 
   final StremioClient client;
@@ -807,6 +969,16 @@ class _StreamPickerSheet extends StatefulWidget {
   final StremioVideo video;
   final String subtitle;
   final bool downloadsAvailable;
+
+  /// What was watched before; also where a manual choice is remembered.
+  final StremioSourceMemory? sourceMemory;
+
+  /// The "auto-select last provider" preference.
+  final bool autoPickEnabled;
+
+  /// This opening may start the remembered source by itself (Watch, Resume, an
+  /// episode); false for the explicit "Sources" list.
+  final bool allowAutoPick;
 
   @override
   State<_StreamPickerSheet> createState() => _StreamPickerSheetState();
@@ -824,18 +996,57 @@ class _StreamPickerSheetState extends State<_StreamPickerSheet> {
   List<StremioClassifiedStream> _classified = const <StremioClassifiedStream>[];
   List<StremioProviderStatus> _providers = const <StremioProviderStatus>[];
 
+  /// Streams already classified. Every update re-sends the streams received so
+  /// far, so without this the regular expressions would run over the same
+  /// streams again on each answer.
+  final Expando<StremioClassifiedStream> _classifiedCache =
+      Expando<StremioClassifiedStream>();
+
   /// Provider id the list is narrowed to; null = all.
   String? _filter;
 
   /// Latest request; an answer to an older one is dropped.
   int _seq = 0;
 
+  // Auto-pick: what to keep, and where the attempt stands.
+  StremioRememberedSource? _remembered;
+
+  /// The user pressed Cancel, or the remembered source did not come: the list
+  /// shows and stays.
+  bool _autoCancelled = false;
+  String? _autoNotice;
+
+  /// The sheet is already closing with a choice (guards a second pop).
+  bool _popped = false;
+
+  /// The request has reported at least once, so [_providers] is the real list
+  /// of addons (until then it is empty and says nothing about the remembered
+  /// addon).
+  bool _heard = false;
+
   bool get _loading => !_done;
+
+  /// The "waiting for your usual addon" card shows instead of the list.
+  bool get _autoConnecting =>
+      _remembered != null && !_autoCancelled && !_popped;
 
   @override
   void initState() {
     super.initState();
+    if (widget.allowAutoPick && widget.autoPickEnabled) {
+      _remembered = widget.sourceMemory?.lookup(
+        widget.item.id,
+        season: widget.video.season,
+      );
+    }
     _begin();
+    if (_autoConnecting) {
+      // The title's own streams may already match; popping is not allowed
+      // while the route is still being built, so look after the first frame.
+      WidgetsBinding.instance.addPostFrameCallback((Duration _) {
+        if (mounted) _evaluateAuto();
+      });
+    }
   }
 
   @override
@@ -844,6 +1055,9 @@ class _StreamPickerSheetState extends State<_StreamPickerSheet> {
     _halt();
     super.dispose();
   }
+
+  StremioClassifiedStream _classify(StremioStream stream) =>
+      _classifiedCache[stream] ??= classifyStremioStream(stream);
 
   /// Shows the title's own streams plus [fetched] (what the addons returned so
   /// far), re-sorted, with [status] as the provider strip.
@@ -854,7 +1068,7 @@ class _StreamPickerSheetState extends State<_StreamPickerSheet> {
     );
     _raw = merged;
     _providers = status;
-    _classified = sortClassifiedStreams(merged.map(classifyStremioStream));
+    _classified = sortClassifiedStreams(merged.map(_classify));
     if (_filter != null &&
         !status.any((StremioProviderStatus p) => p.id == _filter)) {
       _filter = null;
@@ -867,6 +1081,7 @@ class _StreamPickerSheetState extends State<_StreamPickerSheet> {
     _halt();
     final int seq = ++_seq;
     _done = false;
+    _heard = false;
     _error = null;
     _note = null;
     // The title's own streams are usable at once, before any addon answers.
@@ -891,14 +1106,17 @@ class _StreamPickerSheetState extends State<_StreamPickerSheet> {
 
   void _onUpdate(int seq, StremioStreamResult update) {
     if (!mounted || seq != _seq) return;
+    _heard = true;
     setState(() {
       _adopt(update.streams, update.providers);
       _done = update.done;
     });
+    _evaluateAuto();
   }
 
   void _onError(int seq, Object error) {
     if (!mounted || seq != _seq) return;
+    _heard = true;
     setState(() {
       // What already arrived stays usable next to the error.
       _error = StremioText.errorFor(
@@ -906,12 +1124,15 @@ class _StreamPickerSheetState extends State<_StreamPickerSheet> {
       );
       _finish();
     });
+    _evaluateAuto();
   }
 
   void _onDone(int seq) {
     if (!mounted || seq != _seq || _done) return;
     // The request ended without a final update: it was cut short.
+    _heard = true;
     setState(_finish);
+    _evaluateAuto();
   }
 
   /// No more answers are coming: addons that never replied read as stopped.
@@ -933,13 +1154,49 @@ class _StreamPickerSheetState extends State<_StreamPickerSheet> {
     ];
   }
 
-  void _refresh() => setState(_begin);
+  /// A manual refresh is the user taking over: no more auto-pick.
+  void _refresh() => setState(() {
+    _autoCancelled = true;
+    _autoNotice = null;
+    _begin();
+  });
 
   /// Stops asking the remaining addons; what has arrived stays usable.
   void _cancel() {
     _halt();
     setState(_finish);
   }
+
+  // ── auto-pick ────────────────────────────────────────────────────────────
+
+  /// Starts the remembered source when it is here, shows the list when it
+  /// cannot be (its addon answered without it, failed, or the request ended).
+  /// Called with every change of the request; does nothing outside the
+  /// "waiting" card.
+  void _evaluateAuto() {
+    final StremioRememberedSource? remembered = _remembered;
+    if (!_autoConnecting || remembered == null) return;
+    final StremioClassifiedStream? matched = matchRememberedStream(
+      _classified,
+      remembered,
+    );
+    if (matched != null) {
+      _commit(matched);
+      return;
+    }
+    if (_heard && !isRememberedAddonPending(remembered, _providers, _done)) {
+      setState(() {
+        _autoCancelled = true;
+        _autoNotice = StremioText.autoPickFallbackNotice;
+      });
+    }
+  }
+
+  /// "Cancel" on the waiting card: the list shows now, with the streams that
+  /// have arrived, and the other addons keep loading into it.
+  void _cancelAutoPick() => setState(() => _autoCancelled = true);
+
+  // ── choosing ─────────────────────────────────────────────────────────────
 
   List<StremioClassifiedStream> get _visible {
     final String? filter = _filter;
@@ -950,24 +1207,38 @@ class _StreamPickerSheetState extends State<_StreamPickerSheet> {
     ];
   }
 
+  /// Closes the sheet with [chosen]. Only once, whichever of a tap and an
+  /// auto-pick gets here first. A playable choice is remembered (metadata only)
+  /// so the next "Watch" can keep it.
+  void _commit(StremioClassifiedStream chosen) {
+    if (_popped) return;
+    _popped = true;
+    if (chosen.kind == StremioStreamKind.direct) {
+      unawaited(
+        widget.sourceMemory?.record(
+          widget.item.id,
+          chosen,
+          season: widget.video.season,
+        ),
+      );
+    }
+    // Addons still answering are not waited for: playback starts now with the
+    // list gathered so far.
+    _halt();
+    Navigator.of(context).pop(_PickerOutcome(chosen: chosen, streams: _raw));
+  }
+
   void _select(StremioClassifiedStream chosen) {
+    if (_popped) return;
     switch (chosen.kind) {
       case StremioStreamKind.direct:
-        // Addons still answering are not waited for: playback starts now with
-        // the list gathered so far.
-        _halt();
-        Navigator.of(
-          context,
-        ).pop(_PickerOutcome(chosen: chosen, streams: _raw));
+        _commit(chosen);
       case StremioStreamKind.magnet:
         if (!widget.downloadsAvailable) {
           setState(() => _note = StremioText.pickerDownloadsUnavailable);
           return;
         }
-        _halt();
-        Navigator.of(
-          context,
-        ).pop(_PickerOutcome(chosen: chosen, streams: _raw));
+        _commit(chosen);
       case StremioStreamKind.external:
         setState(() => _note = StremioText.pickerExternalNote);
       case StremioStreamKind.refused:
@@ -980,8 +1251,13 @@ class _StreamPickerSheetState extends State<_StreamPickerSheet> {
     }
   }
 
+  // ── view ─────────────────────────────────────────────────────────────────
+
   @override
   Widget build(BuildContext context) {
+    if (_autoConnecting) return _connecting(context);
+    // Filtered once per build and handed down (the controls only need the
+    // count).
     final List<StremioClassifiedStream> visible = _visible;
     return FushiModalSheetFrame(
       title: StremioText.pickerTitle,
@@ -994,7 +1270,7 @@ class _StreamPickerSheetState extends State<_StreamPickerSheet> {
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
         itemCount: visible.length + 1,
         itemBuilder: (BuildContext context, int index) {
-          if (index == 0) return _controls(context);
+          if (index == 0) return _controls(context, visible.length);
           final StremioClassifiedStream classified = visible[index - 1];
           return _StreamCard(
             classified: classified,
@@ -1005,7 +1281,65 @@ class _StreamPickerSheetState extends State<_StreamPickerSheet> {
     );
   }
 
-  Widget _controls(BuildContext context) {
+  /// The card shown while the remembered source is awaited: the title, what is
+  /// being waited for and how far the addons are, and a Cancel that reveals the
+  /// list.
+  Widget _connecting(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final StremioRememberedSource remembered = _remembered!;
+    final int total = _providers.length;
+    final int answered = _providers
+        .where((StremioProviderStatus p) => p.status != 'loading')
+        .length;
+    return FushiModalSheetFrame(
+      title: widget.subtitle,
+      leadingIcon: FushiIcons.video,
+      maxHeightFactor: 0.9,
+      body: Padding(
+        padding: const EdgeInsets.fromLTRB(24, 16, 24, 32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            SizedBox.square(
+              dimension: 36,
+              child: adaptiveIndicator(context: context),
+            ),
+            const SizedBox(height: 20),
+            Text(
+              StremioText.autoPickWaiting(
+                safeStremioProviderName(remembered.addonName),
+              ),
+              textAlign: TextAlign.center,
+              style: theme.textTheme.titleMedium,
+            ),
+            const SizedBox(height: 6),
+            Text(
+              StremioText.autoPickKeeping,
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            if (total > 0) ...<Widget>[
+              const SizedBox(height: 12),
+              Text(
+                StremioText.streamLoading(answered, total),
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodySmall,
+              ),
+            ],
+            const SizedBox(height: 24),
+            FushiFilledButton.tonal(
+              onPressed: _cancelAutoPick,
+              child: const Text(StremioText.cancel),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _controls(BuildContext context, int visibleCount) {
     final ThemeData theme = Theme.of(context);
     final bool noAnswer =
         _done && _error == null && _providers.isEmpty && _raw.isEmpty;
@@ -1020,6 +1354,10 @@ class _StreamPickerSheetState extends State<_StreamPickerSheet> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
+          if (_autoNotice != null) ...<Widget>[
+            FushiInlineNotice(message: _autoNotice!),
+            const SizedBox(height: 12),
+          ],
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: Row(
@@ -1108,7 +1446,7 @@ class _StreamPickerSheetState extends State<_StreamPickerSheet> {
             ),
           ],
           if (_classified.isNotEmpty) const SizedBox(height: 12),
-          if (_classified.isNotEmpty && _visible.isEmpty)
+          if (_classified.isNotEmpty && visibleCount == 0)
             Text(StremioText.resultsEmpty, style: theme.textTheme.bodyMedium),
         ],
       ),

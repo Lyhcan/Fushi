@@ -79,6 +79,25 @@ abstract final class StremioText {
   static const String sectionChannels = 'Channels';
   static const String sectionTv = 'TV';
   static const String sectionOther = 'Other';
+
+  /// The top-bar label of the section that holds catalog [type] (for the types
+  /// without a section of their own): `channel` -> Channels, `tv` -> TV,
+  /// `other` -> Other, anything else capitalized.
+  static String sectionForType(String type) {
+    final String t = type.trim();
+    switch (t.toLowerCase()) {
+      case '':
+      case 'other':
+        return sectionOther;
+      case 'channel':
+        return sectionChannels;
+      case 'tv':
+        return sectionTv;
+      default:
+        return '${t[0].toUpperCase()}${t.substring(1)}';
+    }
+  }
+
   static const String searchHint = 'Search all catalogs';
   static const String searchClear = 'Clear search';
   static const String searchResults = 'Search results';
@@ -151,6 +170,60 @@ abstract final class StremioText {
   static const String kindExternal = 'External';
   static const String kindRefused = 'Refused';
   static const String providerUnknown = 'Addon';
+
+  // Auto-pick (keeping the source the user watched last).
+  static const String sources = 'Sources';
+  static String autoPickWaiting(String provider) => 'Waiting for $provider…';
+  static const String autoPickKeeping = 'Keeping the source you were watching.';
+  static const String autoPickFallbackNotice =
+      'Your usual source did not answer, so here is the full list.';
+
+  // Settings page.
+  static const String settingsTitle = 'Stremio';
+  static const String settingsRowSubtitle =
+      'Account, addons, categories and playback';
+  static const String settingsAccountSection = 'Account & sync';
+  static const String autoSync = 'Auto-sync';
+  static const String autoSyncHint =
+      'Refresh your library and addons in the background when you open '
+      'Stremio, come back to the app or finish watching.';
+  static const String settingsNotAvailable =
+      'Stremio is not available in this build.';
+  static const String settingsStarting = 'Starting the Stremio core…';
+  static const String addonsSection = 'Addons';
+  static const String addonsOrderHint =
+      'Addons are asked in this order. When you are signed in the order is '
+      'saved to your Stremio account.';
+  static const String addonMoveUp = 'Move up';
+  static const String addonMoveDown = 'Move down';
+  static const String addonConfigure = 'Configure';
+  static const String addonEnabled = 'Enabled';
+  static const String addonDisabledTag = 'Disabled';
+  static String addonVersion(String version) => 'v$version';
+  static const String addonConfigureFailed =
+      'Could not open the configuration page.';
+  static const String addonInstallSection = 'Install an addon';
+  static const String categoriesSection = 'Top bar categories';
+  static const String categoriesHint =
+      'Choose which categories appear in the top bar. Home is always shown.';
+  static const String categoryAlwaysShown = 'Always shown';
+  static const String catalogsSection = 'Catalogs';
+  static const String catalogsManagerHint =
+      'Hide the catalogs you do not want as shelves. Search is not affected.';
+  static const String catalogsNone = 'No catalogs from your enabled addons.';
+  static const String catalogVisible = 'Visible';
+  static const String catalogHidden = 'Hidden';
+  static const String showAllCatalogs = 'Show all hidden catalogs';
+  static String catalogsHiddenCount(int count) =>
+      count == 1 ? '1 catalog hidden' : '$count catalogs hidden';
+  static const String playbackSection = 'Playback';
+  static const String autoPickLast = 'Auto-select last provider';
+  static const String autoPickLastHint =
+      'Watch keeps the addon (and quality) you watched last, and shows the '
+      'full list when it does not answer.';
+  static const String clearRememberedSources = 'Clear remembered sources';
+  static const String rememberedSourcesCleared = 'Remembered sources cleared.';
+  static const String hideCatalog = 'Hide';
 
   // Stream refusals (player failure text). Never include URLs or headers.
   static const String streamNone =
