@@ -87,6 +87,15 @@ class StremioProgressReporter {
     await _dispatch(track, flush: true);
   }
 
+  /// Detach before awaiting so a subsequent episode or disposal never sends
+  /// an older episode's position back over the newest checkpoint.
+  Future<void> stop(String id, int positionMs) async {
+    final _Track? track = _tracks.remove(id);
+    if (track == null || track.durationMs <= 0) return;
+    track.positionMs = positionMs < 0 ? 0 : positionMs;
+    await _dispatch(track, flush: true);
+  }
+
   /// Flushes every item that has a position, then forgets them.
   Future<void> flushAll() async {
     for (final String id in List<String>.of(_tracks.keys)) {
@@ -97,7 +106,10 @@ class StremioProgressReporter {
 
   /// Drops the state of [id] (a new playback session of the same id starts
   /// from a clean throttle).
-  void reset(String id) => _tracks.remove(id);
+  void reset(String id) {
+    final int? duration = _tracks.remove(id)?.durationMs;
+    if (duration != null) noteDuration(id, duration);
+  }
 
   _Track _track(String id) => _tracks.putIfAbsent(id, () => _Track(id));
 

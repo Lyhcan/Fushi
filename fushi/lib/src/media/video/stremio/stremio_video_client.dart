@@ -164,9 +164,16 @@ class StremioVideoClient
 
   /// The title's playable videos in play order (episodes of a series; one entry
   /// for a movie), as the player's collection members.
-  List<RemoteVideoInfo> get remoteVideos => <RemoteVideoInfo>[
-    for (int i = 0; i < _videos.length; i++) _infoFor(_videos[i], i),
-  ];
+  List<RemoteVideoInfo> get remoteVideos {
+    final Map<String?, LibraryEntry> entries = <String?, LibraryEntry>{
+      for (final LibraryEntry entry in _stremio.library)
+        if (entry.item.id == item.id) entry.videoId: entry,
+    };
+    return <RemoteVideoInfo>[
+      for (int i = 0; i < _videos.length; i++)
+        _infoFor(_videos[i], i, entries[_videos[i].id]),
+    ];
+  }
 
   @override
   Future<List<RemoteVideoInfo>> listRemoteVideos() async => remoteVideos;
@@ -175,8 +182,7 @@ class StremioVideoClient
   String playerIdOf(StremioVideo video) =>
       stremioPlayerVideoId(item.type, video.id);
 
-  RemoteVideoInfo _infoFor(StremioVideo video, int index) {
-    final LibraryEntry? entry = _entryFor(video);
+  RemoteVideoInfo _infoFor(StremioVideo video, int index, LibraryEntry? entry) {
     final String? poster = item.poster;
     final bool posterOk =
         poster != null && assessStremioSubtitleUrl(poster).accepted;
@@ -589,7 +595,7 @@ class StremioVideoClient
 
   @override
   Future<void> stopRemoteVideoPlayback(String id, int positionMs) =>
-      _reporter.flush(id, positionMs: positionMs);
+      _reporter.stop(id, positionMs);
 
   // ── lifecycle ────────────────────────────────────────────────────────────
 

@@ -99,12 +99,14 @@ Future<void> fetchStremioSubtitle({
         throw const StremioSubtitleException('too_large');
       }
       final BytesBuilder body = BytesBuilder(copy: false);
-      await response.stream.timeout(remaining()).forEach((List<int> chunk) {
-        if (body.length + chunk.length > maxBytes) {
-          throw const StremioSubtitleException('too_large');
-        }
-        body.add(chunk);
-      });
+      await response.stream
+          .forEach((List<int> chunk) {
+            if (body.length + chunk.length > maxBytes) {
+              throw const StremioSubtitleException('too_large');
+            }
+            body.add(chunk);
+          })
+          .timeout(remaining());
       final Uint8List bytes = body.takeBytes();
       await dest.parent.create(recursive: true);
       await dest.writeAsBytes(bytes);

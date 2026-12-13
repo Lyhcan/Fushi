@@ -1,4 +1,4 @@
-import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fushi/src/media/video/online/anime_source_video_client.dart'
@@ -10,6 +10,7 @@ import 'package:fushi_engine/sync/fushi_library_host_service.dart'
 import 'package:fushi_stremio/fushi_stremio.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:media_kit/media_kit.dart' as mk;
 
 class _Progress {
   _Progress(this.videoId, this.positionMs, this.durationMs, this.flush);
@@ -239,6 +240,73 @@ void main() {
     );
   });
 
+  final String? mpv = Platform.environment['FUSHI_TEST_LIBMPV'];
+  test(
+    'plays a generated HTTP clip with the selected stream headers',
+    () async {
+      final List<NetworkInterface> interfaces = await NetworkInterface.list(
+        type: InternetAddressType.IPv4,
+      );
+      final InternetAddress host = interfaces
+          .expand((i) => i.addresses)
+          .firstWhere((a) {
+            final List<int> ip = a.rawAddress;
+            return ip[0] == 10 ||
+                (ip[0] == 192 && ip[1] == 168) ||
+                (ip[0] == 172 && ip[1] >= 16 && ip[1] <= 31);
+          });
+      final HttpServer server = await HttpServer.bind(host, 0);
+      addTearDown(() => server.close(force: true));
+      final List<int> clip = await File(
+        Platform.environment['FUSHI_TEST_CLIP']!,
+      ).readAsBytes();
+      const String referer = 'https://media.example/';
+      bool received = false;
+      server.listen((HttpRequest request) async {
+        final HttpResponse response = request.response;
+        if (request.uri.path == '/fixture.mp4' &&
+            request.headers.value('referer') == referer) {
+          received = true;
+          response.headers.contentType = ContentType('video', 'mp4');
+          response.contentLength = clip.length;
+          response.add(clip);
+        } else {
+          response.statusCode = HttpStatus.forbidden;
+        }
+        await response.close();
+      });
+      core.streamList = <StremioStream>[
+        StremioStream(
+          name: 'fixture',
+          url: 'http://${host.address}:${server.port}/fixture.mp4',
+          headers: const <String, String>{'Referer': referer},
+        ),
+      ];
+      final RemoteVideoStreamUrls urls = await client.remoteVideoStreamUrls(
+        idOf('tt1:1:1'),
+      );
+      mk.MediaKit.ensureInitialized(libmpv: mpv!);
+      final mk.Player player = mk.Player();
+      addTearDown(player.dispose);
+      final dynamic native = player.platform;
+      await native.setProperty('vo', 'null');
+      await native.setProperty('ao', 'null');
+      await player.open(
+        mk.Media(urls.streamUrl, httpHeaders: client.httpHeaderFields),
+        play: false,
+      );
+      await native.setProperty('vid', '1');
+      final Future<Duration> moving = player.stream.position
+          .firstWhere((Duration time) => time.inMilliseconds >= 300)
+          .timeout(const Duration(seconds: 12));
+      await player.play();
+      await moving;
+      expect(received, isTrue);
+      expect(await player.screenshot(format: null), isNotNull);
+    },
+    skip: mpv == null ? 'Requires the CI media fixture and libmpv' : null,
+  );
+
   group('progress', () {
     test('is throttled and flushed with the final position on stop', () async {
       final String id = idOf('tt1:1:1');
@@ -259,6 +327,9 @@ void main() {
       expect(last.positionMs, 33000);
       expect(last.durationMs, 100000);
       expect(last.flush, isTrue);
+      client.close();
+      await Future<void>.delayed(Duration.zero);
+      expect(core.progressCalls, hasLength(2));
     });
   });
 }

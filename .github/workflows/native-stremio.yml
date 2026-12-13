@@ -90,6 +90,13 @@ jobs:
         working-directory: fushi
         run: |
           dart analyze lib/src/media/video/stremio lib/src/pages/implementations/browse_online_sources_view.dart lib/src/pages/implementations/video_fushi_page.dart lib/src/sync/remote_video_client.dart test/media/video/stremio
+      - name: Generate an authorized HTTP fixture for the player
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg libmpv2
+          ffmpeg -loglevel error -f lavfi -i testsrc2=size=160x90:rate=24:duration=4 -c:v libx264 -movflags +faststart "$RUNNER_TEMP/fixture.mp4"
+          echo "FUSHI_TEST_CLIP=$RUNNER_TEMP/fixture.mp4" >> "$GITHUB_ENV"
+          echo "FUSHI_TEST_LIBMPV=/usr/lib/x86_64-linux-gnu/libmpv.so.2" >> "$GITHUB_ENV"
       - name: Verify progress, HTTP, subtitles and platform gates
         working-directory: fushi
         run: flutter test --no-pub --reporter expanded test/media/video/stremio test/build/ios_store_compliance_guard_test.dart
