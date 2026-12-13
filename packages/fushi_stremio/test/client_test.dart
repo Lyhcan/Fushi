@@ -196,8 +196,11 @@ void main() {
       expect(client.catalogs.any((c) => c.browsable), isTrue);
       final emptySearch = await client.watchSearch('').toList();
       expect(emptySearch.single.done, isTrue);
-      final guestStreams = await client.watchStreams('movie', 'tt123').toList();
+      final guestStreams = await client
+          .watchStreams('custom_test_type', 'id')
+          .toList();
       expect(guestStreams.single.done, isTrue);
+      expect(guestStreams.single.providers, isEmpty);
       await expectLater(
         client.install('file:///no'),
         throwsA(isA<StremioException>()),
