@@ -14,6 +14,7 @@ on:
       - 'fushi/lib/src/pages/implementations/video_fushi_page.dart'
       - 'fushi/lib/src/pages/implementations/browse_online_sources_view.dart'
       - 'fushi/lib/src/pages/implementations/video_library_shell.dart'
+      - 'fushi/lib/src/settings/settings_schema_services.dart'
       - '.github/workflows/native-stremio.yml'
 
 permissions:
@@ -120,7 +121,7 @@ jobs:
       - name: Analyze Fushi integration
         working-directory: fushi
         run: |
-          dart analyze lib/src/media/video/stremio lib/src/media/video/video_library_section.dart lib/src/pages/implementations/browse_online_sources_view.dart lib/src/pages/implementations/game_shared.dart lib/src/pages/implementations/library_layout/apple/apple_library_layout.dart lib/src/pages/implementations/media_library_shell.dart lib/src/pages/implementations/music/music_library_page.dart lib/src/pages/implementations/video_fushi_page.dart lib/src/pages/implementations/video_library_shell.dart lib/src/sync/remote_video_client.dart test/media/video/stremio
+          dart analyze lib/src/media/video/stremio lib/src/media/video/video_library_section.dart lib/src/pages/implementations/browse_online_sources_view.dart lib/src/pages/implementations/game_shared.dart lib/src/pages/implementations/library_layout/apple/apple_library_layout.dart lib/src/pages/implementations/media_library_shell.dart lib/src/pages/implementations/music/music_library_page.dart lib/src/pages/implementations/video_fushi_page.dart lib/src/pages/implementations/video_library_shell.dart lib/src/settings/settings_schema_services.dart lib/src/sync/remote_video_client.dart test/media/video/stremio
       - name: Generate an authorized HTTP fixture for the player
         run: |
           sudo apt-get update -qq
@@ -130,4 +131,4 @@ jobs:
           echo "FUSHI_TEST_LIBMPV=/usr/lib/x86_64-linux-gnu/libmpv.so.2" >> "$GITHUB_ENV"
       - name: Verify progress, HTTP, subtitles and platform gates
         working-directory: fushi
-        run: flutter test --no-pub --reporter expanded test/media/video/stremio test/pages/video_library_shell_test.dart test/build/ios_store_compliance_guard_test.dart test/build/fushi_icons_guard_test.dart test/build/list_card_m3e_guard_test.dart test/build/m3e_raw_component_ratchet_guard_test.dart test/build/design_widgets_import_guard_test.dart
+        run: flutter test --no-pub --reporter expanded test/media/video/stremio test/pages/video_library_shell_test.dart test/settings/settings_fold_services_manga_test.dart test/settings/music_servers_media_servers_placement_test.dart test/build/ios_store_compliance_guard_test.dart test/build/fushi_icons_guard_test.dart test/build/list_card_m3e_guard_test.dart test/build/m3e_raw_component_ratchet_guard_test.dart test/build/design_widgets_import_guard_test.dart
