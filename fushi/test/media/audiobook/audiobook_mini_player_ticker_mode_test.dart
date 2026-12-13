@@ -2,12 +2,16 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fushi/src/media/audiobook/audiobook_controller.dart';
 import 'package:fushi/src/media/audiobook/audiobook_play_bar.dart';
 import 'package:fushi/src/utils/components/fushi_expressive_progress.dart';
+import 'package:fushi/src/utils/components/fushi_floating_toolbar.dart';
+import 'package:fushi/src/utils/fushi_icons.dart';
+import 'package:fushi_audio/fushi_audio.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// 播放态 / 位置由测试直接给的控制器：迷你条只读这三样。
+/// 播放态 / 位置由测试直接给的控制器：迷你条只读这四样。
 class _ScriptedController extends AudiobookPlayerController {
   bool playing = true;
   Duration scriptedPosition = const Duration(seconds: 10);
+  AudioCue? scriptedCue;
 
   @override
   bool get isPlaying => playing;
@@ -17,6 +21,9 @@ class _ScriptedController extends AudiobookPlayerController {
 
   @override
   Duration get totalDuration => const Duration(seconds: 100);
+
+  @override
+  AudioCue? get currentCue => scriptedCue;
 }
 
 /// BUG-4126：歌词覆盖层在场时，阅读器层被 `TickerMode(enabled: false)` 包住；
@@ -114,4 +121,146 @@ void main() {
     controller.notifyListeners();
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets(
+    'FushiChromeReveal reopen syncs cue, play/pause button and wave on first '
+    'frame after external changes while hidden (Extra Shield #2)',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(720, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final _ScriptedController controller = _ScriptedController()
+        ..playing = true
+        ..scriptedPosition = const Duration(seconds: 10)
+        ..scriptedCue = (AudioCue()
+          ..id = 1
+          ..bookKey = 'book'
+          ..chapterHref = 'ch1'
+          ..sentenceIndex = 0
+          ..textFragmentId = 'c1'
+          ..text = 'Initial cue sentence'
+          ..startMs = 0
+          ..endMs = 15000
+          ..audioFileIndex = 0);
+      addTearDown(controller.dispose);
+
+      Widget host({required bool visible}) => MaterialApp(
+        theme: ThemeData(useMaterial3: true),
+        home: Scaffold(
+          body: Center(
+            child: FushiChromeReveal(
+              visible: visible,
+              from: AxisDirection.down,
+              child: AudiobookMiniPlayer(
+                controller: controller,
+                showPlayButton: true,
+                chapterLabel: 'Chapter 1',
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(host(visible: true));
+      await tester.pumpAndSettle();
+      expect(find.text('Initial cue sentence'), findsOneWidget);
+      expect(
+        tester
+            .widget<FushiToolbarFab>(
+              find.byKey(const ValueKey<String>('audiobook_play_fab')),
+            )
+            .rounded,
+        isTrue,
+      );
+
+      // Hide floating chrome completely (Offstage(offstage: true), TickerMode false).
+      await tester.pumpWidget(host(visible: false));
+      await tester.pumpAndSettle();
+      expect(tester.binding.transientCallbackCount, 0);
+
+      // Simulate external changes while hidden (e.g. Bluetooth pause & cue advance).
+      controller.playing = false;
+      controller.scriptedPosition = const Duration(seconds: 48);
+      controller.scriptedCue = (AudioCue()
+        ..id = 2
+        ..bookKey = 'book'
+        ..chapterHref = 'ch2'
+        ..sentenceIndex = 4
+        ..textFragmentId = 'c5'
+        ..text = 'External headset cue'
+        ..startMs = 45000
+        ..endMs = 52000
+        ..audioFileIndex = 0);
+      controller.notifyListeners();
+
+      await tester.pump();
+      expect(tester.binding.hasScheduledFrame, isFalse);
+
+      // Reopen chrome: first frame must immediately reflect paused state, new cue & progress.
+      await tester.pumpWidget(host(visible: true));
+      expect(find.text('External headset cue'), findsOneWidget);
+      expect(
+        tester
+            .widget<FushiWavyLinearProgress>(
+              find.byKey(
+                const ValueKey<String>('audiobook_mini_player_progress'),
+              ),
+            )
+            .value,
+        closeTo(0.48, 1e-6),
+      );
+      expect(
+        tester
+            .widget<FushiWavyLinearProgress>(
+              find.byKey(
+                const ValueKey<String>('audiobook_mini_player_progress'),
+              ),
+            )
+            .waving,
+        isFalse,
+      );
+      expect(
+        tester
+            .widget<FushiToolbarFab>(
+              find.byKey(const ValueKey<String>('audiobook_play_fab')),
+            )
+            .icon,
+        FushiIcons.play,
+      );
+
+      // Now simulate external resume while hidden, then reopen -> wave starts immediately.
+      await tester.pumpWidget(host(visible: false));
+      await tester.pumpAndSettle();
+      controller.playing = true;
+      controller.scriptedPosition = const Duration(seconds: 65);
+      controller.notifyListeners();
+      await tester.pump();
+      expect(tester.binding.hasScheduledFrame, isFalse);
+
+      await tester.pumpWidget(host(visible: true));
+      expect(
+        tester
+            .widget<FushiWavyLinearProgress>(
+              find.byKey(
+                const ValueKey<String>('audiobook_mini_player_progress'),
+              ),
+            )
+            .waving,
+        isTrue,
+      );
+      expect(
+        tester
+            .widget<FushiToolbarFab>(
+              find.byKey(const ValueKey<String>('audiobook_play_fab')),
+            )
+            .rounded,
+        isTrue,
+      );
+
+      controller.playing = false;
+      controller.notifyListeners();
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 }

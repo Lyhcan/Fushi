@@ -364,6 +364,111 @@ void main() {
     await stopping;
     expect(session.isActive, isFalse);
   });
+
+  testWidgets(
+    'hidden NowListeningMiniBar skips cue rebuilds and rechecks missing cover '
+    'when becoming visible again (Extra Shield #4)',
+    (WidgetTester tester) async {
+      installPlatform();
+      final _MiniBarAppModel appModel = _MiniBarAppModel();
+      final AudiobookSession session = appModel.audiobookSession;
+
+      final String coverPath =
+          '${Directory.systemTemp.path}/fushi_minibar_cover_${DateTime.now().microsecondsSinceEpoch}.png';
+      final File coverFile = File(coverPath);
+      addTearDown(() {
+        if (coverFile.existsSync()) coverFile.deleteSync();
+      });
+
+      await session.start(
+        info: SessionBookInfo(
+          bookKey: 'cover-book',
+          audiobook: ab('cover-book'),
+          title: 'Cover Test Book',
+          mediaIdentifier: 'fushi://book/cover-book',
+          coverPath: coverPath,
+        ),
+        audioFiles: <File>[makeFile('fushi-minibar-shield4.mp3')],
+        prefs: const SessionPrefs(
+          followAudio: true,
+          delayMs: 0,
+          speed: 1.0,
+          positionMs: 0,
+          imagePauseSec: 0,
+          volume: 1.0,
+        ),
+        persist: persist(),
+      );
+
+      Widget harness({required bool tickerEnabled}) => ProviderScope(
+        overrides: <Override>[appProvider.overrideWith((ref) => appModel)],
+        child: TranslationProvider(
+          child: MaterialApp(
+            home: Scaffold(
+              body: TickerMode(
+                enabled: tickerEnabled,
+                child: const NowListeningMiniBar(),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      // Initially cover does not exist on disk -> fallback render (no Image.file).
+      await tester.pumpWidget(harness(tickerEnabled: true));
+      expect(find.text('Cover Test Book'), findsOneWidget);
+      expect(find.byType(Image), findsNothing);
+
+      // Reader covers HomePage (TickerMode false).
+      await tester.pumpWidget(harness(tickerEnabled: false));
+      await tester.pump();
+      expect(tester.binding.hasScheduledFrame, isFalse);
+
+      // Cue updates while hidden must NOT schedule rebuilds on NowListeningMiniBar.
+      session.controller!.setChapterCues(<AudioCue>[
+        AudioCue()
+          ..id = 1
+          ..bookKey = 'cover-book'
+          ..chapterHref = 'ch1'
+          ..sentenceIndex = 0
+          ..textFragmentId = 'c1'
+          ..text = 'Updated hidden cue'
+          ..startMs = 0
+          ..endMs = 5000
+          ..audioFileIndex = 0,
+      ]);
+      await tester.pump();
+      expect(
+        tester.binding.hasScheduledFrame,
+        isFalse,
+        reason: 'hidden NowListeningMiniBar ignores cue/session updates',
+      );
+
+      // Cover appears on disk while Home is still covered.
+      // Valid 1x1 transparent PNG bytes.
+      coverFile.writeAsBytesSync(const <int>[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, //
+        0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, //
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, //
+        0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, //
+        0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, //
+        0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, //
+        0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, //
+        0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, //
+        0x42, 0x60, 0x82,
+      ], flush: true);
+
+      // Returning to Home (TickerMode false -> true) resets negative cache and syncs.
+      await tester.pumpWidget(harness(tickerEnabled: true));
+      await tester.pump();
+      expect(find.byType(Image), findsOneWidget);
+      expect(find.text('Updated hidden cue'), findsOneWidget);
+
+      await tester.runAsync(() => session.stop());
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    },
+  );
 }
 
 class _StopSessionOnDispose extends StatefulWidget {

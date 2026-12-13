@@ -888,6 +888,7 @@ extension _ReaderAudiobook on _ReaderFushiPageState {
       reveal: reveal,
       pauseEnabled: pauseEnabled,
       fromChapterStart: _consumeAudioChapterArrival(cue),
+      isExplicitReveal: forceReveal || navigationReveal,
     );
     if (reveal && cue != null && _audiobookPageEdgeFollowActive) {
       unawaited(

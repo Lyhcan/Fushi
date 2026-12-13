@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:developer' as developer;
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:drift/drift.dart' show Value;
 import 'package:flutter/gestures.dart';
@@ -11,6 +12,8 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fushi/main.dart' as app;
+import 'package:fushi/src/diagnostics/ui_activity_probe.dart';
+import 'package:fushi/src/media/audiobook/audiobook_controller.dart';
 import 'package:fushi/src/media/collections/collection_episode_slot.dart'
     show loadCollectionEpisodeSlots;
 import 'package:fushi/src/media/manga/library/manga_series_page.dart';
@@ -33,6 +36,7 @@ import 'package:fushi/src/pages/implementations/media_server/media_server_aggreg
 import 'package:fushi/src/pages/implementations/media_server/media_server_session.dart';
 import 'package:fushi/src/pages/implementations/music/music_lyrics_page.dart';
 import 'package:fushi/src/pages/implementations/video_fushi_page.dart';
+import 'package:fushi/src/reader/reader_audio_position.dart';
 import 'package:fushi/src/reader/reader_chapter_perf_trace.dart';
 import 'package:fushi/src/startup/test_environment.dart';
 import 'package:fushi/src/startup/test_root_shared_preferences.dart';
@@ -43,15 +47,19 @@ import 'package:fushi/src/utils/adaptive/adaptive_widgets.dart';
 import 'package:fushi/src/utils/components/settings_shared.dart';
 import 'package:fushi/src/utils/misc/lookup_dismiss_barrier.dart';
 import 'package:fushi/src/utils/misc/webview_asset_url.dart';
+import 'package:fushi_audio/fushi_audio.dart';
 import 'package:fushi_core/fushi_core.dart';
 import 'package:fushi_dictionary/fushi_dictionary.dart'
     show DictionarySearchResult;
+import 'package:fushi_engine/epub/epub_book.dart';
 import 'package:fushi_engine/epub/epub_importer.dart';
 import 'package:fushi_engine/media/video/video_book_repository.dart';
+import 'package:html/dom.dart' as dom;
 import 'package:http/http.dart' as http;
 import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit_video/media_kit_video.dart' show Video;
+import 'package:path/path.dart' as p;
 import 'package:vm_service/vm_service.dart' as vm;
 import 'package:vm_service/vm_service_io.dart' show vmServiceConnectUri;
 
@@ -231,6 +239,8 @@ void main() {
     switch (scenario) {
       case 'epub':
         await _runEpubScenario(tester, appModel, fixturesDir);
+      case 'epub_audiobook':
+        await _runEpubAudiobookScenario(binding, tester, appModel, fixturesDir);
       case 'dict':
         await _runDictScenario(binding, tester, appModel, fixturesDir);
       case 'danmaku':
@@ -389,6 +399,465 @@ Future<void> _runEpubScenario(
 
   nav.pop();
   await _wait(1500);
+}
+
+// ============================================================================
+// SCENARIO 1B: EPUB CONTINUOUS SCROLL WITH SYNCED AUDIOBOOK PLAYING (120 HZ)
+// ============================================================================
+File _writeBenchWav120s(String path) {
+  const int sampleRate = 8000;
+  const int durationSec = 120;
+  const int numSamples = sampleRate * durationSec;
+  const int headerSize = 44;
+  final ByteData bd = ByteData(headerSize + numSamples);
+  // RIFF header
+  bd.setUint8(0, 0x52); // R
+  bd.setUint8(1, 0x49); // I
+  bd.setUint8(2, 0x46); // F
+  bd.setUint8(3, 0x46); // F
+  bd.setUint32(4, 36 + numSamples, Endian.little);
+  bd.setUint8(8, 0x57); // W
+  bd.setUint8(9, 0x41); // A
+  bd.setUint8(10, 0x56); // V
+  bd.setUint8(11, 0x45); // E
+  // fmt chunk
+  bd.setUint8(12, 0x66); // f
+  bd.setUint8(13, 0x6D); // m
+  bd.setUint8(14, 0x74); // t
+  bd.setUint8(15, 0x20); // ' '
+  bd.setUint32(16, 16, Endian.little); // PCM
+  bd.setUint16(20, 1, Endian.little); // AudioFormat = 1
+  bd.setUint16(22, 1, Endian.little); // Mono
+  bd.setUint32(24, sampleRate, Endian.little);
+  bd.setUint32(28, sampleRate, Endian.little); // ByteRate
+  bd.setUint16(32, 1, Endian.little); // BlockAlign
+  bd.setUint16(34, 8, Endian.little); // BitsPerSample
+  // data chunk
+  bd.setUint8(36, 0x64); // d
+  bd.setUint8(37, 0x61); // a
+  bd.setUint8(38, 0x74); // t
+  bd.setUint8(39, 0x61); // a
+  bd.setUint32(40, numSamples, Endian.little);
+  for (int i = 0; i < numSamples; i++) {
+    // Low-amplitude quiet alternating 8-bit PCM centered at 128
+    bd.setUint8(headerSize + i, (i & 1) == 0 ? 129 : 127);
+  }
+  final File f = File(path);
+  f.writeAsBytesSync(bd.buffer.asUint8List(), flush: true);
+  return f;
+}
+
+Future<void> _runEpubAudiobookScenario(
+  IntegrationTestWidgetsFlutterBinding binding,
+  WidgetTester tester,
+  AppModel appModel,
+  String fixturesDir,
+) async {
+  await appModel.database.setPref('src:reader_fushi:view_mode', 'continuous');
+  await appModel.database.setPref(
+    'src:reader_fushi:writing_mode',
+    'horizontal-tb',
+  );
+  await appModel.database.setPref('reader_toolbar_style', 'floating');
+  await ReaderFushiSource.readerSettings?.refreshFromDb();
+
+  final ReaderFushiSource source = ReaderFushiSource.instance;
+  List<MediaItem> books = await source.getBooksFromDb(appModel: appModel);
+  MediaItem? book = books.cast<MediaItem?>().firstWhere(
+    (MediaItem? b) => b!.title.toLowerCase().contains('dungeon crawler carl'),
+    orElse: () => null,
+  );
+  if (book == null) {
+    final File epubFile = File('$fixturesDir/dungeon_crawler_carl.epub');
+    expect(epubFile.existsSync(), isTrue);
+    final String importedKey = await EpubImporter.import(
+      db: appModel.database,
+      bytes: epubFile.readAsBytesSync(),
+      fileName: 'Matt Dinniman - Dungeon Crawler Carl.epub',
+    );
+    books = await source.getBooksFromDb(appModel: appModel);
+    book = books.firstWhere(
+      (MediaItem b) =>
+          b.mediaIdentifier.contains(importedKey) || b.title == importedKey,
+    );
+  }
+  final String bookKey =
+      ReaderFushiSource.parseBookKey(book.mediaIdentifier) ?? book.uniqueKey;
+  final EpubBookRow? bookRow = await appModel.database.getEpubBook(bookKey);
+  expect(bookRow, isNotNull, reason: 'EpubBookRow must exist for $bookKey');
+
+  final List<dynamic> rawChapters =
+      jsonDecode(bookRow!.chaptersJson) as List<dynamic>;
+  int targetChapter = 0;
+  String targetHref = '';
+  String targetHtml = '';
+  ReaderAudioPositionIndex? targetIndex;
+  for (int i = 0; i < rawChapters.length; i++) {
+    final Map<String, dynamic> ch = rawChapters[i] as Map<String, dynamic>;
+    final String href = ch['href'] as String;
+    final File f = File(p.join(bookRow.extractDir, href));
+    if (!f.existsSync()) continue;
+    final String html = f.readAsStringSync();
+    final ReaderAudioPositionIndex idx =
+        ReaderAudioPositionIndex.fromChapterHtml(html);
+    if (idx.matchableText.length >= 6000) {
+      targetChapter = i;
+      targetHref = href;
+      targetHtml = html;
+      targetIndex = idx;
+      break;
+    }
+  }
+  expect(targetIndex, isNotNull, reason: 'Need a text-rich EPUB chapter');
+
+  // Extract ~80 real sentences from the target chapter for real DOM highlights
+  final dom.Document doc = EpubBook.parseChapterHtml(targetHtml);
+  final List<AudioCue> cues = <AudioCue>[];
+  int searchFrom = 0;
+  const int cueDurationMs = 800;
+  final List<dom.Element> blocks = doc.querySelectorAll(
+    'p, div, li, blockquote',
+  );
+  for (final dom.Element el in blocks) {
+    if (cues.length >= 120) break;
+    final String blockText = el.text.trim();
+    if (blockText.length < 20) continue;
+    final List<String> sentences = blockText.split(RegExp(r'(?<=[.!?])\s+'));
+    for (final String rawSentence in sentences) {
+      if (cues.length >= 120) break;
+      final String s = rawSentence.trim();
+      if (s.length < 18) continue;
+      final String norm = AudioTextNormalizer.normalize(s);
+      if (norm.length < 12) continue;
+      final int at = targetIndex!.matchableText.indexOf(norm, searchFrom);
+      if (at < 0) continue;
+      searchFrom = at + norm.length;
+      final int idx = cues.length;
+      cues.add(
+        AudioCue()
+          ..bookKey = bookKey
+          ..chapterHref = targetHref
+          ..sentenceIndex = idx
+          ..textFragmentId = SubtitleRematchCodec.encodeHit(
+            sectionIndex: targetChapter,
+            normCharStart: at,
+            normCharEnd: at + norm.length,
+          )
+          ..text = s
+          ..startMs = idx * cueDurationMs
+          ..endMs = (idx + 1) * cueDurationMs
+          ..audioFileIndex = 0,
+      );
+    }
+  }
+  expect(
+    cues.length,
+    greaterThanOrEqualTo(30),
+    reason: 'Must extract >= 30 real sentence cues from chapter $targetChapter',
+  );
+  final int matchedCues = cues.length;
+  final int nextSec = (targetChapter + 1) < rawChapters.length
+      ? targetChapter + 1
+      : targetChapter;
+  final String nextHref =
+      (rawChapters[nextSec] as Map<String, dynamic>)['href'] as String;
+  // Pad up to 2,500 cues to mirror a full-length book in _allBookCues/_chapterCues
+  while (cues.length < 2500) {
+    final int idx = cues.length;
+    cues.add(
+      AudioCue()
+        ..bookKey = bookKey
+        ..chapterHref = nextHref
+        ..sentenceIndex = idx
+        ..textFragmentId = SubtitleRematchCodec.encodeHit(
+          sectionIndex: nextSec,
+          normCharStart: (idx - matchedCues) * 20,
+          normCharEnd: (idx - matchedCues) * 20 + 15,
+        )
+        ..text = 'Benchmark sentence #$idx in chapter $nextSec.'
+        ..startMs = idx * cueDurationMs
+        ..endMs = (idx + 1) * cueDurationMs
+        ..audioFileIndex = 0,
+    );
+  }
+
+  final File wavFile = _writeBenchWav120s(
+    '$fixturesDir/bench_audiobook_120s.wav',
+  );
+  final AudiobookRepository abRepo = AudiobookRepository(appModel.database);
+  await abRepo.replaceAudio(
+    bookKey: bookKey,
+    audioPaths: <String>[wavFile.path],
+  );
+  await abRepo.saveCues(bookKey: bookKey, cues: cues);
+  await abRepo.updateFollowAudio(bookKey: bookKey, value: true);
+  await abRepo.updatePositionMs(bookKey: bookKey, positionMs: 0);
+
+  _logProof(
+    'EPUB+Audiobook seeded: book="$bookKey" chapter=$targetChapter '
+    'matchedCues=$matchedCues totalCues=${cues.length}',
+  );
+
+  final NavigatorState nav = tester.state<NavigatorState>(
+    find.byType(Navigator).first,
+  );
+  unawaited(
+    nav.push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => source.buildLaunchPage(
+          item: book!,
+          initialBookmarkJump: Bookmark(
+            sectionIndex: targetChapter,
+            normCharOffset: 0,
+            label: 'bench',
+            createdAt: DateTime.now(),
+            charOffset: 0,
+            preserveSavedPosition: true,
+          ),
+        ),
+      ),
+    ),
+  );
+  await _wait(2000);
+  const Key webViewKey = ValueKey<String>('fushi_webview');
+  for (int i = 0; i < 80 && find.byKey(webViewKey).evaluate().isEmpty; i++) {
+    await _wait(250);
+    await tester.pump();
+  }
+  expect(find.byKey(webViewKey), findsOneWidget);
+  const Key contentReadyKey = ValueKey<String>('fushi_content_ready');
+  for (
+    int i = 0;
+    i < 120 && find.byKey(contentReadyKey).evaluate().isEmpty;
+    i++
+  ) {
+    await _wait(250);
+    await tester.pump();
+  }
+  expect(find.byKey(contentReadyKey), findsOneWidget);
+  for (int i = 0; i < 60 && appModel.audiobookSession.controller == null; i++) {
+    await _wait(250);
+    await tester.pump();
+  }
+  final AudiobookPlayerController? abCtrl =
+      appModel.audiobookSession.controller;
+  expect(abCtrl, isNotNull, reason: 'Audiobook controller must attach');
+  await _wait(1500);
+
+  int dbWrites = 0;
+  final Future<void> Function(String, int)? origWrite = abCtrl!.onPositionWrite;
+  abCtrl.onPositionWrite = (String uid, int posMs) async {
+    dbWrites++;
+    if (origWrite != null) {
+      await origWrite(uid, posMs);
+    }
+  };
+  int cueChanges = 0;
+  AudioCue? lastSeenCue = abCtrl.currentCue;
+  void onCueTick() {
+    final AudioCue? cur = abCtrl.currentCue;
+    if (cur != null && !identical(cur, lastSeenCue)) {
+      lastSeenCue = cur;
+      cueChanges++;
+    }
+  }
+
+  abCtrl.addListener(onCueTick);
+
+  // Ensure chrome starts hidden (Offstage) before measuring paused control & playing windows
+  const Key playBarKey = ValueKey<String>('fushi_play_bar');
+  if (find.byKey(playBarKey).evaluate().isNotEmpty) {
+    final Offset center = tester.getCenter(find.byKey(webViewKey));
+    await _touchTapAt(tester, center);
+    await _wait(800);
+    await tester.pump();
+  }
+  await _wait(1200);
+  await tester.pump();
+  expect(
+    find.byKey(playBarKey).evaluate().isEmpty,
+    isTrue,
+    reason: 'Floating chrome must be hidden (Offstage) during reading',
+  );
+
+  // Switch to benchmarkLive: respects real framework vsync/animations with ZERO fadePointers!
+  binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.benchmarkLive;
+
+  // ── Control Window 0: Audiobook Paused + Menu Hidden (Idle 3s) ──────────
+  final List<FrameTiming> pausedTimings = <FrameTiming>[];
+  void collectPaused(List<FrameTiming> batch) => pausedTimings.addAll(batch);
+  SchedulerBinding.instance.addTimingsCallback(collectPaused);
+  await _wait(1500);
+  final UiActivitySnapshot snapPaused = scanUiActivity(
+    WidgetsBinding.instance.rootElement,
+  );
+  _logProof(
+    'EPUB+Audiobook idle_paused_tickers: pages=${snapPaused.pages} '
+    'tickers=${describeTickerOwners(snapPaused.tickers)} raw=${snapPaused.tickers}',
+  );
+  await _wait(1500);
+  SchedulerBinding.instance.removeTimingsCallback(collectPaused);
+  final double pausedFps = double.parse(
+    (pausedTimings.length / 3.0).toStringAsFixed(1),
+  );
+  _logProof(
+    'EPUB+Audiobook idle_paused: frames=${pausedTimings.length} '
+    'fps=$pausedFps playing=${abCtrl.isPlaying}',
+  );
+
+  // Start audiobook playback without blocking on just_audio's completion Future
+  unawaited(abCtrl.play());
+  for (
+    int i = 0;
+    i < 80 && (!abCtrl.isPlaying || abCtrl.currentCue == null);
+    i++
+  ) {
+    await _wait(150);
+  }
+  expect(abCtrl.isPlaying, isTrue, reason: 'Audiobook must be playing');
+  await _wait(800);
+
+  // ── Window A: Audiobook Playing + Menu Hidden (Idle 8s) ─────────────────
+  final List<FrameTiming> idleTimings = <FrameTiming>[];
+  void collectIdle(List<FrameTiming> batch) => idleTimings.addAll(batch);
+  dbWrites = 0;
+  cueChanges = 0;
+  SchedulerBinding.instance.addTimingsCallback(collectIdle);
+  _logMarker('phase=scroll_start tag=audiobook_idle');
+  await _wait(4000);
+  final UiActivitySnapshot snapPlaying = scanUiActivity(
+    WidgetsBinding.instance.rootElement,
+  );
+  _logProof(
+    'EPUB+Audiobook idle_playing_tickers: pages=${snapPlaying.pages} '
+    'tickers=${describeTickerOwners(snapPlaying.tickers)} raw=${snapPlaying.tickers}',
+  );
+  await _wait(4000);
+  _logMarker('phase=scroll_end tag=audiobook_idle');
+  SchedulerBinding.instance.removeTimingsCallback(collectIdle);
+  final int idleDbWrites = dbWrites;
+  final int idleCueChanges = cueChanges;
+  final Map<String, dynamic> idleSummary = _frameTimingSummary(idleTimings);
+  final double idleFps = double.parse(
+    (idleTimings.length / 8.0).toStringAsFixed(1),
+  );
+  _logProof(
+    'EPUB+Audiobook idle_playing: frames=${idleTimings.length} fps=$idleFps '
+    'cueChanges=$idleCueChanges dbWrites=$idleDbWrites playing=${abCtrl.isPlaying}',
+  );
+  expect(
+    abCtrl.isPlaying,
+    isTrue,
+    reason: 'Audiobook still playing after idle',
+  );
+  expect(
+    idleCueChanges,
+    greaterThanOrEqualTo(2),
+    reason: 'Cues must advance during idle window',
+  );
+
+  // ── Window B: Audiobook Playing + Menu Hidden + Continuous ADB Swipes ───
+  final List<FrameTiming> scrollTimings = <FrameTiming>[];
+  void collectScroll(List<FrameTiming> batch) => scrollTimings.addAll(batch);
+  dbWrites = 0;
+  cueChanges = 0;
+  SchedulerBinding.instance.addTimingsCallback(collectScroll);
+  _logMarker('phase=scroll_start tag=audiobook_scroll');
+  _logMarker('phase=adb_swipe_request tag=audiobook_scroll count=12');
+  await _wait(13500);
+  SchedulerBinding.instance.removeTimingsCallback(collectScroll);
+  _logMarker('phase=scroll_end tag=audiobook_scroll');
+  final int scrollDbWrites = dbWrites;
+  final int scrollCueChanges = cueChanges;
+  final Map<String, dynamic> scrollSummary = _frameTimingSummary(scrollTimings);
+  _logProof(
+    'EPUB+Audiobook scroll_playing: frames=${scrollTimings.length} '
+    'cueChanges=$scrollCueChanges dbWrites=$scrollDbWrites playing=${abCtrl.isPlaying}',
+  );
+  expect(
+    abCtrl.isPlaying,
+    isTrue,
+    reason: 'Audiobook still playing during scroll',
+  );
+  expect(
+    scrollCueChanges,
+    greaterThanOrEqualTo(2),
+    reason: 'Cues must advance during scroll window',
+  );
+
+  // ── Window C: Reopen chrome & verify immediate sync ─────────────────────
+  binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
+  final Finder progressFinder = find.byKey(
+    const ValueKey<String>('fushi_progress'),
+  );
+  final Finder footerFinder = find.byKey(
+    const ValueKey<String>('fushi_status_footer'),
+  );
+  String reopenTrigger = 'adbTap';
+  if (progressFinder.evaluate().isNotEmpty) {
+    reopenTrigger = 'progressPill';
+    await tester.tap(progressFinder.first, warnIfMissed: false);
+    await tester.pump();
+  } else if (footerFinder.evaluate().isNotEmpty) {
+    reopenTrigger = 'statusFooterLeft';
+    final Rect r = tester.getRect(footerFinder.first);
+    await tester.tapAt(Offset(r.left + 32, r.center.dy));
+    await tester.pump();
+  } else {
+    _logMarker('phase=adb_tap_request tag=audiobook_reopen');
+  }
+  for (int i = 0; i < 30 && find.byKey(playBarKey).evaluate().isEmpty; i++) {
+    await _wait(120);
+    await tester.pump();
+  }
+  final bool miniVisible = find.byKey(playBarKey).evaluate().isNotEmpty;
+  final String? reopenedCueText = abCtrl.currentCue?.text.trim();
+  final bool cueShownInMini =
+      miniVisible &&
+      reopenedCueText != null &&
+      reopenedCueText.isNotEmpty &&
+      (find
+              .byKey(ValueKey<String>('mini_cue_$reopenedCueText'))
+              .evaluate()
+              .isNotEmpty ||
+          find.text(reopenedCueText).evaluate().isNotEmpty);
+  _logProof(
+    'EPUB+Audiobook reopen_sync: trigger=$reopenTrigger miniVisible=$miniVisible '
+    'cueShownInMini=$cueShownInMini posMs=${abCtrl.globalPosition.inMilliseconds}',
+  );
+
+  await abCtrl.pause();
+  abCtrl.removeListener(onCueTick);
+  abCtrl.onPositionWrite = origWrite;
+
+  _logJson('epub_audiobook', <String, Object?>{
+    'idle_paused': <String, Object?>{
+      'frames': pausedTimings.length,
+      'duration_ms': 3000,
+      'fps': pausedFps,
+      'tickers': snapPaused.tickers,
+    },
+    'idle_playing': <String, Object?>{
+      ...idleSummary,
+      'duration_ms': 8000,
+      'fps': idleFps,
+      'db_writes': idleDbWrites,
+      'cue_changes': idleCueChanges,
+      'tickers': snapPlaying.tickers,
+    },
+    'scroll_playing': <String, Object?>{
+      'flutter_scroll': scrollSummary,
+      'duration_ms': 13500,
+      'db_writes': scrollDbWrites,
+      'cue_changes': scrollCueChanges,
+    },
+    'reopen_sync_ok': miniVisible && cueShownInMini,
+  });
+
+  nav.pop();
+  await _wait(1500);
+  await appModel.audiobookSession.stop();
+  await abRepo.deleteAudiobook(bookKey);
 }
 
 // ============================================================================

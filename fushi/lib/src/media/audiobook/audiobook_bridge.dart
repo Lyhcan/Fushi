@@ -44,13 +44,38 @@ class AudiobookBridge {
   /// 可见性 —— 阅读器多栏 overflow:hidden scrollLeft 离散翻页会把整页插图一帧跳过，
   /// IO 永不达阈值，故历史上图片暂停一直无效，见 BUG-007）。
   static const String _highlightFn = '''
+window.__fushiChapterMediaNodes = null;
+
+window.__fushiInvalidateMediaCache = function() {
+  window.__fushiChapterMediaNodes = null;
+};
+
+window.__fushiGetChapterMediaNodes = function() {
+  var cached = window.__fushiChapterMediaNodes;
+  if (cached) return cached;
+  var raw = document.querySelectorAll('img, svg');
+  var filtered = [];
+  for (var i = 0; i < raw.length; i++) {
+    var m = raw[i];
+    if (m.classList &&
+        (m.classList.contains('gaiji') || m.classList.contains('gaiji-line'))) {
+      continue;
+    }
+    filtered.push(m);
+  }
+  window.__fushiChapterMediaNodes = filtered;
+  return filtered;
+};
+
 window.__fushiImageBetween = function(prev, el) {
   if (!prev || !el || prev === el || !document.contains(prev)) return null;
   var a = prev, b = el;
   if (prev.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING) {
     a = el; b = prev;
   }
-  var media = document.querySelectorAll('img, svg');
+  var media = (typeof window.__fushiGetChapterMediaNodes === 'function')
+      ? window.__fushiGetChapterMediaNodes()
+      : document.querySelectorAll('img, svg');
   for (var i = 0; i < media.length; i++) {
     var m = media[i];
     // gaiji 内联小图是文字的一部分，不是插图：章首锚点（document.body）把章名 / 标题
@@ -91,7 +116,9 @@ window.__fushiRevealBlurredBetween = function(prev, el) {
   if (prev.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING) {
     a = el; b = prev;
   }
-  var media = document.querySelectorAll('img, svg');
+  var media = (typeof window.__fushiGetChapterMediaNodes === 'function')
+      ? window.__fushiGetChapterMediaNodes()
+      : document.querySelectorAll('img, svg');
   var revealed = 0;
   for (var i = 0; i < media.length; i++) {
     var m = media[i];
@@ -234,6 +261,9 @@ window.__fushiHighlight = function(selector, reveal, pauseEnabled, fromChapterSt
 // __fushiImageBetween 会跨越中间所有插图、误把视口 reveal 到一张远处的图。
 window.__fushiResetPrevHighlight = function() {
   window.__fushiPrevHighlight = null;
+  if (typeof window.__fushiInvalidateMediaCache === 'function') {
+    window.__fushiInvalidateMediaCache();
+  }
 };
 ''';
 
@@ -285,6 +315,9 @@ window.__fushiClearSentenceAudioApplied = function() {
 
 window.__fushiApplySentenceAudioCues = function(sectionIndex, cuesJson) {
   if (!document.body && !document.documentElement) return;
+  if (typeof window.__fushiInvalidateMediaCache === 'function') {
+    window.__fushiInvalidateMediaCache();
+  }
   if (window.fushiReader && typeof window.fushiReader.applySentenceAudioCues === 'function') {
     window.fushiReader.applySentenceAudioCues(cuesJson);
     return;
@@ -465,6 +498,7 @@ void 0;
     bool reveal = true,
     bool pauseEnabled = false,
     bool fromChapterStart = false,
+    bool isExplicitReveal = false,
   }) async {
     if (cue == null || cue.textFragmentId.isEmpty) {
       await controller.evaluateJavascript(
@@ -482,9 +516,15 @@ void 0;
     if (frag != null) {
       await controller.evaluateJavascript(
         source:
-            'if(typeof __fushiHighlightSentenceAudioCueById!=="undefined")'
+            'window.__fushiSkipHighlightProgress=true;'
+            'window.__fushiAudioFollowActive=true;'
+            'window.__fushiAudioHighlightExplicitReveal=$isExplicitReveal;'
+            'try{if(typeof __fushiHighlightSentenceAudioCueById!=="undefined")'
             'window.__fushiHighlightSentenceAudioCueById('
-            '${jsonEncode(raw)}, $reveal, $pauseEnabled, $fromChapterStart);',
+            '${jsonEncode(raw)}, $reveal, $pauseEnabled, $fromChapterStart);'
+            '}finally{window.__fushiSkipHighlightProgress=false;'
+            'window.__fushiAudioFollowActive=false;'
+            'window.__fushiAudioHighlightExplicitReveal=false;}',
       );
       return;
     }
@@ -495,13 +535,18 @@ void 0;
     // 分页/连续模式没有这个方法，回落原路径，行为零变化。
     await controller.evaluateJavascript(
       source:
-          'if(window.fushiReader&&'
+          'window.__fushiAudioFollowActive=true;'
+          'window.__fushiAudioHighlightExplicitReveal=$isExplicitReveal;'
+          'try{if(window.fushiReader&&'
           'typeof window.fushiReader.highlightSelectorCue==="function"){'
           'window.fushiReader.highlightSelectorCue('
           '${jsonEncode(raw)}, $reveal, $pauseEnabled, $fromChapterStart);'
           '}else if(typeof __fushiHighlight!=="undefined"){'
           '__fushiHighlight(${jsonEncode(raw)}, $reveal, $pauseEnabled, '
-          '$fromChapterStart);}',
+          '$fromChapterStart);}'
+          '}finally{'
+          'window.__fushiAudioFollowActive=false;'
+          'window.__fushiAudioHighlightExplicitReveal=false;}',
     );
   }
 

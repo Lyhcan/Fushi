@@ -603,6 +603,7 @@ class _AudiobookMiniPlayerState extends State<AudiobookMiniPlayer> {
   void _onController() {
     if (!mounted) return;
     _syncTicker();
+    if (!_tickerModeEnabled) return;
     setState(() {});
   }
 
@@ -1002,51 +1003,97 @@ class _AudiobookMiniPlayerState extends State<AudiobookMiniPlayer> {
 /// 有声书播放键（MD3 = [FushiToolbarFab] playButton 的统一播放键多边形，播放中
 /// 转半瓣；Apple = Apple Music 式裸字形 [FushiApplePlayPauseButton]：无底、无着色、
 /// label 色实心 play / pause，命中区沿用 [size]），悬浮工具栏 / 迷你播放条旁共用。
-/// 只随控制器重建。
-class AudiobookPlayFab extends StatelessWidget {
+/// 仅在播放状态切换或重新显隐同步时重建，不随每句台词重画。
+class AudiobookPlayFab extends StatefulWidget {
   const AudiobookPlayFab({required this.controller, this.size = 56, super.key});
 
   final AudiobookPlayerController controller;
   final double size;
 
   @override
+  State<AudiobookPlayFab> createState() => _AudiobookPlayFabState();
+}
+
+class _AudiobookPlayFabState extends State<AudiobookPlayFab> {
+  late bool _playing = widget.controller.isPlaying;
+  bool _tickerModeEnabled = true;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_onController);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final bool enabled = TickerMode.valuesOf(context).enabled;
+    final bool becameEnabled = enabled && !_tickerModeEnabled;
+    _tickerModeEnabled = enabled;
+    if (becameEnabled) {
+      _playing = widget.controller.isPlaying;
+    }
+  }
+
+  @override
+  void didUpdateWidget(AudiobookPlayFab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      oldWidget.controller.removeListener(_onController);
+      widget.controller.addListener(_onController);
+      _playing = widget.controller.isPlaying;
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onController);
+    super.dispose();
+  }
+
+  void _onController() {
+    if (!mounted || !_tickerModeEnabled) return;
+    final bool nextPlaying = widget.controller.isPlaying;
+    if (nextPlaying == _playing) return;
+    setState(() {
+      _playing = nextPlaying;
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: controller,
-      builder: (BuildContext context, Widget? _) {
-        final bool playing = controller.isPlaying;
-        if (isGlassDesign(context)) {
-          return FushiFocusTarget(
-            id: const FushiFocusId('audiobook_play'),
-            child: Semantics(
-              identifier: 'fushi.reader.audiobook.play_fab',
-              container: true,
-              child: FushiApplePlayPauseButton(
-                key: const ValueKey<String>('audiobook_play_fab'),
-                isPlaying: playing,
-                tooltip: playing ? t.pause : t.play,
-                glyphSize: size * 0.55,
-                extent: math.max(size, 48),
-                onPressed: () => controller.togglePlayPause(),
-              ),
-            ),
-          );
-        }
-        return FushiFocusTarget(
-          id: const FushiFocusId('audiobook_play'),
-          child: FushiToolbarFab(
+    final bool playing = widget.controller.isPlaying;
+    _playing = playing;
+    if (isGlassDesign(context)) {
+      return FushiFocusTarget(
+        id: const FushiFocusId('audiobook_play'),
+        child: Semantics(
+          identifier: 'fushi.reader.audiobook.play_fab',
+          container: true,
+          child: FushiApplePlayPauseButton(
             key: const ValueKey<String>('audiobook_play_fab'),
-            icon: playing ? FushiIcons.pause : FushiIcons.play,
+            isPlaying: playing,
             tooltip: playing ? t.pause : t.play,
-            morphing: true,
-            playButton: true,
-            rounded: playing,
-            size: size,
-            semanticsId: 'fushi.reader.audiobook.play_fab',
-            onPressed: () => controller.togglePlayPause(),
+            glyphSize: widget.size * 0.55,
+            extent: math.max(widget.size, 48),
+            onPressed: () => widget.controller.togglePlayPause(),
           ),
-        );
-      },
+        ),
+      );
+    }
+    return FushiFocusTarget(
+      id: const FushiFocusId('audiobook_play'),
+      child: FushiToolbarFab(
+        key: const ValueKey<String>('audiobook_play_fab'),
+        icon: playing ? FushiIcons.pause : FushiIcons.play,
+        tooltip: playing ? t.pause : t.play,
+        morphing: true,
+        playButton: true,
+        rounded: playing,
+        size: widget.size,
+        semanticsId: 'fushi.reader.audiobook.play_fab',
+        onPressed: () => widget.controller.togglePlayPause(),
+      ),
     );
   }
 }

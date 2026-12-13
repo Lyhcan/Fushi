@@ -2171,9 +2171,12 @@ window.__fushiInstallShell = function(C) {
     var rubyElements = this.cueRubyElements.get(cueId) || [];
     // BUG-3518：WebKit 上不包裹，当前句是一组 live Range（见 applySentenceAudioCues）。
     var ranges = this.cueRangesMap.get(cueId) || [];
-    // TODO-630/BUG-366 observability：本 cue 拿到几个文本 span/ruby；0+0 → 直接 return null（不高亮）。
-    try { console.log('[sentence-audio-hl] highlightCue ranges=' + (wrappers.length || ranges.length) + ' ruby=' + rubyElements.length +
-      (!wrappers.length && !rubyElements.length && !ranges.length ? ' RETURN_NULL_no_segments' : '')); } catch (e) {}
+    // TODO-630/BUG-366 observability：仅未命中或显式开启详细日志时打点，避免播放期每句跨桥打 log。
+    var _hlMissing = !wrappers.length && !rubyElements.length && !ranges.length;
+    if (_hlMissing || window.__fushiSentenceAudioVerboseLog === true) {
+      try { console.log('[sentence-audio-hl] highlightCue ranges=' + (wrappers.length || ranges.length) + ' ruby=' + rubyElements.length +
+        (_hlMissing ? ' RETURN_NULL_no_segments' : '')); } catch (e) {}
+    }
     if (!wrappers.length && !rubyElements.length && !ranges.length) return null;
     this.activeCueId = cueId;
     if (ranges.length) window.__fushiCueRanges.show(ranges);
@@ -2202,7 +2205,7 @@ window.__fushiInstallShell = function(C) {
       } finally {
         this._audioRevealPageTurn = false;
       }
-      if (revealed) {
+      if (revealed && window.__fushiSkipHighlightProgress !== true) {
         return this.calculateProgress(
           this.pendingPageTurnTarget ? this.pendingPageTurnTarget() : undefined);
       }
@@ -4394,10 +4397,25 @@ $kSentenceAudioRubyGapJs
   // 滚动 = 闪屏。TODO-825 的根因修是在 Dart 跟随滚动调用点（audiobook.part.dart _onCueChanged
   // reveal 分支）武装 _reanchorClearedAt 让 B-3 窗覆盖这条平滑滚动的落定尾沿，从源头消除二次
   // 反弹——动画保留，闪烁靠 settle 窗治住。分页模式 reveal（scrollToRange）走另一路不受影响。
+  _isManualScrollActive: function() {
+    if (window.__fushiUserTouching === true) return true;
+    var last = window.__fushiLastManualScrollAt || 0;
+    return last > 0 && (Date.now() - last) < 900;
+  },
+  _markProgrammaticAudioScroll: function() {
+    if (window.__fushiAudioFollowActive === true && window.__fushiUserTouching !== true) {
+      window.__fushiProgrammaticAudioScrollUntil = Date.now() + 450;
+    }
+  },
   scrollToTarget: function(target) {
     // BUG-2744：跟读 / 跨图 / 搜索揭示的目标替换恢复锚，迟到的图 load 后按它重对齐，
     // 而不是把视口拽回开章落点（与分页 scrollToRange 同一不变量）。
     this.registerImageLateAnchor({target: target});
+    if (window.__fushiAudioFollowActive === true &&
+        !window.__fushiAudioHighlightExplicitReveal &&
+        this._isManualScrollActive()) {
+      return false;
+    }
     var rect = this.getRect(target);
     var margin = 0.15;
     var wm = window.getComputedStyle(document.body).writingMode;
@@ -4419,12 +4437,14 @@ $kSentenceAudioRubyGapJs
       var safe = vw * margin;
       if (rect.left >= safe && rect.right <= vw - safe) return false;
       var dx = (wm === 'vertical-rl') ? rect.right - (vw - safe) : rect.left - safe;
+      this._markProgrammaticAudioScroll();
       window.scrollBy({left: dx, behavior: followBehavior(dx, vw)});
     } else {
       var vh = window.innerHeight;
       var safe = vh * margin;
       if (rect.top >= safe && rect.bottom <= vh - safe) return false;
       var dy = rect.top - safe;
+      this._markProgrammaticAudioScroll();
       window.scrollBy({top: dy, behavior: followBehavior(dy, vh)});
     }
     return true;
@@ -4487,6 +4507,11 @@ $kSentenceAudioRubyGapJs
     // BUG-2744：跟读目标替换恢复锚（与 scrollToTarget 同一不变量：不滚也登记，迟到的图
     // load 后按当前句重对齐，而不是按上一次滚动时的旧句）。
     if (startTarget) this.registerImageLateAnchor({target: startTarget});
+    if (window.__fushiAudioFollowActive === true &&
+        !window.__fushiAudioHighlightExplicitReveal &&
+        this._isManualScrollActive()) {
+      return false;
+    }
     if (minS >= bandStart && maxE <= bandEnd) return false;
     // 句首所在行的行框起始边 = 首字字形盒起始边 − 半行距（行高 − 字形高）/2。注音落在
     // 行距里，所以对齐行框起始边就把注音一并留在屏内。
@@ -4509,6 +4534,7 @@ $kSentenceAudioRubyGapJs
       .getPropertyValue('--fushi-reader-eink-mode').trim() === '1';
     var viewport = vertical ? vw : vh;
     var behavior = (eink || Math.abs(delta) > viewport) ? 'auto' : 'smooth';
+    this._markProgrammaticAudioScroll();
     if (!vertical) {
       window.scrollBy({top: delta, behavior: behavior});
     } else {
@@ -5356,9 +5382,18 @@ window.fushiReader.updatePageSize = function(cssWidth, cssHeight) {
 // document capture 同时覆盖根文档滚动和元素滚动，后者只有内容轴变化才会清选区。
 (function() {
   window.fushiReader.__selectionViewportScroll = window.fushiReader._readContinuousScroll();
+  if (window.__fushiUserTouching === undefined) window.__fushiUserTouching = false;
+  if (window.__fushiLastManualScrollAt === undefined) window.__fushiLastManualScrollAt = 0;
+  if (window.__fushiProgrammaticAudioScrollUntil === undefined) {
+    window.__fushiProgrammaticAudioScrollUntil = 0;
+  }
   if (window.__fushiContinuousViewportScrollInstalled) return;
   window.__fushiContinuousViewportScrollInstalled = true;
   document.addEventListener('scroll', function() {
+    if (window.__fushiUserTouching === true ||
+        Date.now() > (window.__fushiProgrammaticAudioScrollUntil || 0)) {
+      window.__fushiLastManualScrollAt = Date.now();
+    }
     var r = window.fushiReader;
     if (r && r._isContinuousShell && r._isContinuousShell()) {
       r._onContinuousViewportScroll();
@@ -5378,20 +5413,37 @@ window.fushiReader.updatePageSize = function(cssWidth, cssHeight) {
     ArrowUp: 1, ArrowDown: 1, ArrowLeft: 1, ArrowRight: 1,
     PageUp: 1, PageDown: 1, Home: 1, End: 1
   };
-  function note() {
+  function note(manualIntent) {
+    if (manualIntent) {
+      window.__fushiProgrammaticAudioScrollUntil = 0;
+      window.__fushiLastManualScrollAt = Date.now();
+    }
     var r = window.fushiReader;
     if (r && r._isContinuousShell && r._isContinuousShell() && r.noteUserScroll) {
       r.noteUserScroll();
     }
   }
   var opts = {capture: true, passive: true};
-  document.addEventListener('wheel', note, opts);
-  document.addEventListener('touchmove', note, opts);
+  document.addEventListener('touchstart', function() {
+    window.__fushiUserTouching = true;
+    note(true);
+  }, opts);
+  document.addEventListener('touchmove', function() {
+    window.__fushiUserTouching = true;
+    note(true);
+  }, opts);
+  function endTouch() {
+    window.__fushiUserTouching = false;
+    window.__fushiLastManualScrollAt = Date.now();
+  }
+  document.addEventListener('touchend', endTouch, opts);
+  document.addEventListener('touchcancel', endTouch, opts);
+  document.addEventListener('wheel', function() { note(true); }, opts);
   document.addEventListener('pointerdown', function(e) {
-    if (e.target === document.documentElement) note();
+    if (e.target === document.documentElement) note(true);
   }, opts);
   document.addEventListener('keydown', function(e) {
-    if (SCROLL_KEYS[e.key]) note();
+    if (SCROLL_KEYS[e.key]) note(true);
   }, opts);
 })();
 // 反馈 R7k887yaJI ③：章节无缝衔接（只在 C.seamlessChapters === true 时安装，见

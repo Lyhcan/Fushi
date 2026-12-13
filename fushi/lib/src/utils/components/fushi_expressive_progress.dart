@@ -69,6 +69,7 @@ mixin _RepeatingTicker<T extends StatefulWidget>
   Timer? _settleTimer;
   double? _lastValue;
   bool _valueMoving = false;
+  bool _lastTickerEnabled = true;
 
   Duration get tickerPeriod;
 
@@ -117,6 +118,20 @@ mixin _RepeatingTicker<T extends StatefulWidget>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final bool tickerEnabled = TickerMode.valuesOf(context).enabled;
+    if (tickerEnabled && !_lastTickerEnabled && wantsAnimation(context)) {
+      final double? value = progressValue;
+      if (value != null) {
+        _valueMoving = true;
+        _lastValue = value;
+        _settleTimer?.cancel();
+        _settleTimer = Timer(kWavyProgressFlowSettle, () {
+          _valueMoving = false;
+          if (mounted) syncTicker();
+        });
+      }
+    }
+    _lastTickerEnabled = tickerEnabled;
     syncTicker();
   }
 

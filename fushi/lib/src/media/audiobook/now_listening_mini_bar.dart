@@ -43,9 +43,45 @@ class NowListeningMiniBar extends ConsumerStatefulWidget {
 class _NowListeningMiniBarState extends ConsumerState<NowListeningMiniBar> {
   AudiobookSession? _session;
   bool _deferredSessionRebuildScheduled = false;
+  bool _tickerModeEnabled = true;
+  String? _cachedCoverPath;
+  File? _cachedCoverFile;
+  bool _coverPathChecked = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final bool enabled = TickerMode.valuesOf(context).enabled;
+    if (enabled && !_tickerModeEnabled && _cachedCoverFile == null) {
+      // 回到首页重新可见时，仅在之前未命中过封面时允许重查一次磁盘。
+      _coverPathChecked = false;
+    }
+    _tickerModeEnabled = enabled;
+  }
+
+  File? _resolveCoverFile(String? coverPath) {
+    if (coverPath == null) {
+      _cachedCoverPath = null;
+      _cachedCoverFile = null;
+      _coverPathChecked = true;
+      return null;
+    }
+    if (_coverPathChecked && _cachedCoverPath == coverPath) {
+      return _cachedCoverFile;
+    }
+    _cachedCoverPath = coverPath;
+    _coverPathChecked = true;
+    final File candidate = File(coverPath);
+    _cachedCoverFile = candidate.existsSync() ? candidate : null;
+    return _cachedCoverFile;
+  }
 
   void _onSessionChanged() {
     if (!mounted) return;
+    final AudiobookSession? session = _session;
+    final bool stopped =
+        session == null || session.book == null || session.controller == null;
+    if (!_tickerModeEnabled && !stopped) return;
     if (SchedulerBinding.instance.schedulerPhase == SchedulerPhase.idle) {
       setState(() {});
       return;
@@ -94,9 +130,7 @@ class _NowListeningMiniBarState extends ConsumerState<NowListeningMiniBar> {
     final AudioCue? cue = controller.displayCueForFloatingLyric;
     final String cueText = cue?.text.trim() ?? '';
     final String? coverPath = book.coverPath;
-    final File? coverFile = coverPath != null && File(coverPath).existsSync()
-        ? File(coverPath)
-        : null;
+    final File? coverFile = _resolveCoverFile(coverPath);
 
     // 外壳与音乐迷你条共用 [FushiNowPlayingBar]（封面取色色块 + 出血书名大字 +
     // 圆环波浪进度 + 形变播放键）；本条只接有声书会话：书名 / 当前句、全书进度、

@@ -2501,11 +2501,14 @@ class _FushiChromeRevealState extends State<FushiChromeReveal>
         }
         return Offstage(
           offstage: hidden,
-          child: IgnorePointer(
-            ignoring: !widget.visible,
-            child: ExcludeSemantics(
-              excluding: !widget.visible,
-              child: fushiChromeFade(context, opacity, moved),
+          child: TickerMode(
+            enabled: !hidden,
+            child: IgnorePointer(
+              ignoring: !widget.visible,
+              child: ExcludeSemantics(
+                excluding: !widget.visible,
+                child: fushiChromeFade(context, opacity, moved),
+              ),
             ),
           ),
         );

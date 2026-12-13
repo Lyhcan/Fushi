@@ -375,4 +375,51 @@ void main() {
       expect(c.withValues(alpha: 1), sel);
     },
   );
+
+  testWidgets(
+    'FushiChromeReveal keeps TickerMode enabled during exit and disables when offstage',
+    (WidgetTester tester) async {
+      bool? capturedTickerEnabled;
+
+      Widget buildReveal({required bool visible}) => _host(
+        FushiChromeReveal(
+          visible: visible,
+          from: AxisDirection.down,
+          child: Builder(
+            builder: (BuildContext context) {
+              capturedTickerEnabled = TickerMode.valuesOf(context).enabled;
+              return const SizedBox(width: 48, height: 48);
+            },
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(buildReveal(visible: true));
+      await tester.pumpAndSettle();
+      expect(capturedTickerEnabled, isTrue);
+
+      final Finder revealOffstage = find.descendant(
+        of: find.byType(FushiChromeReveal),
+        matching: find.byType(Offstage),
+      );
+      await tester.pumpWidget(buildReveal(visible: false));
+      // During exit animation (before settling offstage), TickerMode stays true.
+      await tester.pump(const Duration(milliseconds: 16));
+      final Offstage midOffstage = tester.widget<Offstage>(revealOffstage);
+      expect(midOffstage.offstage, isFalse);
+      expect(capturedTickerEnabled, isTrue);
+
+      // Once exit finishes, Offstage is true and TickerMode is muted.
+      await tester.pumpAndSettle();
+      final Offstage hiddenOffstage = tester.widget<Offstage>(revealOffstage);
+      expect(hiddenOffstage.offstage, isTrue);
+      expect(capturedTickerEnabled, isFalse);
+
+      // Reopening immediately un-mutes TickerMode on the first frame.
+      await tester.pumpWidget(buildReveal(visible: true));
+      final Offstage reopenedOffstage = tester.widget<Offstage>(revealOffstage);
+      expect(reopenedOffstage.offstage, isFalse);
+      expect(capturedTickerEnabled, isTrue);
+    },
+  );
 }

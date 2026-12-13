@@ -674,6 +674,7 @@ final String kSeamlessChaptersInstallJs =
     // 收藏 / 搜索 / 句音频 / 选区 / 跳转落点都是挂在旧活动章节点上的 Range；节点即将搬进
     // shadow 宿主，注册表整份清掉，Dart 收到晋升后按新章重新下发。
     if (window.__fushiCssHighlightsSupported && window.CSS && CSS.highlights) CSS.highlights.clear();
+    if (typeof window.__fushiInvalidateMediaCache === 'function') window.__fushiInvalidateMediaCache();
     r.clearImageLateAnchor();
     r._setRestoreCharAnchor(null);
   }

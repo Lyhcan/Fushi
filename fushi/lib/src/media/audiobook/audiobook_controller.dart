@@ -223,6 +223,9 @@ class AudiobookPlayerController extends ChangeNotifier {
   /// 是同一个列表对象：两者都只读，排一次就够。
   List<AudioCue> _playbackOrderedCues = const <AudioCue>[];
 
+  Map<int, List<AudioCue>> _chapterCuesByFile = const <int, List<AudioCue>>{};
+  Map<int, List<int>> _chapterCueIndicesByFile = const <int, List<int>>{};
+
   /// [_chapterCues] 是由哪一个列表对象、在它多长的时候排出来的。reader 每装一章
   /// 文档都把同一份整书 cue 再灌一遍；列表对象与长度都没变时不必再复制、再排序
   /// （[setChapterCues]）。只认「对象 + 长度」：调用方要换成员就传新列表。
@@ -235,6 +238,10 @@ class AudiobookPlayerController extends ChangeNotifier {
   /// 全书 cue（供收藏句子跨章匹配），setAllBookCues 设定。
   List<AudioCue> _allBookCues = [];
   Map<int, int> _allBookCueIdToIndex = {};
+  Map<int, _AllBookFileSlice> _allBookSlicesByFile =
+      const <int, _AllBookFileSlice>{};
+  int _playbackFileCursor = -1;
+  int _playbackFileCursorFileIndex = -1;
 
   /// [_allBookCues] / [_allBookCueIdToIndex] 的来源列表对象与当时的长度，口径同
   /// [_chapterCuesSource]（[setAllBookCues]）。
@@ -273,13 +280,84 @@ class AudiobookPlayerController extends ChangeNotifier {
     if (_allBookCues.isEmpty) return _currentCue;
     final ({int fileIndex, int positionMs}) at = _effectiveFilePosition;
     final int effectiveMs = (at.positionMs - delayMs.value).clamp(0, 1 << 30);
-    final int idx = _allBookIndexAt(
-      cues: _allBookCues,
+    final int idx = _lookupAllBookIndex(
       audioFileIndex: at.fileIndex,
       effectiveMs: effectiveMs,
+      updateCursor: false,
     );
     return idx >= 0 ? _allBookCues[idx] : _currentCue;
   }
+
+  /// 按当前音频文件索引快速查找整书 cue 下标：单调且不重叠时走 O(1) 游标 +
+  /// O(log N) 二分，若外部对齐存在乱序/重叠则自动回退 [_allBookIndexAt] 保证
+  /// 结果 100% 等价。
+  int _lookupAllBookIndex({
+    required int audioFileIndex,
+    required int effectiveMs,
+    required bool updateCursor,
+  }) {
+    final _AllBookFileSlice? slice = _allBookSlicesByFile[audioFileIndex];
+    if (slice == null) return -1;
+    if (!slice.monotonicStrict) {
+      return _allBookIndexAt(
+        cues: _allBookCues,
+        audioFileIndex: audioFileIndex,
+        effectiveMs: effectiveMs,
+      );
+    }
+    final List<AudioCue> cues = slice.cues;
+    final int n = cues.length;
+    if (n == 0) return -1;
+    int pos = -1;
+    if (_playbackFileCursorFileIndex == audioFileIndex &&
+        _playbackFileCursor >= 0 &&
+        _playbackFileCursor < n &&
+        effectiveMs >= cues[_playbackFileCursor].startMs) {
+      final int cur = _playbackFileCursor;
+      if (cur + 1 >= n || effectiveMs < cues[cur + 1].startMs) {
+        pos = cur;
+      } else if (cur + 2 >= n || effectiveMs < cues[cur + 2].startMs) {
+        pos = cur + 1;
+      }
+    }
+    if (pos < 0 && effectiveMs >= cues[0].startMs) {
+      int lo = 0;
+      int hi = n;
+      while (lo < hi) {
+        final int mid = (lo + hi) >> 1;
+        if (cues[mid].startMs <= effectiveMs) {
+          lo = mid + 1;
+        } else {
+          hi = mid;
+        }
+      }
+      pos = lo - 1;
+    }
+    if (updateCursor) {
+      _playbackFileCursorFileIndex = audioFileIndex;
+      _playbackFileCursor = pos;
+    }
+    return pos >= 0 ? slice.originalIndices[pos] : -1;
+  }
+
+  @visibleForTesting
+  int debugResolveAllBookIndexForTesting(int audioFileIndex, int effectiveMs) =>
+      _lookupAllBookIndex(
+        audioFileIndex: audioFileIndex,
+        effectiveMs: effectiveMs,
+        updateCursor: true,
+      );
+
+  @visibleForTesting
+  static int debugAllBookIndexAtSlow({
+    required List<AudioCue> cues,
+    required int audioFileIndex,
+    required int effectiveMs,
+  }) => _allBookIndexAt(
+    cues: cues,
+    audioFileIndex: audioFileIndex,
+    effectiveMs: effectiveMs,
+  );
 
   /// 整书 cue 里「此刻在播」的那条的下标：命中区间的那条；落在句间静音里取最近一条
   /// 已开始的（保持上一句，不闪）；本文件里还没有任何一句开始为 -1。
@@ -317,10 +395,10 @@ class AudiobookPlayerController extends ChangeNotifier {
   /// 每 tick 更新 [_playbackAllBookIdx]；返回它是否换了句。
   bool _trackPlaybackCue(int posMs) {
     if (_allBookCues.isEmpty) return false;
-    final int idx = _allBookIndexAt(
-      cues: _allBookCues,
+    final int idx = _lookupAllBookIndex(
       audioFileIndex: _player.currentIndex ?? 0,
       effectiveMs: (posMs - delayMs.value).clamp(0, 1 << 30),
+      updateCursor: true,
     );
     if (idx < 0 || idx == _playbackAllBookIdx) return false;
     _playbackAllBookIdx = idx;
@@ -363,7 +441,11 @@ class AudiobookPlayerController extends ChangeNotifier {
     final List<AudioCue> fileCues = _chapterCuesForAudioFile(at.fileIndex);
     if (fileCues.isEmpty) return _currentCue;
     final int effectiveMs = (at.positionMs - delayMs.value).clamp(0, 1 << 30);
-    return _displayCueFor(cues: fileCues, effectiveMs: effectiveMs);
+    return _displayCueFor(
+      cues: fileCues,
+      effectiveMs: effectiveMs,
+      assumedSorted: true,
+    );
   }
 
   /// [displayCueForFloatingLyric] 的纯决策（与 [_nextCueIndex]/[_prevCueIndex]
@@ -372,6 +454,7 @@ class AudiobookPlayerController extends ChangeNotifier {
   static AudioCue? _displayCueFor({
     required List<AudioCue> cues,
     required int effectiveMs,
+    bool assumedSorted = false,
   }) {
     if (cues.isEmpty) return null;
     final int idx = JsonAlignmentParser.findCueIndex(
@@ -382,6 +465,19 @@ class AudiobookPlayerController extends ChangeNotifier {
     if (idx >= 0) return cues[idx];
     // idx<0：早于首句 / 句间 gap / 晚于末句。取「下一条 startMs 严格大于当前
     // 位置」的 cue（早于首句时即首句 index 0）；无下一条（晚于末句）→ 末句。
+    if (assumedSorted) {
+      int lo = 0;
+      int hi = cues.length;
+      while (lo < hi) {
+        final int mid = (lo + hi) >> 1;
+        if (cues[mid].startMs > effectiveMs) {
+          hi = mid;
+        } else {
+          lo = mid + 1;
+        }
+      }
+      return lo < cues.length ? cues[lo] : cues.last;
+    }
     for (final AudioCue cue in cues) {
       if (cue.startMs > effectiveMs) return cue;
     }
@@ -1493,10 +1589,13 @@ class AudiobookPlayerController extends ChangeNotifier {
 
   // ── 进度持久化 ─────────────────────────────────────────────────────────────
 
-  /// 上次写入时位置对应的**整秒下标**（对齐上游 SasayakiPlayer.tick 的
-  /// `Int(seconds.rounded(.down)) != lastUpdate` 语义：只要秒变了就存）。
+  /// 周期保存播放位置的时间分桶宽度（毫秒）：3 秒一次既避免每秒刷 SQLite 争抢
+  /// 主线程，又通过 [flushPosition] / 暂停 / 停止路径保证关键节点立即落库。
+  static const int kPeriodicPositionSaveIntervalMs = 3000;
+
+  /// 上次写入时位置对应的时间桶（`posMs ~/ kPeriodicPositionSaveIntervalMs`）。
   /// -1 表示从未保存过。
-  int _lastSavedWholeSec = -1;
+  int _lastSavedBucket = -1;
 
   /// 播放位置写入回调。调用方在 attach 时装入，一般实现为写 Drift database
   /// preferences。返回写库 Future，让 [flushPosition] 能 await 到真正落库
@@ -1532,11 +1631,11 @@ class AudiobookPlayerController extends ChangeNotifier {
     final String? uid = _audiobook?.bookKey;
     if (uid == null) return;
     final int posMs = globalPosition.inMilliseconds;
-    final int wholeSec = posMs ~/ 1000;
-    if (!force && wholeSec == _lastSavedWholeSec) {
+    final int bucket = posMs ~/ kPeriodicPositionSaveIntervalMs;
+    if (!force && bucket == _lastSavedBucket) {
       return;
     }
-    _lastSavedWholeSec = wholeSec;
+    _lastSavedBucket = bucket;
     unawaited(
       _enqueuePositionWrite(uid, posMs).catchError((
         Object error,
@@ -1565,7 +1664,7 @@ class AudiobookPlayerController extends ChangeNotifier {
       return;
     }
     final int posMs = globalPosition.inMilliseconds;
-    _lastSavedWholeSec = posMs ~/ 1000;
+    _lastSavedBucket = posMs ~/ kPeriodicPositionSaveIntervalMs;
     await _enqueuePositionWrite(uid, posMs);
   }
 
@@ -1593,8 +1692,17 @@ class AudiobookPlayerController extends ChangeNotifier {
     if (!sameList) {
       final List<AudioCue> ordered = List<AudioCue>.from(cues)
         ..sort(playbackOrder);
+      final Map<int, List<AudioCue>> byFile = <int, List<AudioCue>>{};
+      final Map<int, List<int>> indicesByFile = <int, List<int>>{};
+      for (int i = 0; i < ordered.length; i++) {
+        final AudioCue cue = ordered[i];
+        (byFile[cue.audioFileIndex] ??= <AudioCue>[]).add(cue);
+        (indicesByFile[cue.audioFileIndex] ??= <int>[]).add(i);
+      }
       _chapterCues = ordered;
       _playbackOrderedCues = ordered;
+      _chapterCuesByFile = byFile;
+      _chapterCueIndicesByFile = indicesByFile;
       _chapterCuesSource = cues;
       _chapterCuesSourceLength = cues.length;
     }
@@ -1656,15 +1764,42 @@ class AudiobookPlayerController extends ChangeNotifier {
     if (!sameList) {
       final List<AudioCue> copy = List<AudioCue>.from(cues);
       final Map<int, int> rebuilt = <int, int>{};
+      final Map<int, _AllBookFileSlice> slices = <int, _AllBookFileSlice>{};
+      final Map<int, List<AudioCue>> rawCuesByFile = <int, List<AudioCue>>{};
+      final Map<int, List<int>> rawIdxByFile = <int, List<int>>{};
       for (int i = 0; i < copy.length; i++) {
-        final int? id = copy[i].id;
+        final AudioCue cue = copy[i];
+        final int? id = cue.id;
         if (id != null) rebuilt[id] = i;
+        (rawCuesByFile[cue.audioFileIndex] ??= <AudioCue>[]).add(cue);
+        (rawIdxByFile[cue.audioFileIndex] ??= <int>[]).add(i);
+      }
+      for (final MapEntry<int, List<AudioCue>> entry in rawCuesByFile.entries) {
+        final List<AudioCue> fileCues = entry.value;
+        bool monotonicStrict = fileCues.isEmpty || fileCues[0].startMs >= 0;
+        for (int j = 1; j < fileCues.length && monotonicStrict; j++) {
+          final AudioCue prev = fileCues[j - 1];
+          final AudioCue cur = fileCues[j];
+          if (cur.startMs < 0 ||
+              prev.startMs >= cur.startMs ||
+              prev.endMs > cur.startMs) {
+            monotonicStrict = false;
+          }
+        }
+        slices[entry.key] = _AllBookFileSlice(
+          cues: fileCues,
+          originalIndices: rawIdxByFile[entry.key]!,
+          monotonicStrict: monotonicStrict,
+        );
       }
       _allBookCues = copy;
       _allBookCueIdToIndex = rebuilt;
+      _allBookSlicesByFile = slices;
       _allBookCuesSource = cues;
       _allBookCuesSourceLength = cues.length;
     }
+    _playbackFileCursor = -1;
+    _playbackFileCursorFileIndex = -1;
     final Map<int, int> idMap = _allBookCueIdToIndex;
     // 播放所在句按身份映射进新列表（BUG-4202）。reader 每装一章都重灌同一份整书
     // cue，跨章过渡期间（[_chapterTransition] 仍竖着）装章正好落在这里：旧码直接置
@@ -2566,7 +2701,11 @@ class AudiobookPlayerController extends ChangeNotifier {
     );
     final AudioCue? display = idx >= 0
         ? fileCues[idx]
-        : _displayCueFor(cues: fileCues, effectiveMs: effectiveMs);
+        : _displayCueFor(
+            cues: fileCues,
+            effectiveMs: effectiveMs,
+            assumedSorted: true,
+          );
     final AudioCue? previousDisplay = _lastDisplayCue;
     final bool displayChanged =
         display != null &&
@@ -2579,7 +2718,9 @@ class AudiobookPlayerController extends ChangeNotifier {
       return;
     }
     final AudioCue cue = fileCues[idx];
-    final int chapterIdx = _chapterCues.indexOf(cue);
+    final int chapterIdx =
+        _chapterCueIndicesByFile[audioFileIndex]?[idx] ??
+        _chapterCues.indexOf(cue);
     if (chapterIdx == _currentCueIndex) {
       // cue 未变但 reader 章可能仍不同步（BUG-069）：skipToCue 跨章时会预置
       // _currentCueIndex 到目标 cue，但其 _maybeEmitCrossChapter 可能因
@@ -3195,9 +3336,7 @@ class AudiobookPlayerController extends ChangeNotifier {
   }
 
   List<AudioCue> _chapterCuesForAudioFile(int audioFileIndex) {
-    return _chapterCues
-        .where((AudioCue cue) => cue.audioFileIndex == audioFileIndex)
-        .toList();
+    return _chapterCuesByFile[audioFileIndex] ?? const <AudioCue>[];
   }
 
   static int? _positionMsForCue({
@@ -3593,7 +3732,7 @@ class AudiobookPlayerController extends ChangeNotifier {
     Future<void>? pendingWrite;
     _stopSampledGlobalMs = sampledPosMs;
     if (uid != null && sampledPosMs != null) {
-      _lastSavedWholeSec = sampledPosMs ~/ 1000;
+      _lastSavedBucket = sampledPosMs ~/ kPeriodicPositionSaveIntervalMs;
       pendingWrite = _enqueuePositionWrite(uid, sampledPosMs);
     }
 
@@ -3655,7 +3794,7 @@ class AudiobookPlayerController extends ChangeNotifier {
       next,
     );
     _stopSampledGlobalMs = rebased;
-    _lastSavedWholeSec = rebased ~/ 1000;
+    _lastSavedBucket = rebased ~/ kPeriodicPositionSaveIntervalMs;
     await _enqueuePositionWrite(uid, rebased);
   }
 
@@ -3866,4 +4005,17 @@ enum ActivationRestoreTick { transient, unreachable, landed }
 /// notify 是 protected，包一层只露一个 [fire]）。
 class _DisplayCueSignal extends ChangeNotifier {
   void fire() => notifyListeners();
+}
+
+/// 按 `audioFileIndex` 预拆分的整书 cue 索引切片，供 O(1)/O(log N) 定位与非单调回退。
+class _AllBookFileSlice {
+  const _AllBookFileSlice({
+    required this.cues,
+    required this.originalIndices,
+    required this.monotonicStrict,
+  });
+
+  final List<AudioCue> cues;
+  final List<int> originalIndices;
+  final bool monotonicStrict;
 }
