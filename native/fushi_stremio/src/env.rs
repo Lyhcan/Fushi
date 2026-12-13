@@ -12,6 +12,11 @@ use stremio_core::{
 use url::Url;
 
 pub struct Host;
+#[cfg(test)]
+tokio::task_local! {
+    pub static FIXTURE: fn(&http::Uri, serde_json::Value) -> serde_json::Value;
+}
+
 tokio::task_local! {pub static HTTP: reqwest::Client;}
 
 pub fn client() -> crate::Result<reqwest::Client> {
@@ -40,6 +45,12 @@ impl Env for Host {
     ) -> TryEnvFuture<O> {
         Box::pin(async move {
             let (parts, body) = request.into_parts();
+            #[cfg(test)]
+            if let Ok(value) =
+                FIXTURE.try_with(|f| f(&parts.uri, serde_json::to_value(&body).unwrap()))
+            {
+                return serde_json::from_value(value).map_err(|_| EnvError::Serde("fixture".into()));
+            }
             let failure = || EnvError::Fetch("network".into());
             let url = Url::parse(&parts.uri.to_string()).map_err(|_| failure())?;
             if !valid_url(&url) {

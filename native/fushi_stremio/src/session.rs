@@ -14,7 +14,7 @@ use stremio_core::{
         addon::{Descriptor, ExtraValue, ResourcePath, ResourceResponse},
         api::{
             APIRequest, AddonAction, AuthRequest, AuthResponse, CollectionResponse,
-            DatastoreCommand, DatastoreRequest, FetchRequestParams, LibraryItemsResponse,
+            DatastoreCommand, DatastoreRequest, FetchRequestParams, LibraryItemModified,
             SuccessResponse, fetch_api,
         },
         library::{LibraryBucket, LibraryItem},
@@ -123,15 +123,31 @@ impl Session {
             "install" | "uninstall" => self.edit_addons(req, op == "install").await,
             "sync" => {
                 if let Some(key) = self.key.clone() {
-                    let remote: LibraryItemsResponse = datastore(
-                        &key,
-                        DatastoreCommand::Get {
-                            ids: vec![],
-                            all: true,
-                        },
-                    )
-                    .await?;
-                    self.reconcile(remote.0);
+                    // Like Core's Ctx, pull only new/changed items. Keep tombstones
+                    // for conflict checks and never interpret malformed rows as deletion.
+                    let meta: Vec<LibraryItemModified> =
+                        datastore(&key, DatastoreCommand::Meta).await?;
+                    let ids: Vec<_> = meta
+                        .into_iter()
+                        .filter_map(|LibraryItemModified(id, mtime)| {
+                            let known = self.library.items.get(&id);
+                            (known.is_none_or(|i| {
+                                i.mtime.timestamp_millis() < mtime.timestamp_millis()
+                            }) || self.dirty.contains_key(&id))
+                            .then_some(id)
+                        })
+                        .collect();
+                    for batch in ids.chunks(100) {
+                        let rows: Vec<LibraryItem> = datastore(
+                            &key,
+                            DatastoreCommand::Get {
+                                ids: batch.to_vec(),
+                                all: false,
+                            },
+                        )
+                        .await?;
+                        self.reconcile(rows);
+                    }
                     self.flush(&key).await?;
                 }
                 Ok(self.library_view())
@@ -140,11 +156,23 @@ impl Session {
             "flush" => {
                 if let Some(key) = self.key.clone() {
                     if !self.dirty.is_empty() {
-                        let ids = self.dirty.keys().cloned().collect();
-                        let remote: Vec<LibraryItem> =
-                            datastore(&key, DatastoreCommand::Get { ids, all: false }).await?;
+                        let ids: Vec<_> = self.dirty.keys().cloned().collect();
+                        let remote: Vec<LibraryItem> = datastore(
+                            &key,
+                            DatastoreCommand::Get {
+                                ids: ids.clone(),
+                                all: false,
+                            },
+                        )
+                        .await?;
                         self.reconcile(remote);
                         self.flush(&key).await?;
+                        let changes: Vec<_> = ids
+                            .iter()
+                            .filter_map(|id| self.library.items.get(id))
+                            .map(entry)
+                            .collect();
+                        return Ok(json!({"changes":changes,"pending":[]}));
                     }
                 }
                 Ok(self.library_view())
@@ -155,13 +183,22 @@ impl Session {
     }
 
     fn snapshot(&self) -> Value {
-        let addons:Vec<_>=self.addons.iter().enumerate().map(|(index,d)|{
-        let catalogs:Vec<_>=d.manifest.catalogs.iter().map(|c|{
-            let extras:Vec<_>=c.extra.iter().map(|p|json!({"name":p.name,"required":p.is_required,"options":p.options})).collect();
-            json!({"type":c.r#type,"name":c.name,"id":c.id,"extras":extras})
-        }).collect();
-        json!({"index":index,"revision":self.revision,"id":d.manifest.id,"name":d.manifest.name,"protected":d.flags.protected,"catalogs":catalogs})
-    }).collect();
+        let mut addons = vec![];
+        for (index, d) in self.addons.iter().enumerate() {
+            let mut catalogs = vec![];
+            for c in &d.manifest.catalogs {
+                let extras: Vec<_> = c
+                    .extra
+                    .iter()
+                    .map(|p| json!({"name":p.name,"required":p.is_required,"options":p.options}))
+                    .collect();
+                catalogs.push(json!({"type":c.r#type,"name":c.name,"id":c.id,"extras":extras}));
+            }
+            addons.push(json!({
+                "index":index,"revision":self.revision,"id":d.manifest.id,
+                "name":d.manifest.name,"protected":d.flags.protected,"catalogs":catalogs
+            }));
+        }
         json!({"addons":addons})
     }
 
@@ -237,6 +274,16 @@ impl Session {
                         name: k.into(),
                         value: s.into(),
                     })
+                }
+            }
+            if let Some(filters) = r["filters"].as_object() {
+                for (name, value) in filters {
+                    if let Some(value) = value.as_str() {
+                        path.extra.push(ExtraValue {
+                            name: name.clone(),
+                            value: value.into(),
+                        });
+                    }
                 }
             }
             path
@@ -374,7 +421,7 @@ impl Session {
             if self
                 .dirty
                 .get(&item.id)
-                .is_some_and(|old| old.mtime <= item.mtime)
+                .is_some_and(|old| old.mtime.timestamp_millis() <= item.mtime.timestamp_millis())
             {
                 self.dirty.remove(&item.id);
             }
@@ -483,5 +530,90 @@ mod tests {
             Err("cancelled")
         );
         assert_eq!(worker.run(b"bad"), Err("invalid"));
+    }
+}
+
+#[cfg(test)]
+mod protocol {
+    use super::*;
+    use crate::env::FIXTURE;
+
+    // All transport is intercepted inside Env, after official Core request
+    // serialization. No user credentials or external requests in tests.
+    fn fixture(uri: &http::Uri, body: Value) -> Value {
+        let manifest = json!({"id":"org.example.media","name":"Example","version":"1.0.0",
+            "types":["anime"],"resources":["catalog","meta","stream","subtitles"],
+            "catalogs":[{"type":"anime","id":"shows","extra":[{"name":"genre","options":["Drama"]},{"name":"search"},{"name":"skip"}]}]});
+        let stamp = "2026-01-01T00:00:00Z";
+        let preview = json!({"type":"anime","id":"show","name":"Show"});
+        if uri.host() == Some("api.strem.io") {
+            let result = match uri.path() {
+                "/api/login" => json!({"authKey":"fixture","user":{
+                    "_id":"sample","email":"sample@example.org","lastModified":stamp,"dateRegistered":stamp,
+                    "gdpr_consent":{"tos":true,"privacy":true,"marketing":false}
+                }}),
+                "/api/addonCollectionGet" => {
+                    json!({"addons":[{"manifest":manifest,"transportUrl":"https://provider.example/manifest.json"}],"lastModified":stamp})
+                }
+                "/api/addonCollectionSet" => {
+                    assert!(body["addons"].is_array());
+                    json!({"success":true})
+                }
+                "/api/datastoreMeta" | "/api/datastoreGet" => json!([]),
+                "/api/datastorePut" => {
+                    assert_eq!(body["collection"], "libraryItem");
+                    assert_eq!(body["changes"][0]["state"]["video_id"], "episode");
+                    json!({"success":true})
+                }
+                "/api/logout" => json!({"success":true}),
+                _ => panic!("unexpected API route"),
+            };
+            return json!({"result":result});
+        }
+        assert!(body.is_null());
+        match uri.path() {
+            "/manifest.json" => manifest,
+            "/catalog/anime/shows/genre=Drama&skip=5.json"
+            | "/catalog/anime/shows/search=Show.json" => json!({"metas":[preview]}),
+            "/meta/anime/show.json" => {
+                json!({"meta":{"type":"anime","id":"show","name":"Show","videos":[{"id":"episode","title":"First","season":1,"episode":1}]}})
+            }
+            "/stream/anime/episode.json" => {
+                json!({"streams":[{"url":"https://media.example/clip.mp4","behaviorHints":{"proxyHeaders":{"request":{"Referer":"https://media.example/"}}}}]})
+            }
+            "/subtitles/anime/episode.json" => {
+                json!({"subtitles":[{"id":"track","lang":"eng","url":"https://media.example/track.srt"}]})
+            }
+            path => panic!("unexpected fixture route {path}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn account_to_playback_round_trip() {
+        FIXTURE.scope(fixture,async{
+            let mut s=Session::default();
+            let auth=s.dispatch("login",&json!({"email":"sample@example.org","password":"fixture"})).await.unwrap();
+            s.dispatch("restore",&auth).await.unwrap();
+            let addons=s.dispatch("addons",&Value::Null).await.unwrap();
+            assert_eq!(addons["addons"][0]["catalogs"][0]["type"],"anime");
+            s.dispatch("sync",&Value::Null).await.unwrap();
+            let page=s.dispatch("browse",&json!({"revision":s.revision,"index":0,"type":"anime","id":"shows","genre":"Drama","skip":"5"})).await.unwrap();
+            assert_eq!(page,s.dispatch("search",&json!({"search":"Show"})).await.unwrap());
+            let details=s.dispatch("meta",&page[0]).await.unwrap();
+            assert_eq!(details["videos"][0]["id"],"episode");
+            let video=json!({"type":"anime","id":"episode"});
+            let streams=s.dispatch("streams",&video).await.unwrap();
+            assert_eq!(streams[0]["behaviorHints"]["proxyHeaders"]["request"]["Referer"],"https://media.example/");
+            assert_eq!(s.dispatch("subtitles",&video).await.unwrap()[0]["lang"],"eng");
+            let changed=s.change(&json!({"item":page[0],"video":"episode","position":12000,"duration":30000})).unwrap();
+            let mut restored=Session::default();
+            restored.dispatch("restore",&json!({"key":auth["key"],"pending":changed["pending"]})).await.unwrap();
+            let flushed=restored.dispatch("flush",&Value::Null).await.unwrap();
+            assert_eq!(flushed["changes"][0]["position"],12000);
+            assert!(restored.dirty.is_empty());
+            s.dispatch("uninstall",&addons["addons"][0]).await.unwrap();
+            s.dispatch("logout",&Value::Null).await.unwrap();
+            assert!(s.key.is_none()&&s.library.items.is_empty());
+        }).await;
     }
 }

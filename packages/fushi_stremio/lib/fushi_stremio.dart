@@ -39,7 +39,8 @@ final class StremioClient {
   final _entries = <String, LibraryEntry>{};
   List<StremioAddon> get addons => _addons;
   List<StremioCatalog> get catalogs => _catalogs;
-  List<LibraryEntry> get library => List.unmodifiable(
+  List<LibraryEntry>? _sorted;
+  List<LibraryEntry> get library => _sorted ??= List.unmodifiable(
     _entries.values.toList()
       ..sort((a, b) => b.updatedAtMs.compareTo(a.updatedAtMs)),
   );
@@ -126,7 +127,7 @@ final class StremioClient {
   }
 
   Future<void> initialize() => _schedule('initialize', () async {
-    if (_ready) return;
+    if (_ready) return _sync();
     _Json record;
     try {
       final saved = await _vault.read();
@@ -166,6 +167,7 @@ final class StremioClient {
         _key = response['key'] as String;
         _pending = const [];
         _entries.clear();
+        _sorted = null;
         _apply({});
         try {
           await _save();
@@ -177,9 +179,11 @@ final class StremioClient {
       });
 
   Future<void> _reset() async {
+    _lastPush = null;
     _key = null;
     _pending = const [];
     _entries.clear();
+    _sorted = null;
     _apply(await _bridge.invoke({'op': 'restore'}));
     await _save();
   }
@@ -203,8 +207,9 @@ final class StremioClient {
 
   Future<void> _updateLibrary(String op) async {
     final response = await _bridge.invoke({'op': op}) as _Json;
-    _entries.clear();
-    for (final row in _rows(response['library'])) {
+    if (response.containsKey('library')) _entries.clear();
+    _sorted = null;
+    for (final row in _rows(response['changes'] ?? response['library'])) {
       final entry = LibraryEntry._(row);
       _entries[entry.item.id] = entry;
     }
@@ -256,7 +261,13 @@ final class StremioClient {
     int skip = 0,
     Map<String, String> filters = const {},
   }) {
-    if (skip < 0 || (skip > 0 && !catalog.paginated))
+    if (skip < 0 ||
+        (skip > 0 && !catalog.paginated) ||
+        filters.keys.any(
+          (key) =>
+              const {'skip', 'genre', 'search'}.contains(key) ||
+              !catalog.filters.containsKey(key),
+        ))
       return Future.error(const StremioException('filter'));
     return _read(
       'browse',
@@ -325,6 +336,7 @@ final class StremioClient {
                   ...fields,
                 })
                 as _Json;
+        _sorted = null;
         _entries[item.id] = LibraryEntry._(response['entry']);
         _pending = response['pending'];
         if (pendingSync) await _save();
@@ -347,9 +359,11 @@ final class StremioClient {
     cancel();
     await _tail;
     await _bridge.close();
+    _lastPush = null;
     _key = null;
     _pending = const [];
     _entries.clear();
+    _sorted = null;
     _apply({});
     await _events.close();
   }
