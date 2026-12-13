@@ -65,6 +65,7 @@ impl Drop for ActiveJob {
 pub struct Session {
     key: Option<AuthKey>,
     addons: Vec<Descriptor>,
+    disabled_addons: HashSet<String>,
     library: LibraryBucket,
     library_loaded: bool,
     dirty: HashMap<String, LibraryItem>,
@@ -120,6 +121,10 @@ impl Session {
         id
     }
 
+    fn is_addon_disabled(&self, d: &Descriptor) -> bool {
+        self.disabled_addons.contains(&addon_key(d))
+    }
+
     pub async fn dispatch(&mut self, op: &str, req: &Value) -> Result<Value> {
         match op {
             "restore" => {
@@ -131,6 +136,11 @@ impl Session {
                     .as_str()
                     .and_then(sanitize_accept_language)
                     .or_else(|| self.accept_language.clone());
+                let disabled_addons = if req["disabledAddons"].is_null() {
+                    self.disabled_addons.clone()
+                } else {
+                    parse_disabled_keys(&req["disabledAddons"])?
+                };
                 let pending = if key.is_some() && !req["pending"].is_null() {
                     serde_json::from_value::<Vec<LibraryItem>>(req["pending"].clone())
                         .map_err(|_| "storage")?
@@ -139,6 +149,7 @@ impl Session {
                 };
                 *self = Self {
                     key,
+                    disabled_addons,
                     revision: self.revision + 1,
                     accept_language,
                     next_job: self.next_job,
@@ -170,6 +181,7 @@ impl Session {
                 })?;
                 *self = Self {
                     key: Some(auth.key),
+                    disabled_addons: self.disabled_addons.clone(),
                     revision: self.revision + 1,
                     accept_language: self.accept_language.clone(),
                     next_job: self.next_job,
@@ -181,6 +193,7 @@ impl Session {
                 let key = self.key.take();
                 *self = Self {
                     addons: Profile::default().addons,
+                    disabled_addons: self.disabled_addons.clone(),
                     revision: self.revision + 1,
                     accept_language: self.accept_language.clone(),
                     next_job: self.next_job,
@@ -207,6 +220,12 @@ impl Session {
                 Ok(self.snapshot())
             }
             "install" | "uninstall" => self.edit_addons(req, op == "install").await,
+            "reorder" => self.reorder_addons(req).await,
+            "set_disabled_addons" => {
+                self.disabled_addons = parse_disabled_keys(&req["keys"])?;
+                self.revision += 1;
+                Ok(self.snapshot())
+            }
             "sync" => {
                 if let Some(key) = self.key.clone() {
                     // Like Core's Ctx, pull only new/changed items. Keep tombstones
@@ -302,10 +321,16 @@ impl Session {
             addons.push(json!({
                 "index": index,
                 "revision": self.revision,
+                "key": addon_key(d),
                 "id": d.manifest.id,
                 "name": d.manifest.name,
+                "version": d.manifest.version.to_string(),
+                "description": d.manifest.description,
                 "protected": d.flags.protected,
                 "usable": usable,
+                "configurable": d.manifest.behavior_hints.configurable,
+                "configureUrl": configure_url_for(d),
+                "disabled": self.is_addon_disabled(d),
                 "resources": resources,
                 "catalogs": catalogs,
             }));
@@ -363,6 +388,51 @@ impl Session {
         Ok(self.snapshot())
     }
 
+    async fn reorder_addons(&mut self, req: &Value) -> Result<Value> {
+        if req["revision"] != self.revision {
+            return Err("stale");
+        }
+        let arr = req["order"].as_array().ok_or("invalid")?;
+        if arr.len() != self.addons.len() || arr.is_empty() {
+            return Err("invalid");
+        }
+        let mut seen = vec![false; self.addons.len()];
+        let mut indices = Vec::with_capacity(arr.len());
+        for entry in arr {
+            let Some(idx) = entry
+                .as_u64()
+                .and_then(|v| usize::try_from(v).ok())
+                .filter(|i| *i < self.addons.len())
+            else {
+                return Err("invalid");
+            };
+            if seen[idx] {
+                return Err("invalid");
+            }
+            seen[idx] = true;
+            indices.push(idx);
+        }
+        if indices.iter().enumerate().all(|(pos, &idx)| pos == idx) {
+            return Ok(self.snapshot());
+        }
+        let next: Vec<Descriptor> = indices.iter().map(|&i| self.addons[i].clone()).collect();
+        if let Some(key) = &self.key {
+            if collection(key).await? != self.addons {
+                return Err("conflict");
+            }
+            let _: SuccessResponse = api(&APIRequest::AddonCollectionSet {
+                auth_key: key.clone(),
+                action: AddonAction::SetAddons {
+                    addons: next.clone(),
+                },
+            })
+            .await?;
+        }
+        self.addons = next;
+        self.revision += 1;
+        Ok(self.snapshot())
+    }
+
     fn index(&self, r: &Value) -> Result<usize> {
         if r["revision"] != self.revision {
             return Err("stale");
@@ -381,7 +451,7 @@ impl Session {
         let matching: Vec<&Descriptor> = self
             .addons
             .iter()
-            .filter(|d| supports_resource(&d.manifest, &path))
+            .filter(|d| !self.is_addon_disabled(d) && supports_resource(&d.manifest, &path))
             .collect();
         let mut providers = Vec::with_capacity(matching.len());
         let mut active_jobs = Vec::new();
@@ -487,6 +557,9 @@ impl Session {
         let query = field(r, "search")?;
         let mut per_addon: Vec<Vec<(String, String, String, Url)>> = Vec::new();
         for d in &self.addons {
+            if self.is_addon_disabled(d) {
+                continue;
+            }
             let Some(base) = normalize_transport_url(&d.transport_url) else {
                 continue;
             };
@@ -727,7 +800,7 @@ impl Session {
             let matching: Vec<&Descriptor> = self
                 .addons
                 .iter()
-                .filter(|d| supports_resource(&d.manifest, &p))
+                .filter(|d| !self.is_addon_disabled(d) && supports_resource(&d.manifest, &p))
                 .collect();
             let mut providers = vec![Value::Null; matching.len()];
             let mut buckets: Vec<Vec<Value>> = vec![Vec::new(); matching.len()];
@@ -831,7 +904,8 @@ impl Session {
             let mut other_urls: Vec<Url> = Vec::new();
             if let Some(origin) = origin_id {
                 for (idx, d) in self.addons.iter().enumerate() {
-                    if d.manifest.id == origin
+                    if !self.is_addon_disabled(d)
+                        && d.manifest.id == origin
                         && (supports_resource(&d.manifest, &p)
                             || has_resource_for_type(&d.manifest, "meta", ty))
                     {
@@ -846,7 +920,10 @@ impl Session {
                 }
             }
             for (idx, d) in self.addons.iter().enumerate() {
-                if !seen.contains(&idx) && supports_resource(&d.manifest, &p) {
+                if !seen.contains(&idx)
+                    && !self.is_addon_disabled(d)
+                    && supports_resource(&d.manifest, &p)
+                {
                     if let Some(base) = normalize_transport_url(&d.transport_url) {
                         if let Some(url) = build_addon_resource_url(&base, "meta", ty, id, &[]) {
                             seen.insert(idx);
@@ -857,7 +934,10 @@ impl Session {
             }
             if origin_urls.is_empty() && other_urls.is_empty() {
                 for (idx, d) in self.addons.iter().enumerate() {
-                    if !seen.contains(&idx) && has_resource_for_type(&d.manifest, "meta", ty) {
+                    if !seen.contains(&idx)
+                        && !self.is_addon_disabled(d)
+                        && has_resource_for_type(&d.manifest, "meta", ty)
+                    {
                         if let Some(base) = normalize_transport_url(&d.transport_url) {
                             if let Some(url) = build_addon_resource_url(&base, "meta", ty, id, &[]) {
                                 seen.insert(idx);
@@ -901,6 +981,9 @@ impl Session {
         if op == "search" {
             let query = field(r, "search")?;
             for d in &self.addons {
+                if self.is_addon_disabled(d) {
+                    continue;
+                }
                 let Some(base) = normalize_transport_url(&d.transport_url) else {
                     continue;
                 };
@@ -939,7 +1022,7 @@ impl Session {
             let id = field(r, "id")?;
             let p = ResourcePath::without_extra("subtitles", ty, id);
             for d in &self.addons {
-                if supports_resource(&d.manifest, &p) {
+                if !self.is_addon_disabled(d) && supports_resource(&d.manifest, &p) {
                     if let Some(base) = normalize_transport_url(&d.transport_url) {
                         if let Some(url) = build_addon_resource_url(&base, "subtitles", ty, id, &[]) {
                             jobs.push((d.manifest.id.clone(), ty.to_owned(), url));
@@ -1078,6 +1161,53 @@ impl Session {
         json!({"library":items,"pending":self.pending()})
     }
 }
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+fn addon_key(d: &Descriptor) -> String {
+    format!(
+        "{}#{:016x}",
+        d.manifest.id,
+        fnv1a_64(d.transport_url.as_str().as_bytes())
+    )
+}
+
+fn configure_url_for(d: &Descriptor) -> Option<String> {
+    if !d.manifest.behavior_hints.configurable {
+        return None;
+    }
+    let mut url = normalize_transport_url(&d.transport_url)?;
+    let path = url.path();
+    if !path.ends_with("/manifest.json") {
+        return None;
+    }
+    let next_path = format!("{}/configure", &path[..path.len() - "/manifest.json".len()]);
+    url.set_path(&next_path);
+    Some(url.into())
+}
+
+fn parse_disabled_keys(v: &Value) -> Result<HashSet<String>> {
+    let arr = v.as_array().ok_or("invalid")?;
+    let mut out = HashSet::with_capacity(arr.len().min(500));
+    for entry in arr.iter().take(500) {
+        let Some(key) = entry
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 256)
+        else {
+            return Err("invalid");
+        };
+        out.insert(key.to_owned());
+    }
+    Ok(out)
+}
+
 fn has_resource_for_type(manifest: &Manifest, resource_name: &str, ty: &str) -> bool {
     manifest
         .resources
@@ -1626,6 +1756,103 @@ mod tests {
         );
         assert_eq!(worker.run(b"bad"), Err("invalid"));
     }
+
+    #[test]
+    fn addon_key_and_configure_url_follow_safety_and_behavior_hints() {
+        let configurable: Descriptor = serde_json::from_value(json!({
+            "manifest": {
+                "id": "org.cfg.addon",
+                "name": "Configured",
+                "version": "1.0.0",
+                "types": ["movie"],
+                "resources": ["catalog"],
+                "behaviorHints": { "configurable": true }
+            },
+            "transportUrl": "stremio://addon.example/user-cfg/manifest.json"
+        }))
+        .unwrap();
+        let plain: Descriptor = serde_json::from_value(json!({
+            "manifest": {
+                "id": "org.cfg.addon",
+                "name": "Plain",
+                "version": "1.0.0",
+                "types": ["movie"],
+                "resources": ["catalog"]
+            },
+            "transportUrl": "https://addon.example/other/manifest.json"
+        }))
+        .unwrap();
+        let local_cfg: Descriptor = serde_json::from_value(json!({
+            "manifest": {
+                "id": "org.cfg.addon",
+                "name": "Local",
+                "version": "1.0.0",
+                "types": ["movie"],
+                "resources": ["catalog"],
+                "behaviorHints": { "configurable": true }
+            },
+            "transportUrl": "http://127.0.0.1:11470/manifest.json"
+        }))
+        .unwrap();
+
+        assert_eq!(
+            configure_url_for(&configurable).as_deref(),
+            Some("https://addon.example/user-cfg/configure")
+        );
+        assert_eq!(configure_url_for(&plain), None);
+        assert_eq!(configure_url_for(&local_cfg), None);
+        assert_ne!(addon_key(&configurable), addon_key(&plain));
+        assert_eq!(addon_key(&configurable), addon_key(&configurable));
+    }
+
+    #[tokio::test]
+    async fn guest_reorder_and_disable_addons_validate_and_filter() {
+        let mut s = Session::default();
+        let restored = s.dispatch("restore", &json!({})).await.unwrap();
+        let initial = restored["addons"].as_array().unwrap();
+        let len = initial.len();
+        assert!(len >= 2);
+
+        let rev = s.revision;
+        assert_eq!(
+            s.dispatch("reorder", &json!({"revision": rev + 99, "order": (0..len).collect::<Vec<_>>()}))
+                .await,
+            Err("stale")
+        );
+        assert_eq!(
+            s.dispatch("reorder", &json!({"revision": rev, "order": [0]})).await,
+            Err("invalid")
+        );
+        let mut dup = (0..len).collect::<Vec<_>>();
+        dup[1] = 0;
+        assert_eq!(
+            s.dispatch("reorder", &json!({"revision": rev, "order": dup})).await,
+            Err("invalid")
+        );
+
+        let reversed: Vec<usize> = (0..len).rev().collect();
+        let first_key = initial[0]["key"].as_str().unwrap().to_owned();
+        let last_key = initial[len - 1]["key"].as_str().unwrap().to_owned();
+        let reordered = s
+            .dispatch("reorder", &json!({"revision": rev, "order": reversed}))
+            .await
+            .unwrap();
+        let next_addons = reordered["addons"].as_array().unwrap();
+        assert_eq!(next_addons[0]["key"].as_str(), Some(last_key.as_str()));
+        assert_eq!(next_addons[len - 1]["key"].as_str(), Some(first_key.as_str()));
+        assert_ne!(s.revision, rev);
+
+        assert_eq!(
+            s.dispatch("set_disabled_addons", &json!({"keys": [""]})).await,
+            Err("invalid")
+        );
+        let disabled = s
+            .dispatch("set_disabled_addons", &json!({"keys": [last_key.clone()]}))
+            .await
+            .unwrap();
+        assert_eq!(disabled["addons"][0]["disabled"], true);
+        assert_eq!(disabled["addons"][len - 1]["disabled"], false);
+    }
 }
 
 #[cfg(test)]
@@ -2007,5 +2234,141 @@ mod protocol {
             assert_eq!(q_ev["items"][0]["id"], "custom:1");
             assert_eq!(s.dispatch("search_next", &json!({"job": q_job})).await.unwrap()["done"], true);
         }).await;
+    }
+
+    fn edit_addons_fixture(uri: &http::Uri, body: Value) -> Value {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static STEP: AtomicUsize = AtomicUsize::new(0);
+        let stamp = "2026-01-01T00:00:00Z";
+        let alpha = json!({
+            "manifest": {
+                "id": "org.alpha.one",
+                "name": "Alpha",
+                "version": "1.2.3",
+                "description": "First addon",
+                "types": ["movie"],
+                "resources": ["catalog", "stream"],
+                "catalogs": [{"type": "movie", "id": "alpha_cat", "name": "Alpha Movies", "extra": [{"name": "search"}]}],
+                "behaviorHints": {"configurable": true}
+            },
+            "transportUrl": "https://alpha.example/cfg/manifest.json"
+        });
+        let beta = json!({
+            "manifest": {
+                "id": "org.beta.two",
+                "name": "Beta",
+                "version": "2.0.0",
+                "types": ["movie"],
+                "resources": ["stream"],
+                "catalogs": []
+            },
+            "transportUrl": "https://beta.example/manifest.json"
+        });
+        if uri.host() == Some("api.strem.io") {
+            let result = match uri.path() {
+                "/api/login" => json!({"authKey":"fixture","user":{
+                    "_id":"sample","email":"sample@example.org","lastModified":stamp,"dateRegistered":stamp,
+                    "gdpr_consent":{"tos":true,"privacy":true,"marketing":false}
+                }}),
+                "/api/addonCollectionGet" => {
+                    let phase = STEP.load(Ordering::Relaxed);
+                    let addons = match phase {
+                        0 => vec![alpha.clone(), beta.clone()],
+                        1 => vec![beta.clone(), alpha.clone()],
+                        _ => vec![beta.clone()],
+                    };
+                    json!({"addons": addons, "lastModified": stamp})
+                }
+                "/api/addonCollectionSet" => {
+                    let addons = body["addons"].as_array().unwrap();
+                    assert_eq!(addons.len(), 2);
+                    assert_eq!(addons[0]["manifest"]["id"], "org.beta.two");
+                    assert_eq!(addons[1]["manifest"]["id"], "org.alpha.one");
+                    STEP.store(1, Ordering::Relaxed);
+                    json!({"success": true})
+                }
+                "/api/datastoreMeta" | "/api/datastoreGet" => json!([]),
+                _ => panic!("unexpected API route"),
+            };
+            return json!({"result": result});
+        }
+        match (uri.host(), uri.path()) {
+            (Some("alpha.example"), "/cfg/stream/movie/tt1.json") => json!({
+                "streams": [{"url": "https://cdn.example/alpha.mp4", "name": "Alpha 1080p"}]
+            }),
+            (Some("beta.example"), "/stream/movie/tt1.json") => json!({
+                "streams": [{"url": "https://cdn.example/beta.mp4", "name": "Beta 1080p"}]
+            }),
+            (Some("alpha.example"), "/cfg/catalog/movie/alpha_cat/search=hi.json") => json!({
+                "metas": [{"id": "tt1", "type": "movie", "name": "Hi"}]
+            }),
+            (host, path) => panic!("unexpected route {host:?} {path}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn authenticated_reorder_configure_url_and_disabled_filtering() {
+        FIXTURE.scope(edit_addons_fixture, async {
+            let mut s = Session::default();
+            let auth = s
+                .dispatch("login", &json!({"email":"sample@example.org","password":"fixture"}))
+                .await
+                .unwrap();
+            s.dispatch("restore", &auth).await.unwrap();
+            let snap = s.dispatch("addons", &Value::Null).await.unwrap();
+            let list = snap["addons"].as_array().unwrap();
+            assert_eq!(list[0]["version"], "1.2.3");
+            assert_eq!(list[0]["description"], "First addon");
+            assert_eq!(list[0]["configurable"], true);
+            assert_eq!(
+                list[0]["configureUrl"],
+                "https://alpha.example/cfg/configure"
+            );
+            assert_eq!(list[1]["configurable"], false);
+            assert_eq!(list[1]["configureUrl"], Value::Null);
+            let alpha_key = list[0]["key"].as_str().unwrap().to_owned();
+
+            // Disable Alpha and verify streams & search skip it.
+            let after_disable = s
+                .dispatch("set_disabled_addons", &json!({"keys": [alpha_key]}))
+                .await
+                .unwrap();
+            assert_eq!(after_disable["addons"][0]["disabled"], true);
+
+            let filtered_streams = s
+                .dispatch("streams", &json!({"type": "movie", "id": "tt1"}))
+                .await
+                .unwrap();
+            assert_eq!(filtered_streams["providers"].as_array().unwrap().len(), 1);
+            assert_eq!(filtered_streams["providers"][0]["id"], "org.beta.two");
+
+            let filtered_search = s
+                .dispatch("search_start", &json!({"search": "hi"}))
+                .await
+                .unwrap();
+            assert_eq!(filtered_search["total"], 0);
+
+            // Re-enable Alpha and reorder [1, 0] -> syncs via AddonCollectionSet.
+            s.dispatch("set_disabled_addons", &json!({"keys": []}))
+                .await
+                .unwrap();
+            let reordered = s
+                .dispatch("reorder", &json!({"revision": s.revision, "order": [1, 0]}))
+                .await
+                .unwrap();
+            let ordered_list = reordered["addons"].as_array().unwrap();
+            assert_eq!(ordered_list[0]["id"], "org.beta.two");
+            assert_eq!(ordered_list[1]["id"], "org.alpha.one");
+
+            // Remote drift conflict check using an out-of-band drift in the fixture:
+            // phase 1 matches remote [beta, alpha]; wait: our next call would conflict
+            // only after phase advances, so verify restore snapshot also preserves disabled_addons.
+            let _ = s
+                .dispatch("restore", &json!({"disabledAddons": ["org.alpha.one#0000000000000000"]}))
+                .await
+                .unwrap();
+            assert!(s.disabled_addons.contains("org.alpha.one#0000000000000000"));
+        })
+        .await;
     }
 }

@@ -26,6 +26,7 @@ void main() {
         'addonName': 'Example Stream',
         'url': 'https://media.example/clip.mp4',
         'behaviorHints': {
+          'bingeGroup': 'group-4k',
           'proxyHeaders': {
             'request': {'Referer': 'https://media.example/', 'Bad': 42},
             'response': {'Content-Type': 'video/mp4'},
@@ -37,6 +38,7 @@ void main() {
       });
       expect(direct.addonId, 'org.example.stream');
       expect(direct.addonName, 'Example Stream');
+      expect(direct.bingeGroup, 'group-4k');
       expect(direct.supported, isTrue);
       expect(direct.requiresProxy, isTrue);
       expect(direct.headers['Referer'], 'https://media.example/');
@@ -92,12 +94,45 @@ void main() {
   test('catalog capability helpers match Harbor rules', () {
     final usableAddon = StremioAddon.fromJson({
       'id': 'org.usable',
+      'key': 'org.usable#1234',
       'name': 'Usable',
+      'version': '2.1.0',
+      'description': 'Usable catalog',
       'usable': true,
+      'configurable': true,
+      'configureUrl': 'https://usable.example/configure',
+      'disabled': false,
       'resources': ['catalog'],
       'index': 0,
       'revision': 1,
     });
+    expect(usableAddon.key, 'org.usable#1234');
+    expect(usableAddon.version, '2.1.0');
+    expect(usableAddon.description, 'Usable catalog');
+    expect(usableAddon.configurable, isTrue);
+    expect(usableAddon.configureUrl, 'https://usable.example/configure');
+    expect(usableAddon.disabled, isFalse);
+
+    final disabledAddon = StremioAddon.fromJson({
+      'id': 'org.disabled',
+      'key': 'org.disabled#5678',
+      'name': 'Disabled',
+      'usable': true,
+      'disabled': true,
+      'resources': ['catalog'],
+      'index': 2,
+      'revision': 1,
+    });
+    final disabledCatalog = StremioCatalog.fromJson(disabledAddon, {
+      'id': 'cat_id',
+      'type': 'movie',
+      'name': 'Hidden When Disabled',
+      'extras': [],
+    });
+    expect(disabledCatalog.addonId, 'org.disabled');
+    expect(disabledCatalog.addonKey, 'org.disabled#5678');
+    expect(disabledCatalog.catalogKey, 'org.disabled#5678|movie|cat_id');
+    expect(disabledCatalog.browsable, isFalse);
     final localAddon = StremioAddon.fromJson({
       'id': 'org.local',
       'name': 'Local',
@@ -194,6 +229,21 @@ void main() {
       expect(client.addons.any((a) => a.usable), isTrue);
       expect(client.catalogs, isNotEmpty);
       expect(client.catalogs.any((c) => c.browsable), isTrue);
+      final initialKeys = client.addons.map((a) => a.key).toList();
+      expect(initialKeys.length, greaterThanOrEqualTo(2));
+      await client.setDisabledAddons({initialKeys.first});
+      expect(client.addons.first.disabled, isTrue);
+      await client.setDisabledAddons(const {});
+      expect(client.addons.first.disabled, isFalse);
+      final reversedOrder = List<int>.generate(
+        initialKeys.length,
+        (i) => initialKeys.length - 1 - i,
+      );
+      await client.reorderAddons(reversedOrder);
+      expect(client.addons.first.key, initialKeys.last);
+      expect(client.addons.last.key, initialKeys.first);
+      await client.reorderAddons(reversedOrder);
+      expect(client.addons.first.key, initialKeys.first);
       final emptySearch = await client.watchSearch('').toList();
       expect(emptySearch.single.done, isTrue);
       final guestStreams = await client

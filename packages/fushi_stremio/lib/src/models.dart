@@ -27,22 +27,31 @@ final class StremioEvent {
 
 final class StremioAddon {
   StremioAddon._(_Json data)
-    : id = data['id']?.toString() ?? '',
+    : key =
+          data['key']?.toString() ??
+          '${data['id'] ?? ''}#${data['index'] ?? 0}',
+      id = data['id']?.toString() ?? '',
       name = data['name']?.toString() ?? '',
+      version = data['version']?.toString(),
+      description = data['description']?.toString(),
       protected = data['protected'] == true,
       usable = data['usable'] != false,
+      configurable = data['configurable'] == true,
+      configureUrl = data['configureUrl']?.toString(),
+      disabled = data['disabled'] == true,
       resources = List<String>.unmodifiable(
         (data['resources'] as List? ?? const []).whereType<String>(),
       ),
-      _index = data['index'],
-      _revision = data['revision'];
+      _index = (data['index'] as num?)?.toInt() ?? 0,
+      _revision = (data['revision'] as num?)?.toInt() ?? 0;
 
   /// Creates an addon descriptor from JSON for unit tests without native FFI.
   factory StremioAddon.fromJson(Map<String, dynamic> data) =>
       StremioAddon._(data);
 
-  final String id, name;
-  final bool protected, usable;
+  final String key, id, name;
+  final String? version, description, configureUrl;
+  final bool protected, usable, configurable, disabled;
   final List<String> resources;
   final int _index, _revision;
   _Json get _ref => {'index': _index, 'revision': _revision};
@@ -75,7 +84,11 @@ final class StremioCatalog {
   final StremioAddon _addon;
   final String name, id, type;
   String get provider => _addon.name;
+  String get addonId => _addon.id;
+  String get addonKey => _addon.key;
+  String get catalogKey => '${_addon.key}|$type|$id';
   bool get usable => _addon.usable;
+  bool get disabled => _addon.disabled;
   final Map<String, List<String>> filters;
   final Set<String> requiredFilters;
 
@@ -110,6 +123,7 @@ final class StremioCatalog {
 
   bool get browsable =>
       usable &&
+      !disabled &&
       type.toLowerCase() != 'addon_catalog' &&
       !searchRequired &&
       defaultRequiredFilters != null;
@@ -208,6 +222,7 @@ final class StremioStream {
     this.subtitles = const [],
     this.description,
     this.filename,
+    this.bingeGroup,
     this.requiresProxy = false,
   });
   final String name;
@@ -218,7 +233,8 @@ final class StremioStream {
       externalUrl,
       youtubeId,
       description,
-      filename;
+      filename,
+      bingeGroup;
   final bool requiresProxy;
   final int? fileIndex;
   final Map<String, String> headers;
@@ -265,6 +281,7 @@ final class StremioStream {
       fileIndex: s['fileIdx'] is int ? s['fileIdx'] as int : null,
       description: (s['description'] ?? s['title'])?.toString(),
       filename: hints?['filename']?.toString(),
+      bingeGroup: hints?['bingeGroup']?.toString(),
       headers: Map<String, String>.unmodifiable(safeHeaders),
       requiresProxy: (proxy?['response'] as Map?)?.isNotEmpty ?? false,
       subtitles: List.unmodifiable(

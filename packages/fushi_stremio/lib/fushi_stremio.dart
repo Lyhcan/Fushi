@@ -254,6 +254,31 @@ final class StremioClient {
       _schedule('uninstall', () async {
         _apply(await _bridge.invoke({'op': 'uninstall', ...addon._ref}));
       });
+  Future<void> reorderAddons(List<int> order) {
+    if (_addons.isEmpty) {
+      return Future.error(const StremioException('invalid'));
+    }
+    final revision = _addons.first._revision;
+    return _schedule('reorder', () async {
+      _apply(
+        await _bridge.invoke({
+          'op': 'reorder',
+          'revision': revision,
+          'order': order,
+        }),
+      );
+    });
+  }
+
+  Future<void> setDisabledAddons(Set<String> keys) =>
+      _schedule('disabled_addons', () async {
+        _apply(
+          await _bridge.invoke({
+            'op': 'set_disabled_addons',
+            'keys': keys.toList(growable: false),
+          }),
+        );
+      });
 
   Future<T> _read<T extends Object>(
     String op,
@@ -327,6 +352,7 @@ final class StremioClient {
     if (requests.isEmpty) return const Stream<StremioShelfEvent>.empty();
     late final StreamController<StremioShelfEvent> controller;
     var cancelled = false;
+    var finished = false;
     int? activeJobId;
     controller = StreamController<StremioShelfEvent>(
       onListen: () {
@@ -372,15 +398,18 @@ final class StremioClient {
               controller.addError(e, st);
             }
           } finally {
+            finished = true;
             if (!controller.isClosed) await controller.close();
           }
         }());
       },
       onCancel: () {
         cancelled = true;
-        cancel();
-        final j = activeJobId;
-        if (j != null && j > 0) unawaited(_abortJob(j));
+        if (!finished) {
+          cancel();
+          final j = activeJobId;
+          if (j != null && j > 0) unawaited(_abortJob(j));
+        }
       },
     );
     return controller.stream;
@@ -403,6 +432,7 @@ final class StremioClient {
     }
     late final StreamController<StremioSearchUpdate> controller;
     var cancelled = false;
+    var finished = false;
     int? activeJobId;
     controller = StreamController<StremioSearchUpdate>(
       onListen: () {
@@ -476,15 +506,18 @@ final class StremioClient {
               controller.addError(e, st);
             }
           } finally {
+            finished = true;
             if (!controller.isClosed) await controller.close();
           }
         }());
       },
       onCancel: () {
         cancelled = true;
-        cancel();
-        final j = activeJobId;
-        if (j != null && j > 0) unawaited(_abortJob(j));
+        if (!finished) {
+          cancel();
+          final j = activeJobId;
+          if (j != null && j > 0) unawaited(_abortJob(j));
+        }
       },
     );
     return controller.stream;
@@ -504,6 +537,7 @@ final class StremioClient {
   Stream<StremioStreamResult> watchStreams(String type, String videoId) {
     late final StreamController<StremioStreamResult> controller;
     var cancelled = false;
+    var finished = false;
     int? activeJobId;
     controller = StreamController<StremioStreamResult>(
       onListen: () {
@@ -597,15 +631,18 @@ final class StremioClient {
               controller.addError(e, st);
             }
           } finally {
+            finished = true;
             if (!controller.isClosed) await controller.close();
           }
         }());
       },
       onCancel: () {
         cancelled = true;
-        cancel();
-        final j = activeJobId;
-        if (j != null && j > 0) unawaited(_abortJob(j));
+        if (!finished) {
+          cancel();
+          final j = activeJobId;
+          if (j != null && j > 0) unawaited(_abortJob(j));
+        }
       },
     );
     return controller.stream;
