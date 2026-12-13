@@ -73,6 +73,10 @@ pubspec_version="$(sed -n 's/^version:[[:space:]]*\([^+[:space:]]*\).*/\1/p' fus
 version="${FUSHI_BUILD_NAME:-$pubspec_version}"
 build_args=(--build-name "$version" --dart-define="FUSHI_BUILD_VERSION=$version")
 [[ -n "${FUSHI_BUILD_NUMBER:-}" ]] && build_args+=(--build-number "$FUSHI_BUILD_NUMBER")
+if [[ "${FUSHI_STREMIO:-false}" == true ]]; then
+  CARGO_NET_GIT_FETCH_WITH_CLI=true bash native/fushi_stremio/build_linux_so.sh
+  build_args+=(--dart-define=FUSHI_STREMIO=true)
+fi
 # build/linux was cleared before staging ONNX Runtime above; clearing it here would drop it.
 (cd fushi && flutter build linux --release --no-pub "${build_args[@]}")
 

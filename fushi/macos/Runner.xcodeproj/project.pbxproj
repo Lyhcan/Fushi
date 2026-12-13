@@ -431,6 +431,7 @@
 				3399D490228B24CF009A79C7 /* ShellScript */,
 				B20100000000000000000001 /* Build FushiDicts FFI */,
 				B20100000000000000000002 /* Bundle fushi_p2p dylib */,
+				B20200000000000000000022 /* Bundle fushi_stremio dylib */,
 				B20100000000000000000003 /* Bundle fushi_torrent dylib */,
 				B20100000000000000000004 /* Bundle fushi_aacs dylib */,
 				B20100000000000000000005 /* Bundle fushi_fsrs dylib */,
@@ -695,6 +696,25 @@
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/bash;
 			shellScript = "/bin/bash \"$PROJECT_DIR/bundle_fushi_p2p.sh\"\n";
+		};
+		B20200000000000000000022 /* Bundle fushi_stremio dylib */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Bundle fushi_stremio dylib";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "/bin/bash \"$PROJECT_DIR/bundle_fushi_stremio.sh\"\n";
 		};
 		B20100000000000000000003 /* Bundle fushi_torrent dylib */ = {
 			isa = PBXShellScriptBuildPhase;
