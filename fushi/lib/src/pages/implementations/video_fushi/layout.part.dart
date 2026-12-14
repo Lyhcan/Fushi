@@ -78,6 +78,7 @@ extension _VideoLayout on _VideoFushiPageState {
     VideoPlayerController controller,
     VideoController videoController,
   ) {
+    _lastBuiltHasVisiblePopup = _hasVisiblePopup;
     WidgetsBinding.instance.addPostFrameCallback((_) => _syncPopupOverlay());
     final ({
       MaterialVideoControlsThemeData mobile,
@@ -652,6 +653,9 @@ extension _VideoLayout on _VideoFushiPageState {
                               // 与当前速率，才能平滑外推且暂停时冻结、倍速时同步。
                               isPlaying: () => controller.isPlaying,
                               speed: () => controller.speed,
+                              playbackListenable: controller,
+                              positionListenable:
+                                  controller.positionMsListenable,
                               style: _danmakuStyle,
                             ),
                           ),

@@ -2771,6 +2771,16 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
   AudiobookPlayerController? _chromePlaybackListened;
   bool _chromeLastPlaying = false;
   bool _chromeLastFollow = false;
+  ({
+    int chapter,
+    bool hasCue,
+    int? fileIndex,
+    int? startMs,
+    int? endMs,
+    String? text,
+    bool pauseEnabled,
+  })?
+  _lastHighlightedCueSignature;
   String? _audiobookBookKey;
 
   /// 当前挂着的是 TTS 朗读会话时，它的全书 cue（只在会话内存里，不在库里）。
@@ -4604,6 +4614,7 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
       // HBK-AUDIT-122: sync lyrics cue position before flushing so backgrounding
       // in lyrics mode persists the current playback position, not a stale scroll.
       _syncAndFlushPosition();
+      appModel.audiobookSession.flushDeferredMediaNotification();
       // BUG-892: 进后台/失焦（桌面切窗 = inactive）时停掉阅读时钟——否则后台挂起、
       // 熄屏、睡眠期间的墙钟时长会在恢复时被一次性计入（34h 的书 / 单小时 >1h / 凌晨
       // 幻影阅读）。这就是「切屏自动暂停」：stop() 先结算失焦瞬间的部分窗口（受

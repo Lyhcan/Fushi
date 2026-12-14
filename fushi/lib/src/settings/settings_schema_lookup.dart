@@ -339,6 +339,28 @@ SettingsDestination _buildLookupPopupDestination() {
             },
             defaultValue: kLookupPopupDefaultHeight,
           ),
+          SettingsSliderItem(
+            id: 'lookup.popup_entrance_fade_ms',
+            title: t.popup_entrance_fade_duration,
+            subtitle: t.popup_entrance_fade_duration_hint,
+            icon: FushiIcons.opacity,
+            titleReadout: true,
+            commitOnRelease: true,
+            min: PreferencesRepository.kPopupEntranceFadeMsMin.toDouble(),
+            max: PreferencesRepository.kPopupEntranceFadeMsMax.toDouble(),
+            divisions: 30,
+            value: (SettingsContext settingsContext) =>
+                settingsContext.appModel.popupEntranceFadeMs.toDouble(),
+            label: (double value) => '${value.round()} ms',
+            onChanged: (SettingsContext settingsContext, double value) async {
+              await settingsContext.appModel.setPopupEntranceFadeMs(
+                value.round(),
+              );
+              settingsContext.refresh();
+            },
+            defaultValue: PreferencesRepository.kPopupEntranceFadeMsDefault
+                .toDouble(),
+          ),
         ],
       ),
       SettingsSection(
@@ -947,8 +969,9 @@ SettingsDestination buildLookupDestination() {
             value: (SettingsContext settingsContext) =>
                 settingsContext.appModel.sourceTextCollapsedByDefault,
             onChanged: (SettingsContext settingsContext, bool value) async {
-              await settingsContext.appModel
-                  .setSourceTextCollapsedByDefault(value);
+              await settingsContext.appModel.setSourceTextCollapsedByDefault(
+                value,
+              );
               settingsContext.refresh();
             },
             defaultValue: false,

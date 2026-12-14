@@ -428,6 +428,164 @@ void main() {
       );
       expect(handler.mediaItem.value, isNull);
     });
+
+    test(
+      'M2: deduplicates identical updateNotificationSubtitle calls and resets on stop',
+      () async {
+        final _CountingAudioHandler handler = _CountingAudioHandler();
+        final AudiobookSession session = await startedSession(
+          'a',
+          cues: <AudioCue>[cue(0), cue(1000)],
+          handler: handler,
+          showMediaNotification: () => true,
+        );
+        final int initialSubtitleCalls = handler.subtitleCalls;
+        expect(initialSubtitleCalls, 1);
+
+        // Pause/notify with the exact same cue & title must not re-send notification IPC.
+        await session.controller!.pause();
+        await pumpEventQueue();
+        expect(handler.subtitleCalls, initialSubtitleCalls);
+
+        // Changing cue sends a fresh updateNotificationSubtitle once.
+        await session.controller!.skipToNextCue();
+        await pumpEventQueue();
+        expect(handler.subtitleCalls, initialSubtitleCalls + 1);
+
+        // Same cue again does not duplicate.
+        await session.controller!.pause();
+        await pumpEventQueue();
+        expect(handler.subtitleCalls, initialSubtitleCalls + 1);
+
+        await session.stop();
+        final AudiobookSession restarted = await startedSession(
+          'a',
+          cues: <AudioCue>[cue(0), cue(1000)],
+          handler: handler,
+          showMediaNotification: () => true,
+        );
+        expect(
+          handler.subtitleCalls,
+          greaterThan(initialSubtitleCalls + 1),
+          reason: 'stop 后应清掉去重缓存，重开会话必须重新推送首句通知',
+        );
+        await restarted.stop();
+      },
+    );
+
+    test(
+      'M2: deduplicates steady playbackState updates while forwarding transitions and seeks',
+      () async {
+        final _CountingAudioHandler handler = _CountingAudioHandler();
+        final AudiobookSession session = await startedSession(
+          'a',
+          cues: <AudioCue>[cue(0), cue(400), cue(800), cue(5000)],
+          handler: handler,
+          showMediaNotification: () => true,
+        );
+        final int afterStart = handler.playbackStateCalls;
+        expect(afterStart, greaterThanOrEqualTo(1));
+
+        // Transition false -> true must push immediately.
+        await session.controller!.play();
+        await pumpEventQueue();
+        final int afterPlay = handler.playbackStateCalls;
+        expect(afterPlay, greaterThan(afterStart));
+
+        // Advancing within < 1500ms while playing with unchanged speed/duration/minimal
+        // must not spam notification IPC on every cue change.
+        await session.controller!.skipToCue(cue(400));
+        await pumpEventQueue();
+        final int afterLoadDurationSettle = handler.playbackStateCalls;
+
+        await session.controller!.skipToCue(cue(800));
+        await pumpEventQueue();
+        expect(handler.playbackStateCalls, afterLoadDurationSettle);
+
+        // Seeking >= 1500ms must push immediately.
+        await session.controller!.seekMs(5000);
+        await pumpEventQueue();
+        final int afterSeek = handler.playbackStateCalls;
+        expect(afterSeek, greaterThan(afterLoadDurationSettle));
+
+        // Speed change must push immediately.
+        await session.controller!.setSpeed(1.5);
+        await pumpEventQueue();
+        final int afterSpeed = handler.playbackStateCalls;
+        expect(afterSpeed, greaterThan(afterSeek));
+
+        // Notification toggle must push immediately.
+        session.onMediaNotificationToggled(enabled: true);
+        await pumpEventQueue();
+        final int afterToggle = handler.playbackStateCalls;
+        expect(afterToggle, greaterThan(afterSpeed));
+
+        // Transition true -> false must push immediately.
+        await session.controller!.pause();
+        await pumpEventQueue();
+        expect(handler.playbackStateCalls, greaterThan(afterToggle));
+
+        await session.stop();
+      },
+    );
+
+    test('lookup 临时暂停把 playing=false 通知推迟 280ms，手暂停/stop 立即推', () async {
+      final _CountingAudioHandler handler = _CountingAudioHandler();
+      final AudiobookSession session = await startedSession(
+        'a',
+        cues: <AudioCue>[cue(0), cue(1000)],
+        handler: handler,
+        showMediaNotification: () => true,
+      );
+      final AudiobookPlayerController c = session.controller!;
+      await c.play();
+      await pumpEventQueue();
+      expect(handler.playbackState.value.playing, isTrue);
+      final int afterPlayCalls = handler.playbackStateCalls;
+
+      // 1) 查词临时暂停：音频立即停，但系统媒体通知不立刻推 playing=false。
+      session.noteTransientLookupPause();
+      await c.pause(deferPositionSave: true);
+      await pumpEventQueue();
+      expect(c.isPlaying, isFalse);
+      expect(handler.playbackStateCalls, afterPlayCalls);
+      expect(handler.playbackState.value.playing, isTrue);
+
+      // 等满延迟窗口后自动补推 playing=false。
+      await Future<void>.delayed(
+        AudiobookSession.kLookupPauseNotificationDelay +
+            const Duration(milliseconds: 50),
+      );
+      expect(handler.playbackStateCalls, afterPlayCalls + 1);
+      expect(handler.playbackState.value.playing, isFalse);
+
+      // 2) 若在延迟窗口内恢复播放，取消延后推送、不产生多余切换。
+      await c.play();
+      await pumpEventQueue();
+      final int afterResumeCalls = handler.playbackStateCalls;
+      session.noteTransientLookupPause();
+      await c.pause(deferPositionSave: true);
+      await pumpEventQueue();
+      expect(handler.playbackStateCalls, afterResumeCalls);
+      await c.play();
+      await pumpEventQueue();
+      await Future<void>.delayed(
+        AudiobookSession.kLookupPauseNotificationDelay +
+            const Duration(milliseconds: 50),
+      );
+      expect(handler.playbackState.value.playing, isTrue);
+      expect(handler.playbackStateCalls, afterResumeCalls);
+
+      // 3) 手动暂停（未标记 lookup pause）立即推 playing=false。
+      await c.pause();
+      await pumpEventQueue();
+      expect(handler.playbackState.value.playing, isFalse);
+      expect(handler.playbackStateCalls, afterResumeCalls + 1);
+
+      // 4) 停会话立即清理。
+      await session.stop();
+      expect(handler.playbackState.value.playing, isFalse);
+    });
   });
 
   test('stop disposes the controller and clears the session', () async {
@@ -1164,6 +1322,56 @@ class _StubRemote implements AudiobookRemotePlayback {
 
   @override
   Future<void> release() async => released++;
+}
+
+class _CountingAudioHandler extends FushiAudioHandler {
+  _CountingAudioHandler()
+    : super(
+        onPlayIntent: (_) {},
+        onSeek: (_) {},
+        onRewind: () {},
+        onFastForward: () {},
+        onSkipToNext: () {},
+        onSkipToPrevious: () {},
+        onToggleFloatingLyric: () {},
+      );
+
+  int subtitleCalls = 0;
+  int playbackStateCalls = 0;
+
+  @override
+  void updatePlaybackState({
+    required bool playing,
+    required Duration position,
+    required double speed,
+    required Duration duration,
+    bool minimal = false,
+    bool floatingLyricControl = true,
+  }) {
+    playbackStateCalls++;
+    super.updatePlaybackState(
+      playing: playing,
+      position: position,
+      speed: speed,
+      duration: duration,
+      minimal: minimal,
+      floatingLyricControl: floatingLyricControl,
+    );
+  }
+
+  @override
+  void updateNotificationSubtitle({
+    required String title,
+    required String? subtitle,
+    String? fallbackArtist,
+  }) {
+    subtitleCalls++;
+    super.updateNotificationSubtitle(
+      title: title,
+      subtitle: subtitle,
+      fallbackArtist: fallbackArtist,
+    );
+  }
 }
 
 /// 假平台从不真去拉数据，所以流式源的 request 不会被调用。

@@ -358,6 +358,14 @@ mixin DictionaryPageMixin {
     return route != null && route.isActive && !route.isCurrent;
   }
 
+  /// 弹窗栈结构 / 搜索占位态变化时刷新宿主浮层。默认走 `setState(() {})`，
+  /// 把整棵浮层放到根 Overlay 的宿主（如视频页）可覆写为直接刷新 OverlayEntry，
+  /// 避免在查词起手重建整张宿主页面。
+  @protected
+  void notifyPopupHostSurfaceChanged() {
+    if (mounted) setState(() {});
+  }
+
   /// BUG-1040：在 [body] 执行期间把查词弹窗停靠屏外的统一入口（收口 setState 增减，杜绝
   /// 各调用点各写一份 try/finally 漏复位）。[body] 抛错时照常复位。
   Future<T> runWithLookupPopupHidden<T>(Future<T> Function() body) async {
@@ -1390,6 +1398,9 @@ mixin DictionaryPageMixin {
         if (!mounted || entry.entranceSettled == settled) return;
         setState(() => entry.entranceSettled = settled);
       },
+      entranceFadeDuration: Duration(
+        milliseconds: mixinAppModel.popupEntranceFadeMs,
+      ),
       screen: screen,
       child: _wrapPopupContent(
         wrapContent,
@@ -1679,12 +1690,15 @@ mixin DictionaryPageMixin {
       child: Visibility(
         // BUG-1364：与 [parkedPopupLayer] 的 `visible` 同源，纳入同一个嵌套安全计数。
         visible: !lookupPopupHiddenByDialog,
-        child: popupEntranceFade(
-          // 查询中：卡壳先铺上，加载指示器 150ms 后才露出（快查询不闪转圈）；
-          // 绝不画「未找到」——那只属于查完为空的结果。
-          child: FushiPopupSurface(
-            color: fill,
-            child: FushiDeferredLoading(active: true, color: cs.primary),
+        child: PopupEntranceFadeScope(
+          duration: Duration(milliseconds: mixinAppModel.popupEntranceFadeMs),
+          child: popupEntranceFade(
+            // 查询中：卡壳先铺上，加载指示器 150ms 后才露出（快查询不闪转圈）；
+            // 绝不画「未找到」——那只属于查完为空的结果。
+            child: FushiPopupSurface(
+              color: fill,
+              child: FushiDeferredLoading(active: true, color: cs.primary),
+            ),
           ),
         ),
       ),
@@ -1763,9 +1777,14 @@ mixin DictionaryPageMixin {
       // 关栈路径清掉它就自动落幕，不再依赖某条成功路径记得调 endSearchUi。
       controller.beginSearchUi(rect, entry);
     }
-    // 栈结构 / 搜索占位态变了：barrier 与占位卡由宿主的根 Overlay builder 画，这一次
-    // 宿主重建省不掉。结果回填与翻出则只 notify controller（见 [buildNestedPopupLayer]）。
-    setState(() {});
+    // 先启动后台/缓存查词，再刷新占位与 barrier，避免整页同步构建拖慢后台返回。
+    final Future<DictionarySearchResult> searchFuture = searchPopupDictionary(
+      term: trimmed,
+      maximumTerms: maxTerms,
+      rubySpans: trimmedRuby,
+    );
+    // 栈结构 / 搜索占位态变了：刷新 barrier 与占位卡。
+    notifyPopupHostSurfaceChanged();
     // 本次查词会话的代次（P1-A 附）：热槽复用时新旧查词是**同一个** entry，只核
     // `entries.contains` 会让慢回来的旧结果（远程查词真异步）覆盖新词。
     final int generation = entry.lookupGeneration;
@@ -1774,11 +1793,7 @@ mixin DictionaryPageMixin {
     late final DictionarySearchResult result;
     try {
       result = mixinAppModel.applyAiFallback(
-        await searchPopupDictionary(
-          term: trimmed,
-          maximumTerms: maxTerms,
-          rubySpans: trimmedRuby,
-        ),
+        await searchFuture,
         // 调用方给的 query 分两种：用户自己给的整串（搜索框输入、链接点击，传
         // explicitBoundary: true）就是要问的东西；点按 / 悬停交来的扫描窗（屏幕
         // OCR、来源条、字幕、texthooker）是「被点的词到行尾」，只取开头那个词。
@@ -1821,7 +1836,7 @@ mixin DictionaryPageMixin {
             entry,
             onForcedReveal: () {
               controller.endSearchUi();
-              if (mounted) setState(() {});
+              notifyPopupHostSurfaceChanged();
             },
           );
           WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1834,7 +1849,7 @@ mixin DictionaryPageMixin {
                 entry.webViewKey.webViewState?.refreshCurrentResult() ?? true;
             if (!renderPending && controller.revealRendered(entry)) {
               controller.endSearchUi();
-              setState(() {});
+              notifyPopupHostSurfaceChanged();
             }
           });
           // 回填不再经宿主 setState，帧调度不能指望它：确保上面的 post-frame 回调有
@@ -1847,12 +1862,11 @@ mixin DictionaryPageMixin {
       // fillResult 清掉、revealOnRender=true）什么都不用做——这正是省掉的那次整页重建。
       // 空结果（占位卡要撤）与异常（isSearching 仍为 true）两条路仍要宿主重建。
       if (isCurrent() && (entry.isSearching || !entry.revealOnRender)) {
-        setState(() {
-          entry.isSearching = false;
-          if (!entry.revealOnRender) {
-            controller.endSearchUi();
-          }
-        });
+        entry.isSearching = false;
+        if (!entry.revealOnRender) {
+          controller.endSearchUi();
+        }
+        notifyPopupHostSurfaceChanged();
       }
     }
     if (!isCurrent()) {

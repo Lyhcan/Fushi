@@ -156,11 +156,19 @@ extension _VideoLookupFavorite on _VideoFushiPageState {
             graphemeCount: graphemeCount,
           )
         : null;
-    if (nextHighlight != _subtitleLookupHighlight) {
-      _rebuild(() => _subtitleLookupHighlight = nextHighlight);
+    final bool favorited = _isLookupSentenceFavorited();
+    final bool highlightChanged = nextHighlight != _subtitleLookupHighlight;
+    final bool favoriteChanged = favorited != _currentVideoSentenceIsFavorited;
+    if (highlightChanged || favoriteChanged) {
+      _rebuild(() {
+        if (highlightChanged) {
+          _subtitleLookupHighlight = nextHighlight;
+        }
+        if (favoriteChanged) {
+          _currentVideoSentenceIsFavorited = favorited;
+        }
+      });
     }
-    // 刷新查词浮层顶部收藏星标：读收藏镜像同步判定（video-25）。
-    _refreshVideoSentenceFavorite();
     return graphemeCount;
   }
 

@@ -9409,6 +9409,8 @@
   "popup_ctx_sentence_text_cleared": "Текст очищен · аудио сохранено",
   "popup_dictionary_max_columns": "Макс. столбцов словаря (автозаполнение)",
   "popup_dictionary_max_columns_hint": "Автоматически заполняет до указанного числа столбцов словаря в строке; на узких экранах используется меньше",
+  "popup_entrance_fade_duration": "Popup entrance fade",
+  "popup_entrance_fade_duration_hint": "Fade-in duration when the dictionary popup opens. Set to 0 ms for instant opening.",
   "popup_font_size_decrease": "Уменьшить текст словаря",
   "popup_font_size_increase": "Увеличить текст словаря",
   "popup_history_back": "Назад",

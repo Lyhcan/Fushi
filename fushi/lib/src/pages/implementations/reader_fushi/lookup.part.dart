@@ -84,8 +84,9 @@ extension _ReaderLookup on _ReaderFushiPageState {
     if (!ReaderFushiSource.instance.pauseOnLookup) return;
     final AudiobookPlayerController? abc = _audiobookController;
     if (abc != null && abc.isPlaying) {
-      abc.pause();
       _pausedForLookup = true;
+      appModel.audiobookSession.noteTransientLookupPause();
+      unawaited(abc.pause(deferPositionSave: true));
     }
   }
 

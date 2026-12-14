@@ -440,4 +440,116 @@ void main() {
       reason: '必须真的发生行复用，否则测不到退场引发的重排',
     );
   });
+
+  group('M2: paused zero-ticker, paused seek & smooth Play resume', () {
+    testWidgets(
+      'paused overlay stops ticker (pumpAndSettle finishes with frozen text visible)',
+      (WidgetTester tester) async {
+        final ValueNotifier<int?> pos = ValueNotifier<int?>(2000);
+        final ChangeNotifier playback = ChangeNotifier();
+        addTearDown(pos.dispose);
+        addTearDown(playback.dispose);
+
+        await _pump(
+          tester,
+          VideoDanmakuOverlay(
+            items: <VideoDanmakuItem>[_item(0, 'frozen')],
+            enabled: true,
+            maxActive: 20,
+            positionMs: () => pos.value ?? 0,
+            isPlaying: () => false,
+            speed: () => 1.0,
+            playbackListenable: playback,
+            positionListenable: pos,
+          ),
+        );
+
+        // If the ticker were still active while paused, pumpAndSettle would throw!
+        await tester.pumpAndSettle();
+        expect(find.text('frozen'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'seeking via positionListenable while paused updates visible danmaku immediately',
+      (WidgetTester tester) async {
+        final ValueNotifier<int?> pos = ValueNotifier<int?>(500);
+        final ChangeNotifier playback = ChangeNotifier();
+        addTearDown(pos.dispose);
+        addTearDown(playback.dispose);
+
+        await _pump(
+          tester,
+          VideoDanmakuOverlay(
+            items: <VideoDanmakuItem>[_item(0, 'early'), _item(4500, 'later')],
+            enabled: true,
+            maxActive: 20,
+            positionMs: () => pos.value ?? 0,
+            isPlaying: () => false,
+            speed: () => 1.0,
+            playbackListenable: playback,
+            positionListenable: pos,
+          ),
+        );
+        expect(find.text('early'), findsOneWidget);
+        expect(find.text('later'), findsNothing);
+
+        final double beforeEarly = scrollLeft(tester, 'early');
+        // Small paused seek (<1s): must still advance immediately via positionListenable.
+        pos.value = 1100;
+        await tester.pump();
+        expect(scrollLeft(tester, 'early'), lessThan(beforeEarly));
+
+        // Large paused seek onto second danmaku while staying paused.
+        pos.value = 5000;
+        await tester.pump();
+        expect(find.text('later'), findsOneWidget);
+        await tester.pumpAndSettle();
+      },
+    );
+
+    testWidgets(
+      'resuming play restarts ticker smoothly without jumping across pause duration',
+      (WidgetTester tester) async {
+        bool playing = false;
+        int rawMs = 2000;
+        final ValueNotifier<int?> pos = ValueNotifier<int?>(rawMs);
+        final _MutablePlayback playback = _MutablePlayback();
+        addTearDown(pos.dispose);
+        addTearDown(playback.dispose);
+
+        await _pump(
+          tester,
+          VideoDanmakuOverlay(
+            items: <VideoDanmakuItem>[_item(0, 'smooth')],
+            enabled: true,
+            maxActive: 20,
+            positionMs: () => rawMs,
+            isPlaying: () => playing,
+            speed: () => 1.0,
+            playbackListenable: playback,
+            positionListenable: pos,
+          ),
+        );
+        final double pausedLeft = scrollLeft(tester, 'smooth');
+        // Pause lasts 2 seconds in frame time.
+        await tester.pump(const Duration(seconds: 2));
+        expect(scrollLeft(tester, 'smooth'), pausedLeft);
+
+        playing = true;
+        playback.bump();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 32));
+        final double resumedLeft = scrollLeft(tester, 'smooth');
+        expect(resumedLeft, lessThan(pausedLeft));
+        // Over 32ms at 1x, displacement on a 400px wide view must be small (~1.6px),
+        // nowhere near a 2-second jump (~100px).
+        expect(pausedLeft - resumedLeft, lessThan(20.0));
+      },
+    );
+  });
+}
+
+class _MutablePlayback extends ChangeNotifier {
+  void bump() => notifyListeners();
 }

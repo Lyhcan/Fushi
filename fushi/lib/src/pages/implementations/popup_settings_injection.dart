@@ -806,7 +806,7 @@ String _popupEntriesMetaJs(
 /// 通道上的超长脚本字符串、以及 V8 对它的整段脚本编译。几 KB 的常见结果后三项加起来
 /// 远不到一毫秒，走字面量更快；MB 级（多词典大结果）时后三项是百毫秒级（见
 /// [buildPopupEntriesJs] 的 BUG-3274 实测）。32K 码元落在两者之间。
-const int kPopupEntriesFetchMinChars = 32 * 1024;
+const int kPopupEntriesFetchMinChars = 128 * 1024;
 
 /// P1-B：词条 JSON **不进脚本**，由页面经宿主的资源拦截器 `fetch([url])` 取回 UTF-8
 /// 字节后 `JSON.parse`，再执行 [afterEntriesJs]（全量渲染 / 增量追加及其收尾）。
@@ -1312,6 +1312,7 @@ PopupStaticSettingsJs buildPopupStaticSettingsJs({
     // custom font on cold/nested lookups, while keeping the no-custom-font path
     // synchronous.
     window.__fushiDictionaryFontsConfigured = ${fontStyleJs.isNotEmpty};
+    window.__fushiFontRevision = (window.__fushiFontRevision || 0) + 1;
     $iconFontJs
     $zoomWheelJs
     document.documentElement.style.zoom = '${zoom.toStringAsFixed(4)}';

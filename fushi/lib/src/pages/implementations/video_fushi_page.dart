@@ -9672,6 +9672,19 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
         : ModalRoute.of(context);
   }
 
+  bool _lastBuiltHasVisiblePopup = false;
+
+  @override
+  void notifyPopupHostSurfaceChanged() {
+    if (!mounted) return;
+    if (_popupOverlayEntry != null &&
+        _hasVisiblePopup == _lastBuiltHasVisiblePopup) {
+      _syncPopupOverlay();
+      return;
+    }
+    setState(() {});
+  }
+
   /// [LookupOwnerRouteProbe] 回报宿主路由栈顶状态变了：帧后刷新根 Overlay 浮层 entry
   /// （它只在自己 build 时读 [lookupOwnerRoute]）。探针回调发生在 build 阶段，不能同步
   /// 刷新——与 [_buildVideoBody] 每帧的同步走同一个帧后收口。

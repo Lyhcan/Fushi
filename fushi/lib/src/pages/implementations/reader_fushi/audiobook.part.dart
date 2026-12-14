@@ -350,6 +350,7 @@ extension _ReaderAudiobook on _ReaderFushiPageState {
     _cachedAllCues = null;
     _cachedSentenceAudio = false;
     _cueOffsetIndex = null;
+    _lastHighlightedCueSignature = null;
   }
 
   /// 歌词模式在场时换接了控制器（重导入强制重载等）：把「正文面脱开」挂到新控制器
@@ -793,6 +794,7 @@ extension _ReaderAudiobook on _ReaderFushiPageState {
         cue.textFragmentId,
       );
       if (frag != null && frag.sectionIndex != _currentChapter) {
+        _lastHighlightedCueSignature = null;
         unawaited(
           AudiobookBridge.highlight(
             _controller!,
@@ -840,6 +842,7 @@ extension _ReaderAudiobook on _ReaderFushiPageState {
             // 序号；navTarget 已剔除「反查不到 / 目录页 / 同章」三种保位情况。
             _navigateToChapter(navTarget, progress: progress ?? 0.0);
           } else {
+            _lastHighlightedCueSignature = null;
             unawaited(
               AudiobookBridge.highlight(
                 _controller!,
@@ -880,6 +883,21 @@ extension _ReaderAudiobook on _ReaderFushiPageState {
     final int edgeGen = ++_audioCueEdgeGen;
     controller.clearCueEdgeWatch();
     _syncAudioCueTail(controller, cue);
+    final nextHighlightSig = (
+      chapter: _currentChapter,
+      hasCue: cue != null,
+      fileIndex: cue?.audioFileIndex,
+      startMs: cue?.startMs,
+      endMs: cue?.endMs,
+      text: cue?.text,
+      pauseEnabled: pauseEnabled,
+    );
+    if (!controller.isPlaying &&
+        !reveal &&
+        _lastHighlightedCueSignature == nextHighlightSig) {
+      return;
+    }
+    _lastHighlightedCueSignature = nextHighlightSig;
     // 本方法是播放器监听的同步回调，高亮只能放飞；WebView 正在销毁 / 换文档时
     // evaluateJavascript 会抛，错误由 logHighlightError 接住记日志（BUG-4811）。
     final Future<void> highlighted = AudiobookBridge.highlight(

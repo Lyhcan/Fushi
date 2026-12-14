@@ -307,27 +307,27 @@ const Map<String, String> kCoveredElsewhere = <String, String>{
   // AppModel.applyAiFallback 都已接上），指向已从「仅持久化」换成真行为。
   'lookup/AI provider':
       'test/ai/ai_settings_store_test.dart + test/ai/ai_request_builder_test.dart '
-          '+ test/ai/ai_gemini_request_test.dart（provider 决定出站契约）',
+      '+ test/ai/ai_gemini_request_test.dart（provider 决定出站契约）',
   'lookup/Real time response':
       'test/ai/ai_explanation_repository_test.dart（流式 / 非流式两条路径）',
   'lookup/Cancel unfinished requests':
       'test/ai/ai_explanation_repository_test.dart（cancelAll / cancelExcept 真中止，'
-          '且取消不写缓存）',
+      '且取消不写缓存）',
   'lookup/Auto generate on lookup':
       'test/ai/ai_explanation_controller_test.dart（关闭时**一个请求都不发**，'
-          '改由重新生成按钮触发）',
+      '改由重新生成按钮触发）',
   // 「默认折叠 AI 解释」：生效点在查词弹窗 WebView 里的 popup.js（harness 没有
   // WebView）。持久化与「不碰请求配置」由 store 用例咬住，收起 / 展开、点标题开合、
   // 用户的选择熬过状态重建、换词按设置重来由 jsdom 真 DOM 用例咬住。
   'lookup/Collapse AI explanation by default':
       'test/ai/ai_settings_store_test.dart + '
-          'test/js/popup_ai_explanation.test.mjs（收起 / 展开与开合）',
+      'test/js/popup_ai_explanation.test.mjs（收起 / 展开与开合）',
   'lookup/Collapse the source text by default':
       'test/pages/popup_dictionary_source_line_test.dart（独立查词窗的源文本条按偏好'
       '开窗即折成一行预览，点开 / 收起只改显示）',
   'lookup/Fallback for unknown words':
       'test/ai/app_model_ai_fallback_test.dart（开关门、真结果不被顶替、'
-          '有边界才合成）+ test/ai/ai_fallback_entry_test.dart（分词器与合成结果）',
+      '有边界才合成）+ test/ai/ai_fallback_entry_test.dart（分词器与合成结果）',
   // 悬浮球「显示按钮文字」：生效点在悬浮球展开态（应用内球 / 系统球原生面），
   // 设置页 harness 里没有展开的悬浮球。行为由 floating_ball_labels_test 咬住。
   'floatingBall/Show button labels':
@@ -1099,6 +1099,9 @@ const Map<String, String> kCoveredElsewhere = <String, String>{
   'lookup/Separate size for browser extension':
       'test/lookup/effective_lookup_size_test.dart + test/models/lookup_effective_size_wiring_test.dart',
   'lookup/Instant popup scroll': 'test/reader/reader_caret_scripts_test.dart',
+  // 入场淡入时长：生效面在 parkedPopupLayer / _PopupEntranceFade 过渡，由专项 widget 测试覆盖。
+  'lookup/Popup entrance fade':
+      'test/pages/dictionary_popup_entrance_and_overflow_test.dart',
   // BUG-1026：滚轮速度倍率的生效面在 popup.js（WebView 内的 wheel 监听器），widget
   // 层没有可观测探针；由专项测试逐环锁死注入链路（偏好 → 注入/theme 下发 → 三份
   // popup.js 读取并乘进 factor）。

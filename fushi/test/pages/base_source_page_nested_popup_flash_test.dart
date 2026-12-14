@@ -350,6 +350,9 @@ void main() {
     await tester.pump();
     hostKey.currentState!.debugFirePopupRendered(0);
     await tester.pump();
+    // 0 ms entrance fade settles via postFrameCallback on that frame; pump once
+    // so the one-shot entranceSettled update completes before snapshotting builds.
+    await tester.pump();
     final DictionaryPopupEntry entry =
         hostKey.currentState!.debugPopupEntries.single;
     expect(entry.visible, isTrue);

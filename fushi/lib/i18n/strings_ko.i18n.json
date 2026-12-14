@@ -9409,6 +9409,8 @@
   "popup_ctx_sentence_text_cleared": "텍스트 지움 · 오디오 유지",
   "popup_dictionary_max_columns": "최대 사전 열 수 (자동 채움)",
   "popup_dictionary_max_columns_hint": "행당 이 수까지 사전 열을 자동 채웁니다. 좁은 화면에서는 더 적게 표시됩니다",
+  "popup_entrance_fade_duration": "Popup entrance fade",
+  "popup_entrance_fade_duration_hint": "Fade-in duration when the dictionary popup opens. Set to 0 ms for instant opening.",
   "popup_font_size_decrease": "사전 텍스트 축소",
   "popup_font_size_increase": "사전 텍스트 확대",
   "popup_history_back": "뒤로",

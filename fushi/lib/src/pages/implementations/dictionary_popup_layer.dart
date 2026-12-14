@@ -644,6 +644,7 @@ Widget parkedPopupLayer({
   required Size screen,
   required Widget child,
   double entranceStartProgress = 0.0,
+  Duration? entranceFadeDuration,
   List<Rect> occluders = const <Rect>[],
   ValueChanged<bool>? onEntranceSettled,
 }) {
@@ -667,6 +668,7 @@ Widget parkedPopupLayer({
         child: _PopupEntranceFade(
           visible: visible,
           startProgress: entranceStartProgress,
+          duration: entranceFadeDuration,
           onSettledChanged: onEntranceSettled,
           // 恒包一层、只改参数（反馈 5hnsRtTrQj）：子层入场就位 / 关闭会让本层的
           // [occluders] 在空与非空之间翻转。若按条件增删这一层，[child] 里的查词
@@ -889,10 +891,14 @@ Widget popupWebViewOverflow({
 ///
 /// 真弹窗接替搜索占位卡时从占位卡当前进度接着淡（[DictionaryPopupEntry.searchPlaceholderShownFor]）：
 /// 直接满不透明会让快速查词从半透明「跳」到满不透明，从 0 重来又会在交接处露底。
-double popupEntranceProgressAfter(Duration? elapsed) {
+double popupEntranceProgressAfter(
+  Duration? elapsed, {
+  Duration fadeDuration = _kSlideDuration,
+}) {
+  if (fadeDuration <= Duration.zero) return 1.0;
   if (elapsed == null) return 0.0;
   final double t =
-      elapsed.inMicroseconds / _kSlideDuration.inMicroseconds.toDouble();
+      elapsed.inMicroseconds / fadeDuration.inMicroseconds.toDouble();
   if (!t.isFinite || t <= 0) return 0.0;
   return t >= 1 ? 1.0 : t;
 }
@@ -900,8 +906,29 @@ double popupEntranceProgressAfter(Duration? elapsed) {
 /// 搜索期加载占位卡的入场淡入：与 [parkedPopupLayer] 同一个 [_PopupEntranceFade]
 /// （同时长 / 曲线 / 墨水屏归零），占位卡每次插入 Stack 都是新 State，故每次查词淡入
 /// 一次。接替它的真弹窗用 [popupEntranceProgressAfter] 接着这条时间轴淡完。
-Widget popupEntranceFade({required Widget child}) =>
-    _PopupEntranceFade(visible: true, child: child);
+Widget popupEntranceFade({required Widget child, Duration? duration}) =>
+    _PopupEntranceFade(visible: true, duration: duration, child: child);
+
+/// 宿主（[DictionaryPageMixin] / [BaseSourcePage] / `:popup`）注入的弹窗入场淡入时长。
+/// 用 [InheritedWidget] 传递而不在此文件 import `app_model.dart`，避免把底层弹窗
+/// 组件拖入 AppModel 循环依赖环；无此祖先的隔离单测保持回落到 `_kSlideDuration`。
+class PopupEntranceFadeScope extends InheritedWidget {
+  const PopupEntranceFadeScope({
+    super.key,
+    required this.duration,
+    required super.child,
+  });
+
+  final Duration duration;
+
+  static Duration? maybeOf(BuildContext context) => context
+      .dependOnInheritedWidgetOfExactType<PopupEntranceFadeScope>()
+      ?.duration;
+
+  @override
+  bool updateShouldNotify(PopupEntranceFadeScope oldWidget) =>
+      duration != oldWidget.duration;
+}
 
 /// TODO-890 姊妹项：查词弹窗**入场淡入**收口。app 外覆盖窗靠注入 CSS
 /// `transition:opacity 200ms ease-out` + 双 gate 翻 `opacity 0→1` 做平滑淡入；app 内
@@ -919,11 +946,17 @@ class _PopupEntranceFade extends StatefulWidget {
     required this.visible,
     required this.child,
     this.startProgress = 0.0,
+    this.duration,
     this.onSettledChanged,
   });
 
   final bool visible;
   final Widget child;
+
+  /// Explicit fade duration override for tests or callers; when null, resolves
+  /// from [PopupEntranceFadeScope] if present, else falls back to
+  /// [_kSlideDuration].
+  final Duration? duration;
 
   /// 「本层满不透明在屏上」翻转时回报（见 [parkedPopupLayer] 的 onEntranceSettled）。
   final ValueChanged<bool>? onSettledChanged;
@@ -942,6 +975,7 @@ class _PopupEntranceFadeState extends State<_PopupEntranceFade>
   // （TickerMode），直接断言失败。
   late final AnimationController _progress;
   late final Animation<double> _opacity;
+  Duration _effectiveDuration = _kSlideDuration;
 
   /// 最近一次 build 是否墨水屏（淡入归零 = 一可见即满不透明）。
   bool _eink = false;
@@ -950,11 +984,35 @@ class _PopupEntranceFadeState extends State<_PopupEntranceFade>
   bool? _reportedSettled;
   bool _settledReportScheduled = false;
 
+  Duration _resolveEffectiveDuration(
+    BuildContext context, {
+    bool listen = false,
+  }) {
+    final Duration? explicit = widget.duration;
+    if (explicit != null) {
+      return explicit <= Duration.zero ? Duration.zero : explicit;
+    }
+    final Duration? scoped = listen
+        ? PopupEntranceFadeScope.maybeOf(context)
+        : context
+              .getInheritedWidgetOfExactType<PopupEntranceFadeScope>()
+              ?.duration;
+    if (scoped != null) {
+      return scoped <= Duration.zero ? Duration.zero : scoped;
+    }
+    return _kSlideDuration;
+  }
+
   @override
   void initState() {
     super.initState();
-    _progress = AnimationController(vsync: this, duration: _kSlideDuration)
-      ..addStatusListener((AnimationStatus _) => _scheduleSettledReport());
+    _effectiveDuration = _resolveEffectiveDuration(context);
+    _progress = AnimationController(
+      vsync: this,
+      duration: _effectiveDuration > Duration.zero
+          ? _effectiveDuration
+          : _kSlideDuration,
+    )..addStatusListener((AnimationStatus _) => _scheduleSettledReport());
     _opacity = CurvedAnimation(
       parent: _progress,
       curve: FushiSpringCurve.effects,
@@ -963,8 +1021,10 @@ class _PopupEntranceFadeState extends State<_PopupEntranceFade>
     _scheduleSettledReport();
   }
 
+  bool get _instant => _eink || _effectiveDuration <= Duration.zero;
+
   /// 本层此刻是否满不透明地画在屏上。
-  bool get _settled => widget.visible && (_eink || _progress.isCompleted);
+  bool get _settled => widget.visible && (_instant || _progress.isCompleted);
 
   /// 把 [_settled] 的翻转回报给宿主。状态可能在 build 期间变（didUpdateWidget 里复位
   /// 进度、首帧即满进度），那时宿主不能 setState，所以统一挪到本帧帧末发出。
@@ -984,17 +1044,31 @@ class _PopupEntranceFadeState extends State<_PopupEntranceFade>
   @override
   void didUpdateWidget(_PopupEntranceFade oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final Duration resolved = _resolveEffectiveDuration(context);
+    _effectiveDuration = resolved;
+    if (resolved > Duration.zero) {
+      _progress.duration = resolved;
+    }
     if (widget.visible && !oldWidget.visible) {
       _enterVisible(); // 重新进入可见态：再淡入一次。
     } else if (!widget.visible && oldWidget.visible) {
       _progress.value = 0.0; // 隐藏即复位，避免下次瞬间满不透明。
+    } else if (widget.visible && resolved <= Duration.zero) {
+      _progress.value = 1.0;
     }
     _scheduleSettledReport();
   }
 
   /// 从 [_PopupEntranceFade.startProgress] 接着往 1 走；首个可见帧就是这个进度，
-  /// 剩余时长按比例缩短（AnimationController.forward 自带）。
+  /// 剩余时长按比例缩短（AnimationController.forward 自带）。当有效淡入时长 <= 0 时
+  /// 直接置满不启动 ticker，首帧即完全可见。
   void _enterVisible() {
+    _effectiveDuration = _resolveEffectiveDuration(context);
+    if (_effectiveDuration <= Duration.zero) {
+      _progress.value = 1.0;
+      return;
+    }
+    _progress.duration = _effectiveDuration;
     final double start = widget.startProgress;
     _progress.value = start.isFinite ? start.clamp(0.0, 1.0).toDouble() : 0.0;
     if (_progress.value < 1.0) _progress.forward();
@@ -1009,16 +1083,26 @@ class _PopupEntranceFadeState extends State<_PopupEntranceFade>
   @override
   Widget build(BuildContext context) {
     final bool eink = isEinkTheme(context);
-    if (eink != _eink) {
+    final Duration resolved = _resolveEffectiveDuration(context, listen: true);
+    if (eink != _eink || resolved != _effectiveDuration) {
       _eink = eink;
+      _effectiveDuration = resolved;
+      if (resolved > Duration.zero) {
+        _progress.duration = resolved;
+        if (widget.visible && _progress.value < 1.0 && !_progress.isAnimating) {
+          _progress.forward();
+        }
+      } else if (widget.visible) {
+        _progress.value = 1.0;
+      }
       _scheduleSettledReport();
     }
     return FadeTransition(
-      // 墨水屏模式：淡入归零为瞬时显示——慢刷新屏上 0→1 补间是一段灰阶残影，
-      // 且弹窗「先出壳后出内容」的观感在 e-ink 上尤其糟。
+      // 墨水屏模式（或淡入时长 = 0 ms）：瞬间显示——慢刷新屏上 0→1 补间是一段灰阶残影，
+      // 0 ms 时首帧即满不透明，避免动画等待。
       opacity: !widget.visible
           ? kAlwaysDismissedAnimation
-          : (eink ? kAlwaysCompleteAnimation : _opacity),
+          : (_instant ? kAlwaysCompleteAnimation : _opacity),
       child: widget.child,
     );
   }

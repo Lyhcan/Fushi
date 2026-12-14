@@ -968,6 +968,8 @@ const Set<String> kKnownPreferenceKeys = <String>{
   'popup_dictionary_columns',
   // bool：词典样式统一（导入词典颜色按语义映射到当前 ColorScheme）。默认 true。
   'popup_dictionary_unified_style',
+  // int（0–300 ms；默认 0 = 瞬间打开）：查词弹窗入场淡入时长。
+  'popup_entrance_fade_ms',
   'popup_instant_scroll',
   // double：瞬时滚动步长（占被滚表面视口高度的比例，0.1–1.0）。触摸 = 手指滑满
   // 这么多才跳一步，默认 0.25；滚轮 = 一格跳这么多（再乘滚轮速度），默认 0.5。

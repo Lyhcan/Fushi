@@ -650,4 +650,314 @@ void main() {
       );
     });
   });
+
+  group('M2: tap-down snapshot, cache invalidation & MouseRegion BUG-838', () {
+    testWidgets(
+      'mid-tap cue swap between onTapDown and onTapUp resolves previous cue word',
+      (WidgetTester tester) async {
+        final VideoPlayerController c = VideoPlayerController();
+        final AudioCue cueA = AudioCue()
+          ..bookKey = 'b'
+          ..chapterHref = 'ch'
+          ..sentenceIndex = 0
+          ..textFragmentId = '#s1'
+          ..text = 'Alpha'
+          ..startMs = 0
+          ..endMs = 4000
+          ..audioFileIndex = 0;
+        final AudioCue cueB = AudioCue()
+          ..bookKey = 'b'
+          ..chapterHref = 'ch'
+          ..sentenceIndex = 1
+          ..textFragmentId = '#s2'
+          ..text = 'Omega'
+          ..startMs = 4000
+          ..endMs = 8000
+          ..audioFileIndex = 0;
+        c.setCues(<AudioCue>[cueA, cueB]);
+        c.debugUpdateCueForPosition(500);
+
+        final List<(String, int, AudioCue?)> taps =
+            <(String, int, AudioCue?)>[];
+        await _pump(
+          tester,
+          VideoSubtitleOverlay(
+            controller: c,
+            onCharTap: (String sentence, int idx, Rect _, AudioCue? cue) {
+              taps.add((sentence, idx, cue));
+            },
+          ),
+        );
+
+        final Offset tapPos = tester.getCenter(find.text('A').first);
+        final TestGesture g = await tester.startGesture(tapPos);
+        await tester.pump();
+
+        // Legenda troca no meio do clique enquanto o dedo ainda está apoiado.
+        c.debugUpdateCueForPosition(5000);
+        await tester.pump();
+        expect(find.text('O'), findsWidgets);
+
+        await g.up();
+        await tester.pump();
+
+        expect(taps, hasLength(1));
+        expect(taps.single.$1, 'Alpha');
+        expect(taps.single.$2, 0);
+        expect(identical(taps.single.$3, cueA), isTrue);
+      },
+    );
+
+    testWidgets('drag cancel after onTapDown does not trigger onCharTap', (
+      WidgetTester tester,
+    ) async {
+      final VideoPlayerController c = _controllerWithCue('Alpha');
+      int tapCount = 0;
+      await _pump(
+        tester,
+        VideoSubtitleOverlay(
+          controller: c,
+          onCharTap: (_, __, ___, ____) => tapCount++,
+        ),
+      );
+
+      final TestGesture g = await tester.startGesture(
+        tester.getCenter(find.text('A').first),
+      );
+      await tester.pump();
+      await g.moveBy(const Offset(48, 0));
+      await g.cancel();
+      await tester.pump();
+      expect(tapCount, 0);
+    });
+
+    testWidgets(
+      'same-cue vertical dodge between down and up updates charRect cleanly',
+      (WidgetTester tester) async {
+        final ValueNotifier<bool> controlsVisible = ValueNotifier<bool>(false);
+        addTearDown(controlsVisible.dispose);
+        final AudioCue cueA = _cue('Alpha');
+        final VideoPlayerController c = VideoPlayerController();
+        c.setCues(<AudioCue>[cueA]);
+        c.debugUpdateCueForPosition(100);
+
+        final List<(String, Rect)> taps = <(String, Rect)>[];
+        await _pump(
+          tester,
+          VideoSubtitleOverlay(
+            controller: c,
+            bottomPadding: kVideoControlsBottomReserve - 10,
+            controlsVisible: controlsVisible,
+            onCharTap: (String sentence, int _, Rect charRect, AudioCue? __) {
+              taps.add((sentence, charRect));
+            },
+          ),
+        );
+        final Rect beforeRect = tester.getRect(find.text('A').first);
+        final TestGesture g = await tester.startGesture(beforeRect.center);
+        await tester.pump();
+
+        controlsVisible.value = true;
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+        final Rect shiftedRect = tester.getRect(find.text('A').first);
+        expect(shiftedRect.top, lessThan(beforeRect.top));
+
+        await g.up();
+        await tester.pump();
+        expect(taps, hasLength(1));
+        expect(taps.single.$1, 'Alpha');
+        expect(taps.single.$2.top, closeTo(shiftedRect.top, 0.5));
+      },
+    );
+
+    testWidgets(
+      'hitTest cache invalidates on cue change, fontSize change, and layout move',
+      (WidgetTester tester) async {
+        final AudioCue cueA = _cue('Alpha');
+        final AudioCue cueB = AudioCue()
+          ..bookKey = 'b'
+          ..chapterHref = 'ch'
+          ..sentenceIndex = 1
+          ..textFragmentId = '#s2'
+          ..text = 'Omega'
+          ..startMs = 5000
+          ..endMs = 9000
+          ..audioFileIndex = 0;
+        final VideoPlayerController c = VideoPlayerController();
+        c.setCues(<AudioCue>[cueA, cueB]);
+        c.debugUpdateCueForPosition(100);
+
+        final VideoSubtitleHitTester hitTester = VideoSubtitleHitTester();
+        double fontSize = 24;
+        double topShift = 0;
+        late StateSetter setHostState;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: StatefulBuilder(
+                builder: (BuildContext _, StateSetter setState) {
+                  setHostState = setState;
+                  return Padding(
+                    padding: EdgeInsets.only(bottom: topShift),
+                    child: VideoSubtitleOverlay(
+                      controller: c,
+                      fontSize: fontSize,
+                      hitTester: hitTester,
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final Offset alphaPos = tester.getCenter(find.text('A').first);
+        expect(hitTester.hitTest(alphaPos)?.sentence, 'Alpha');
+
+        c.debugUpdateCueForPosition(6000);
+        await tester.pump();
+        final Offset omegaPos = tester.getCenter(find.text('O').first);
+        expect(hitTester.hitTest(omegaPos)?.sentence, 'Omega');
+
+        setHostState(() => fontSize = 42);
+        await tester.pump();
+        final Offset bigOmegaPos = tester.getCenter(find.text('O').first);
+        expect(hitTester.hitTest(bigOmegaPos)?.sentence, 'Omega');
+
+        setHostState(() => topShift = 80);
+        await tester.pump();
+        final Offset movedOmegaPos = tester.getCenter(find.text('O').first);
+        expect(
+          hitTester.hitTest(bigOmegaPos),
+          isNull,
+          reason: '平移后旧位置不再命中（除非新位置恰好重合）',
+        );
+        expect(hitTester.hitTest(movedOmegaPos)?.sentence, 'Omega');
+      },
+    );
+
+    testWidgets(
+      'glyph absorption still blocks underlying pointer when MouseRegion hover is active',
+      (WidgetTester tester) async {
+        final VideoPlayerController c = _controllerWithCue('A');
+        int behindDowns = 0;
+        int charTaps = 0;
+        await _pump(
+          tester,
+          Stack(
+            children: <Widget>[
+              Positioned.fill(
+                child: Listener(
+                  behavior: HitTestBehavior.translucent,
+                  onPointerDown: (_) => behindDowns++,
+                  child: const SizedBox.expand(),
+                ),
+              ),
+              Positioned.fill(
+                child: VideoSubtitleOverlay(
+                  controller: c,
+                  onCharTap: (_, __, ___, ____) => charTaps++,
+                  onHoverChanged: (_) {},
+                  onCharHover: (_, __, ___, ____) {},
+                ),
+              ),
+            ],
+          ),
+        );
+
+        await tester.tapAt(tester.getCenter(find.text('A').first));
+        await tester.pump();
+        expect(charTaps, 1);
+        expect(
+          behindDowns,
+          0,
+          reason: '开启 MouseRegion 悬停时，命中字符仍须截断下层 Listener/DoubleTap',
+        );
+
+        await tester.tapAt(const Offset(10, 10));
+        await tester.pump();
+        expect(behindDowns, 1, reason: '点字外空白区须保持 translucent 穿透到下层');
+      },
+    );
+
+    testWidgets(
+      'glyph tap fires immediately at 0ms despite underlying GestureDetector onTap+onDoubleTap',
+      (WidgetTester tester) async {
+        final VideoPlayerController c = _controllerWithCue('Alpha');
+        int charTaps = 0;
+        int behindTaps = 0;
+        int behindDoubleTaps = 0;
+        await _pump(
+          tester,
+          Stack(
+            children: <Widget>[
+              Positioned.fill(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.translucent,
+                  onTap: () => behindTaps++,
+                  onDoubleTap: () => behindDoubleTaps++,
+                  child: const SizedBox.expand(),
+                ),
+              ),
+              Positioned.fill(
+                child: VideoSubtitleOverlay(
+                  controller: c,
+                  onCharTap: (_, __, ___, ____) => charTaps++,
+                ),
+              ),
+            ],
+          ),
+        );
+
+        await tester.tapAt(tester.getCenter(find.text('A').first));
+        // 仅 pump 一帧（0 ms 额外等待）：不得卡在 kDoubleTapTimeout (300 ms)。
+        await tester.pump();
+        expect(charTaps, 1);
+        expect(behindTaps, 0);
+        expect(behindDoubleTaps, 0);
+      },
+    );
+
+    testWidgets(
+      'double-tap outside subtitle glyphs triggers onDoubleTap with 0 onTap flashes',
+      (WidgetTester tester) async {
+        final VideoPlayerController c = _controllerWithCue('Alpha');
+        int charTaps = 0;
+        int behindTaps = 0;
+        int behindDoubleTaps = 0;
+        await _pump(
+          tester,
+          Stack(
+            children: <Widget>[
+              Positioned.fill(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.translucent,
+                  onTap: () => behindTaps++,
+                  onDoubleTap: () => behindDoubleTaps++,
+                  child: const SizedBox.expand(),
+                ),
+              ),
+              Positioned.fill(
+                child: VideoSubtitleOverlay(
+                  controller: c,
+                  onCharTap: (_, __, ___, ____) => charTaps++,
+                ),
+              ),
+            ],
+          ),
+        );
+
+        await tester.tapAt(const Offset(10, 10));
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.tapAt(const Offset(10, 10));
+        await tester.pumpAndSettle();
+
+        expect(charTaps, 0);
+        expect(behindDoubleTaps, 1);
+        expect(behindTaps, 0, reason: '双击画面绝不能先触发单次 onTap 闪出控制条');
+      },
+    );
+  });
 }

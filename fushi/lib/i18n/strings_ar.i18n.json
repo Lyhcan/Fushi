@@ -9409,6 +9409,8 @@
   "popup_ctx_sentence_text_cleared": "تم مسح النص · الصوت محفوظ",
   "popup_dictionary_max_columns": "الحد الأقصى لأعمدة القاموس (ملء تلقائي)",
   "popup_dictionary_max_columns_hint": "ملء تلقائي لهذا العدد من أعمدة القاموس لكل صف؛ الشاشات الأضيق تستخدم عدداً أقل",
+  "popup_entrance_fade_duration": "Popup entrance fade",
+  "popup_entrance_fade_duration_hint": "Fade-in duration when the dictionary popup opens. Set to 0 ms for instant opening.",
   "popup_font_size_decrease": "تصغير نص القاموس",
   "popup_font_size_increase": "تكبير نص القاموس",
   "popup_history_back": "رجوع",

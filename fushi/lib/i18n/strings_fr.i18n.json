@@ -9409,6 +9409,8 @@
   "popup_ctx_sentence_text_cleared": "Texte effacé · audio conservé",
   "popup_dictionary_max_columns": "Colonnes max du dictionnaire (remplissage auto)",
   "popup_dictionary_max_columns_hint": "Remplit automatiquement jusqu'à ce nombre de colonnes par ligne ; les écrans plus étroits en utilisent moins",
+  "popup_entrance_fade_duration": "Popup entrance fade",
+  "popup_entrance_fade_duration_hint": "Fade-in duration when the dictionary popup opens. Set to 0 ms for instant opening.",
   "popup_font_size_decrease": "Réduire le texte du dictionnaire",
   "popup_font_size_increase": "Agrandir le texte du dictionnaire",
   "popup_history_back": "Retour",

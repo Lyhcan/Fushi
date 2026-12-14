@@ -2256,8 +2256,17 @@ extension _ReaderChrome on _ReaderFushiPageState {
     final bool playing = ctrl.isPlaying;
     final bool follow = ctrl.followAudio.value;
     if (playing == _chromeLastPlaying && follow == _chromeLastFollow) return;
+    final bool followChanged = follow != _chromeLastFollow;
     _chromeLastPlaying = playing;
     _chromeLastFollow = follow;
+    if (!followChanged &&
+        !_bottomBarShouldPaint &&
+        !_chromeBarsExpanded &&
+        !_lyricsMode &&
+        !dictionaryPopupShown &&
+        !_toolbarsHidden) {
+      return;
+    }
     _rebuild(() {});
   }
 

@@ -9409,6 +9409,8 @@
   "popup_ctx_sentence_text_cleared": "Teks dikosongkan · audio dipertahankan",
   "popup_dictionary_max_columns": "Kolom kamus maks (isi otomatis)",
   "popup_dictionary_max_columns_hint": "Isi otomatis hingga sebanyak ini kolom kamus per baris; layar lebih sempit menggunakan lebih sedikit",
+  "popup_entrance_fade_duration": "Popup entrance fade",
+  "popup_entrance_fade_duration_hint": "Fade-in duration when the dictionary popup opens. Set to 0 ms for instant opening.",
   "popup_font_size_decrease": "Perkecil teks kamus",
   "popup_font_size_increase": "Perbesar teks kamus",
   "popup_history_back": "Kembali",

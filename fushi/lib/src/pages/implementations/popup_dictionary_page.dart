@@ -1399,6 +1399,9 @@ class _PopupDictionaryPageState extends ConsumerState<PopupDictionaryPage>
       // 盖住它（BUG-797 的原始症状，且这窗就是安卓专用）。故在此显式接线，让不变量由
       // 本层自己持有（守卫 test/pages/lookup_overlay_dialog_gate_guard_test.dart）。
       visible: entry.visible && !lookupPopupHiddenByDialog,
+      entranceFadeDuration: Duration(
+        milliseconds: appModel.popupEntranceFadeMs,
+      ),
       screen: MediaQuery.sizeOf(context),
       child: layer,
     );

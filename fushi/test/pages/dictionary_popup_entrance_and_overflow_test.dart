@@ -1,14 +1,21 @@
 import 'dart:io';
 
+import 'package:drift/drift.dart' hide isNull, isNotNull;
+import 'package:drift/native.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fushi/src/models/app_model.dart';
+import 'package:fushi/src/models/preferences_repository.dart';
 import 'package:fushi/src/pages/implementations/dictionary_popup_controller.dart';
 import 'package:fushi/src/pages/implementations/dictionary_popup_layer.dart';
 import 'package:fushi/src/utils/components/fushi_motion_tokens.dart'
     show FushiSpringCurve;
+import 'package:fushi_core/fushi_core.dart';
 
 import '../helpers/source_guard.dart';
+import '../helpers/test_platform_services.dart';
 import '../widgets/widget_test_helpers.dart';
 
 /// 视频页查词框「弹出动画难受」（BUG-2734，2026-09-27 用户录屏）的两个 Flutter 侧根因：
@@ -210,6 +217,139 @@ void main() {
       await tester.pumpAndSettle();
       expect(opacityOf(tester), 1.0);
     });
+
+    testWidgets('0 ms 时长：首帧即满不透明并立即回报 onEntranceSettled(true)', (
+      WidgetTester tester,
+    ) async {
+      final List<bool> settledEvents = <bool>[];
+      await tester.pumpWidget(
+        buildTestApp(
+          SizedBox(
+            width: 400,
+            height: 400,
+            child: Stack(
+              children: <Widget>[
+                parkedPopupLayer(
+                  pos: const Rect.fromLTWH(0, 0, 200, 100),
+                  visible: true,
+                  entranceFadeDuration: Duration.zero,
+                  onEntranceSettled: settledEvents.add,
+                  screen: const Size(400, 400),
+                  child: const SizedBox.expand(key: kChild),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      expect(opacityOf(tester), 1.0);
+      expect(settledEvents, <bool>[true]);
+    });
+
+    testWidgets('自定义时长 120 ms：首帧 0→60ms 半透明→120ms 满不透明', (
+      WidgetTester tester,
+    ) async {
+      Widget withDuration({required bool visible}) => buildTestApp(
+        SizedBox(
+          width: 400,
+          height: 400,
+          child: Stack(
+            children: <Widget>[
+              parkedPopupLayer(
+                pos: const Rect.fromLTWH(0, 0, 200, 100),
+                visible: visible,
+                entranceFadeDuration: const Duration(milliseconds: 120),
+                screen: const Size(400, 400),
+                child: const SizedBox.expand(key: kChild),
+              ),
+            ],
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(withDuration(visible: false));
+      await tester.pumpWidget(withDuration(visible: true));
+      expect(opacityOf(tester), 0.0);
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(opacityOf(tester), inExclusiveRange(0.0, 1.0));
+      await tester.pump(const Duration(milliseconds: 70));
+      expect(opacityOf(tester), 1.0);
+    });
+
+    testWidgets(
+      'PopupEntranceFadeScope + AppModel 偏好联动：默认 60 ms，0 ms 瞬开，设为 120 ms 时按偏好淡入',
+      (WidgetTester tester) async {
+        final FushiDatabase db = FushiDatabase.forTesting(
+          DatabaseConnection(NativeDatabase.memory()),
+        );
+        addTearDown(db.close);
+        final PreferencesRepository prefsRepo = PreferencesRepository(db);
+        await prefsRepo.loadFromDb();
+        final Directory tempDir = Directory.systemTemp.createTempSync(
+          'fushi_popup_fade_test_',
+        );
+        addTearDown(() async {
+          if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+        });
+        final AppModel appModel = AppModel(testPlatformServices())
+          ..wireLocalAudioForTesting(
+            prefsRepo: prefsRepo,
+            databaseDirectory: tempDir,
+          )
+          ..wireDatabaseForTesting(db);
+
+        Widget scoped({required bool visible}) => ProviderScope(
+          overrides: <Override>[
+            appProvider.overrideWith((Ref ref) => appModel),
+          ],
+          child: PopupEntranceFadeScope(
+            duration: Duration(milliseconds: appModel.popupEntranceFadeMs),
+            child: buildTestApp(
+              SizedBox(
+                width: 400,
+                height: 400,
+                child: Stack(
+                  children: <Widget>[
+                    parkedPopupLayer(
+                      pos: const Rect.fromLTWH(0, 0, 200, 100),
+                      visible: visible,
+                      screen: const Size(400, 400),
+                      child: const SizedBox.expand(key: kChild),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+
+        // 默认 60 ms：从 0 开始，30 ms 半透明，动画结束满不透明。
+        expect(appModel.popupEntranceFadeMs, 60);
+        await tester.pumpWidget(scoped(visible: false));
+        await tester.pumpWidget(scoped(visible: true));
+        expect(opacityOf(tester), 0.0);
+        await tester.pump(const Duration(milliseconds: 30));
+        expect(opacityOf(tester), inExclusiveRange(0.0, 1.0));
+        await tester.pumpAndSettle();
+        expect(opacityOf(tester), 1.0);
+
+        // 设为 0 ms：下次切 visible=true 首帧即满不透明，无补间等待。
+        await appModel.setPopupEntranceFadeMs(0);
+        await tester.pumpWidget(scoped(visible: false));
+        await tester.pumpWidget(scoped(visible: true));
+        expect(opacityOf(tester), 1.0);
+
+        // 设为 120 ms：下次切 visible=true 从 0 平滑淡入到 1。
+        await appModel.setPopupEntranceFadeMs(120);
+        await tester.pumpWidget(scoped(visible: false));
+        await tester.pumpWidget(scoped(visible: true));
+        expect(opacityOf(tester), 0.0);
+        await tester.pump(const Duration(milliseconds: 60));
+        expect(opacityOf(tester), inExclusiveRange(0.0, 1.0));
+        await tester.pumpAndSettle();
+        expect(opacityOf(tester), 1.0);
+      },
+    );
   });
 
   group('popupWebViewOverflow', () {

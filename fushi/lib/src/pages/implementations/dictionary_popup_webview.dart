@@ -494,6 +494,7 @@ class DictionaryPopupWebView extends ConsumerStatefulWidget {
   /// 应用（尾批渲染完兜底应用一次）——Dart 侧渲染后直接 scrollTo 不可靠：内容分批
   /// 进 DOM，首发 popupRendered 时文档往往还不够高，滚不到目标位。
   final double? restoreScrollTop;
+
   /// BYOK AI 解释的 `{{sentence}}` 上下文（见 docs/agent/ai-explanation.md §6.2）。
   ///
   /// 由宿主传入，不是 popup.js 给的：`buildMinePayload` 从来不产 `sentence`，各宿主
@@ -1375,22 +1376,31 @@ class DictionaryPopupWebViewState
   if(window.__fushiScrolledUnderInstalled) { window.__fushiScrolledUnderCheck && window.__fushiScrolledUnderCheck(); return; }
   window.__fushiScrolledUnderInstalled=true;
   var last=null;
+  var raf=0;
   function top(t){
     var de=document.documentElement, b=document.body;
     var st=Math.max(window.scrollY||0, de?de.scrollTop:0, b?b.scrollTop:0);
-    if(t&&t.nodeType===1&&t!==de&&t!==b&&t.scrollHeight>t.clientHeight&&t.id==='entries-container'){
-      st=Math.max(st,t.scrollTop);
+    if(t&&t.nodeType===1&&t.id==='entries-container'){
+      st=Math.max(st,t.scrollTop||0);
     }
     return st;
   }
-  function check(e){
-    var under=top(e&&e.target)>0;
+  function check(t){
+    var under=top(t)>0;
     if(under===last) return;
     last=under;
     try{ window.flutter_inappwebview.callHandler('popupScrolledUnder', under); }catch(_){}
   }
+  function onScroll(e){
+    if(raf) return;
+    var t=e&&e.target&&e.target.id==='entries-container'?e.target:null;
+    raf=requestAnimationFrame(function(){
+      raf=0;
+      check(t);
+    });
+  }
   window.__fushiScrolledUnderCheck=function(){ check(null); };
-  window.addEventListener('scroll',check,{capture:true,passive:true});
+  window.addEventListener('scroll',onScroll,{capture:true,passive:true});
   check(null);
 })();
 ''';
@@ -1412,10 +1422,9 @@ class DictionaryPopupWebViewState
       }
     }
     window.__fushiScrollCheck=check;
-    window.addEventListener('scroll',function(){check(false);},true);
+    window.addEventListener('scroll',function(){check(false);},{capture:true,passive:true});
   }
-  setTimeout(function(){window.__fushiScrollCheck(true);},0);
-  setTimeout(function(){window.__fushiScrollCheck(true);},150);
+  requestAnimationFrame(function(){window.__fushiScrollCheck(true);});
 })();
 ''';
 
@@ -1634,6 +1643,11 @@ JSON.stringify((function(){
     );
     return ReaderCaretScripts.moveStatus(raw);
   }
+
+  /// Benchmark/test hook to run JS inside the mounted popup WebView.
+  @visibleForTesting
+  Future<Object?> evaluateJavascriptForTesting(String source) async =>
+      _controller?.evaluateJavascript(source: source);
 
   Future<String> caretReanchor(String edge) async {
     final Object? raw = await _controller?.evaluateJavascript(
@@ -2253,8 +2267,10 @@ JSON.stringify((function(){
   String get _activeProfileId {
     final AppModel model = ref.read(appProvider);
     if (!model.isPreferencesReady) return '';
-    final Object? raw =
-        model.prefsRepo.getPref('active_profile_id', defaultValue: '');
+    final Object? raw = model.prefsRepo.getPref(
+      'active_profile_id',
+      defaultValue: '',
+    );
     return raw?.toString() ?? '';
   }
 
@@ -2277,18 +2293,17 @@ JSON.stringify((function(){
     );
   }
 
-  String _aiStateJson(AiExplanationResult result) => jsonEncode(
-        <String, Object?>{
-          'status': result.status.name,
-          'text': result.text,
-          // provider 自己写的那句（已脱敏）比通用文案有用得多。
-          if (result.providerMessage != null) 'detail': result.providerMessage,
-          // 「默认折叠 AI 解释」：只管 popup.js 把盒子画成收起还是展开，用户在这次
-          // 查词里手动开合过就以用户为准（见 popup.js __fushiAiOpen）。随每次状态
-          // 下发而不是放静态段：静态段按输入 memo，偏好变了不一定重发。
-          if (_aiCollapsedByDefault) 'collapsed': true,
-        },
-      );
+  String _aiStateJson(AiExplanationResult result) =>
+      jsonEncode(<String, Object?>{
+        'status': result.status.name,
+        'text': result.text,
+        // provider 自己写的那句（已脱敏）比通用文案有用得多。
+        if (result.providerMessage != null) 'detail': result.providerMessage,
+        // 「默认折叠 AI 解释」：只管 popup.js 把盒子画成收起还是展开，用户在这次
+        // 查词里手动开合过就以用户为准（见 popup.js __fushiAiOpen）。随每次状态
+        // 下发而不是放静态段：静态段按输入 memo，偏好变了不一定重发。
+        if (_aiCollapsedByDefault) 'collapsed': true,
+      });
 
   bool get _aiCollapsedByDefault {
     final AppModel model = ref.read(appProvider);

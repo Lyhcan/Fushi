@@ -13,6 +13,8 @@ class VideoDanmakuOverlay extends StatefulWidget {
     required this.positionMs,
     this.isPlaying,
     this.speed,
+    this.playbackListenable,
+    this.positionListenable,
     this.maxLanes = kDefaultVideoDanmakuMaxLanes,
     this.style = VideoDanmakuStyle.defaults,
     super.key,
@@ -35,6 +37,14 @@ class VideoDanmakuOverlay extends StatefulWidget {
   /// 播放速率（可选，默认 1.0）。长按倍速等场景下按帧外推需按此缩放，保持同步。
   final double Function()? speed;
 
+  /// 播放状态变化源（可选，如 [VideoPlayerController]）：暂停时停掉帧循环以省电、
+  /// 恢复播放时立刻重启 ticker。为空时退化为靠父节点重建通知。
+  final Listenable? playbackListenable;
+
+  /// 播放进度变化源（可选，如 [VideoPlayerController.positionMsListenable]）：
+  /// 暂停态用户拖动 / seek 时立即按真值重绘一帧，而不重启连续帧循环。
+  final Listenable? positionListenable;
+
   /// TODO-1376：字号/不透明度/速度/显示区域样式（即改即生效，源自全局偏好）。
   final VideoDanmakuStyle style;
 
@@ -48,8 +58,22 @@ class _VideoDanmakuOverlayState extends State<VideoDanmakuOverlay>
     vsync: this,
     duration: const Duration(days: 1),
   );
+  final ValueNotifier<int> _manualPaintTick = ValueNotifier<int>(0);
+  late final Listenable _paintListenable = Listenable.merge(<Listenable>[
+    _ticker,
+    _manualPaintTick,
+  ]);
 
-  bool get _shouldTick => widget.enabled && widget.items.isNotEmpty;
+  bool get _shouldRender => widget.enabled && widget.items.isNotEmpty;
+  bool get _shouldTick => _shouldRender && (widget.isPlaying?.call() ?? true);
+
+  int _debugBuildCount = 0;
+
+  @visibleForTesting
+  bool get debugTickerActive => _ticker.isAnimating;
+
+  @visibleForTesting
+  int get debugBuildCount => _debugBuildCount;
 
   /// 锚点真值（毫秒）：播放器时钟最近一次**变化**时读到的 [positionMs]。null = 尚未锚定。
   /// 只用来估计「此刻真值大约是多少」（[_smoothPositionMs] 的目标），不直接决定画面位置。
@@ -62,6 +86,10 @@ class _VideoDanmakuOverlayState extends State<VideoDanmakuOverlay>
 
   /// 上一帧的帧时间（微秒），平滑时钟按两帧间隔自由推进。
   int _lastFrameUs = 0;
+
+  /// 暂停/恢复切换标记：在下一渲染帧的 [_smoothPositionMs] 内重置帧时间基准，避免在
+  /// [notifyListeners] 等帧外回调直接读取 [SchedulerBinding.currentFrameTimeStamp]。
+  bool _resyncFrameOnNextSample = false;
 
   /// 平滑时钟（毫秒，带小数）：画面实际用的位置。播放中只进不退。
   double _smoothMs = 0;
@@ -79,30 +107,83 @@ class _VideoDanmakuOverlayState extends State<VideoDanmakuOverlay>
   @override
   void initState() {
     super.initState();
+    widget.playbackListenable?.addListener(_onPlaybackChanged);
+    widget.positionListenable?.addListener(_onPositionChanged);
     _syncTicker();
   }
 
   @override
   void didUpdateWidget(VideoDanmakuOverlay oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.playbackListenable != widget.playbackListenable) {
+      oldWidget.playbackListenable?.removeListener(_onPlaybackChanged);
+      widget.playbackListenable?.addListener(_onPlaybackChanged);
+    }
+    if (oldWidget.positionListenable != widget.positionListenable) {
+      oldWidget.positionListenable?.removeListener(_onPositionChanged);
+      widget.positionListenable?.addListener(_onPositionChanged);
+    }
     _syncTicker();
   }
 
   @override
   void dispose() {
+    widget.playbackListenable?.removeListener(_onPlaybackChanged);
+    widget.positionListenable?.removeListener(_onPositionChanged);
+    _manualPaintTick.dispose();
     _ticker.dispose();
     super.dispose();
   }
 
-  void _syncTicker() {
-    if (_shouldTick) {
-      if (!_ticker.isAnimating) _ticker.repeat();
-    } else {
+  void _onPlaybackChanged() {
+    if (!mounted) return;
+    bool snapped = false;
+    if (_shouldRender && !_shouldTick) {
+      final int raw = widget.positionMs();
+      if (_anchorRawMs != null && raw != _anchorRawMs) {
+        _anchorRawMs = raw;
+        _smoothMs = raw.toDouble();
+        snapped = true;
+      }
+    }
+    final bool ticked = _syncTicker();
+    if (snapped && !ticked) {
+      _manualPaintTick.value++;
+    }
+  }
+
+  void _onPositionChanged() {
+    if (!mounted || !_shouldRender || _shouldTick) return;
+    final int raw = widget.positionMs();
+    if (raw == _anchorRawMs) return;
+    _anchorRawMs = raw;
+    _smoothMs = raw.toDouble();
+    _manualPaintTick.value++;
+  }
+
+  bool _syncTicker() {
+    if (!_shouldRender) {
       if (_ticker.isAnimating) _ticker.stop(canceled: false);
-      // 不在动画时丢弃锚点：下次开启（换视频/重新开弹幕）从真值重新锚定，
+      // 关闭弹幕或清空弹幕时丢弃锚点：下次开启从真值重新锚定，
       // 不把上个视频的陈旧平滑时钟带过来。
       _anchorRawMs = null;
       _texts.clear();
+      return false;
+    }
+    if (_shouldTick) {
+      if (!_ticker.isAnimating) {
+        _resyncFrameOnNextSample = true;
+        _ticker.repeat();
+      }
+      return false;
+    } else {
+      if (_ticker.isAnimating) {
+        _ticker.stop(canceled: false);
+        _resyncFrameOnNextSample = true;
+        _manualPaintTick.value++;
+        return true;
+      }
+      return false;
     }
   }
 
@@ -141,11 +222,22 @@ class _VideoDanmakuOverlayState extends State<VideoDanmakuOverlay>
     final double speed = widget.speed?.call() ?? 1.0;
 
     if (_anchorRawMs == null) {
+      _resyncFrameOnNextSample = false;
       _anchorRawMs = raw;
       _anchorFrameUs = frameUs;
       _lastFrameUs = frameUs;
       _smoothMs = raw.toDouble();
       return raw;
+    }
+
+    if (_resyncFrameOnNextSample) {
+      _resyncFrameOnNextSample = false;
+      _anchorFrameUs = frameUs;
+      _lastFrameUs = frameUs;
+      if ((raw - _smoothMs).abs() > _snapErrorMs) {
+        _anchorRawMs = raw;
+        _smoothMs = raw.toDouble();
+      }
     }
 
     final double dtMs = (frameUs - _lastFrameUs).clamp(0, 1 << 31) / 1000.0;
@@ -189,7 +281,7 @@ class _VideoDanmakuOverlayState extends State<VideoDanmakuOverlay>
 
   @override
   Widget build(BuildContext context) {
-    if (!_shouldTick) {
+    if (!_shouldRender) {
       return const IgnorePointer(
         key: Key('video-danmaku-ignore-pointer'),
         ignoring: true,
@@ -204,8 +296,9 @@ class _VideoDanmakuOverlayState extends State<VideoDanmakuOverlay>
       // 兄弟节点每帧一起重录（BUG-4852）。
       child: RepaintBoundary(
         child: AnimatedBuilder(
-          animation: _ticker,
+          animation: _paintListenable,
           builder: (BuildContext context, _) {
+            _debugBuildCount++;
             return LayoutBuilder(
               builder: (BuildContext context, BoxConstraints constraints) {
                 final VideoDanmakuLayoutSnapshot snapshot = _layout.layout(

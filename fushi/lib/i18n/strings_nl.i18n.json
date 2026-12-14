@@ -9409,6 +9409,8 @@
   "popup_ctx_sentence_text_cleared": "Tekst gewist · audio behouden",
   "popup_dictionary_max_columns": "Max. woordenboekkolommen (automatisch vullen)",
   "popup_dictionary_max_columns_hint": "Vult automatisch tot dit aantal woordenboekkolommen per rij; smallere schermen gebruiken er minder",
+  "popup_entrance_fade_duration": "Popup entrance fade",
+  "popup_entrance_fade_duration_hint": "Fade-in duration when the dictionary popup opens. Set to 0 ms for instant opening.",
   "popup_font_size_decrease": "Kleinere woordenboektekst",
   "popup_font_size_increase": "Grotere woordenboektekst",
   "popup_history_back": "Terug",

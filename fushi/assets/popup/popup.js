@@ -1202,6 +1202,7 @@ function openExternalLink(url) {
 
 /** 当前钉住的那枚 .deinflection-tag；null = 未钉住（hover 预览态或已收起）。 */
 let _grammarPinnedAnchor = null;
+let _grammarTooltipVisible = false;
 
 // BUG-3667：浏览器扩展把弹窗画在网页的 shadow root 里，浮层挂在 shadow root 顶层
 // （__fushiOverlayParent），**不是** #entries-container 的后代；而主题变量（--surface-
@@ -1259,7 +1260,7 @@ function ensureGrammarTooltip() {
        钉住态在**锚点**滚走时同样收起：坐标是按锚点算的，锚点走了还钉在原地更怪。
        但浮层自己的滚动必须豁免（见 onGrammarTooltipScroll）——它带
        overflow-y:auto，长说明就是要在它内部滚着读的。 */
-    document.addEventListener('scroll', onGrammarTooltipScroll, true);
+    document.addEventListener('scroll', onGrammarTooltipScroll, { capture: true, passive: true });
     document.addEventListener('pointerdown', onGrammarTooltipPointerDown, true);
     return tooltip;
 }
@@ -1270,6 +1271,7 @@ function ensureGrammarTooltip() {
    必然溢出。裸把 hideGrammarTooltip 当监听器注册，用户往下读一行浮层就自杀了，
    等于把「读不到折线以下」换掉了旧 .overlay 的毛病。豁免与上面 pointerdown 同形。 */
 function onGrammarTooltipScroll(e) {
+    if (!_grammarTooltipVisible && !_grammarPinnedAnchor) return;
     const raw = __fushiEventTarget(e);
     const target = raw?.nodeType === Node.TEXT_NODE ? raw.parentElement : raw;
     if (target?.closest?.('.grammar-tooltip')) return;
@@ -1315,6 +1317,7 @@ function showGrammarTooltip(element, pinned) {
     if (titleEl) titleEl.textContent = pinned ? (element.textContent || '') : '';
     tooltip.classList.toggle('is-pinned', !!pinned);
     _grammarPinnedAnchor = pinned ? element : null;
+    _grammarTooltipVisible = true;
 
     tooltip.style.display = 'block';
 
@@ -1365,6 +1368,7 @@ function showGrammarTooltip(element, pinned) {
 
 function hideGrammarTooltip() {
     _grammarPinnedAnchor = null;
+    _grammarTooltipVisible = false;
     const root = __fushiRootNode();
     const tooltip = root.querySelector('.grammar-tooltip');
     if (!tooltip) return;
@@ -9406,10 +9410,23 @@ function __fushiObserveContentResize(){
     if (!window.flutter_inappwebview || typeof window.flutter_inappwebview.callHandler !== 'function') return;
     var target = __fushiContainer() || document.body;
     if (!target) return;
-    __fushiContentResizeObserver = new ResizeObserver(function(){
+    var __fushiContentResizeDelayTimer = 0;
+    var reportResize = function () {
         if (__fushiContentResizeRaf) return;
         __fushiContentResizeRaf = requestAnimationFrame(function(){
             __fushiContentResizeRaf = 0;
+            var sinceScroll = (typeof __fushiLastScrollAt === 'number' && __fushiLastScrollAt > 0 && typeof performance !== 'undefined' && typeof performance.now === 'function')
+                ? performance.now() - __fushiLastScrollAt
+                : LAZY_WARM_SCROLL_QUIET_MS;
+            if (sinceScroll >= 0 && sinceScroll < LAZY_WARM_SCROLL_QUIET_MS) {
+                if (!__fushiContentResizeDelayTimer) {
+                    __fushiContentResizeDelayTimer = setTimeout(function () {
+                        __fushiContentResizeDelayTimer = 0;
+                        reportResize();
+                    }, Math.max(16, Math.ceil(LAZY_WARM_SCROLL_QUIET_MS - sinceScroll)));
+                }
+                return;
+            }
             var h = __fushiReportedContentHeight();
             if (Math.abs(h - __fushiLastContentResizeReport) < 1) return;
             __fushiLastContentResizeReport = h;
@@ -9418,7 +9435,8 @@ function __fushiObserveContentResize(){
                     window.innerHeight || document.documentElement.clientHeight || 0);
             } catch (_) { /* 复报失败只是少一次伸缩，绝不阻断弹窗 */ }
         });
-    });
+    };
+    __fushiContentResizeObserver = new ResizeObserver(reportResize);
     __fushiContentResizeObserver.observe(target);
 }
 
@@ -9491,10 +9509,21 @@ function _firePopupRendered(stillRendering) {
     // frame in every cold/nested popup. Force style/layout discovery, then keep
     // the already-hidden layer parked until the configured font is ready. Warm
     // slots hit an already-resolved promise and only pay one microtask.
-    if (window.__fushiDictionaryFontsConfigured &&
-        document.fonts && document.fonts.ready) {
+    const fontRevision = typeof window.__fushiFontRevision === 'number'
+        ? window.__fushiFontRevision
+        : 0;
+    const fontsReady = (window.__fushiDictionaryFontsConfigured &&
+        window.__fushiFontsReadyRevision !== fontRevision &&
+        document.fonts)
+        ? document.fonts.ready
+        : null;
+    if (fontsReady) {
         try { void document.body.offsetWidth; } catch (_) { /* no-op */ }
-        Promise.resolve(document.fonts.ready).then(finish, finish);
+        const doneFonts = () => {
+            window.__fushiFontsReadyRevision = fontRevision;
+            finish();
+        };
+        Promise.resolve(fontsReady).then(doneFonts, doneFonts);
     } else {
         finish();
     }
@@ -9744,16 +9773,46 @@ const __fushiLazyEntriesSupported = (() => {
     }
 })();
 
+let __fushiLazyHeightTimer = 0;
+function __fushiScheduleLazyHeightReport(generation) {
+    if (__fushiLazyHeightTimer || typeof setTimeout !== 'function') return;
+    const sinceScroll = (typeof __fushiLastScrollAt === 'number' && __fushiLastScrollAt > 0 &&
+        typeof performance !== 'undefined' && typeof performance.now === 'function')
+        ? performance.now() - __fushiLastScrollAt
+        : LAZY_WARM_SCROLL_QUIET_MS;
+    const delay = (sinceScroll >= 0 && sinceScroll < LAZY_WARM_SCROLL_QUIET_MS)
+        ? Math.max(16, Math.ceil(LAZY_WARM_SCROLL_QUIET_MS - sinceScroll))
+        : 0;
+    if (delay <= 0) {
+        _reportPopupHeight();
+        return;
+    }
+    __fushiLazyHeightTimer = setTimeout(() => {
+        __fushiLazyHeightTimer = 0;
+        if (generation !== window._renderGeneration || window._renderInProgress) return;
+        const quiet = performance.now() - __fushiLastScrollAt;
+        if (__fushiLastScrollAt > 0 && quiet < LAZY_WARM_SCROLL_QUIET_MS) {
+            __fushiScheduleLazyHeightReport(generation);
+            return;
+        }
+        _reportPopupHeight();
+    }, delay);
+}
+
 function __fushiOnLazyEntryVisibility(ev) {
     const entryEl = ev.currentTarget;
     if (!entryEl) return;
     entryEl.__fushiRenderSkipped = !!ev.skipped;
     if (ev.skipped || !entryEl.isConnected) return;
     const bodies = [...entryEl.querySelectorAll('.glossary-section > .category-body')];
-    if (bodies.length) layoutMasonry(bodies);
+    if (bodies.length && (dictColumns() > 1 || __fushiHasStickyMasonryCols(bodies))) {
+        layoutMasonry(bodies);
+    }
     // 词条从 contain-intrinsic-size 的预估高度换成了真实高度：结果不满一屏时宿主是按
-    // 内容高度给弹窗定尺的，不复报就会按预估高度留白。尾批在途时由收尾那一发统一报。
-    if (!window._renderInProgress) _reportPopupHeight();
+    // 内容高度给弹窗定尺的，不复报就会按预估高度留白。尾批在途或用户正滑时合并延迟报。
+    if (!window._renderInProgress) {
+        __fushiScheduleLazyHeightReport(window._renderGeneration);
+    }
 }
 
 // [entryEl] 交给浏览器按需渲染。初始视为「被跳过」：首次渲染判定前 masonry 不碰它，
@@ -9860,12 +9919,22 @@ function __fushiChunkLongGlossary(root, dictName) {
     walk(root);
 }
 
-function __fushiUnlazyEntry(entryEl) {
+function __fushiHasStickyMasonryCols(bodies) {
+    for (const body of bodies) {
+        if (body && body.dataset && body.dataset.masonryCols) return true;
+    }
+    return false;
+}
+
+function __fushiUnlazyEntry(entryEl, deferMasonry) {
     entryEl.removeEventListener('contentvisibilityautostatechange', __fushiOnLazyEntryVisibility);
     entryEl.classList.remove('fushi-lazy-entry');
     entryEl.__fushiRenderSkipped = false;
-    entryEl.querySelectorAll('.glossary-section > .category-body').forEach(markMasonryDirty);
-    scheduleMasonry();
+    if (!masonrySupported()) return;
+    const bodies = [...entryEl.querySelectorAll('.glossary-section > .category-body')];
+    if (dictColumns() <= 1 && !__fushiHasStickyMasonryCols(bodies)) return;
+    bodies.forEach(markMasonryDirty);
+    if (!deferMasonry) scheduleMasonry();
 }
 
 // 尾批建完后，空闲时自上而下把仍按需渲染的词条与长释义段转回普通渲染：用户滚到之前
@@ -9873,7 +9942,7 @@ function __fushiUnlazyEntry(entryEl) {
 // 落在随后那一帧），单帧成本有上界——与旧版「整个巨型词条一帧付清」不同。用户正在滚动
 // 时暂停：滚动中靠近视口的段浏览器本就会按需渲染，预热再往同一帧里塞排版只会添堵。
 // 查词时视频是暂停的，这段空闲 CPU 不与播放争抢；换词（换代）立即停止。
-const LAZY_WARM_CHARS_PER_STEP = 800;   // 4 倍降速下一步约 50ms
+const LAZY_WARM_CHARS_PER_STEP = 800;
 const LAZY_WARM_SCROLL_QUIET_MS = 200;
 let __fushiLastScrollAt = 0;
 function __fushiNoteScroll() { __fushiLastScrollAt = performance.now(); }
@@ -9894,6 +9963,7 @@ function __fushiWarmLazyContent(generation) {
     const schedule = (typeof requestIdleCallback === 'function')
         ? (fn) => requestIdleCallback(fn, { timeout: 500 })
         : (fn) => setTimeout(fn, 32);
+    let warmedAny = false;
     const step = () => {
         if (generation !== window._renderGeneration) return;
         const root = __fushiContainer();
@@ -9904,6 +9974,7 @@ function __fushiWarmLazyContent(generation) {
             return;
         }
         let budget = LAZY_WARM_CHARS_PER_STEP;
+        let dirtyForStep = false;
         while (budget > 0) {
             const entryEl = root.querySelector(':scope > .entry.fushi-lazy-entry');
             if (entryEl) {
@@ -9913,15 +9984,27 @@ function __fushiWarmLazyContent(generation) {
                     chunked += (c.textContent || '').length;
                 });
                 budget -= Math.max(1, (entryEl.textContent || '').length - chunked);
-                __fushiUnlazyEntry(entryEl);
+                __fushiUnlazyEntry(entryEl, true);
+                warmedAny = true;
+                if (masonryDirtyBodies.size > 0 || masonryDirtyAll) {
+                    dirtyForStep = true;
+                }
                 continue;
             }
             // 进过预渲染区的段已在事件里回到普通渲染，剩下的都是从没渲染过的。
             const chunk = root.querySelector('.fushi-lazy-chunk');
-            if (!chunk) return;
+            if (!chunk) {
+                if (dirtyForStep) scheduleMasonry();
+                if (warmedAny && !masonryRaf && !window._renderInProgress) {
+                    _reportPopupHeight();
+                }
+                return;
+            }
             budget -= (chunk.textContent || '').length;
             __fushiReleaseLazyChunk(chunk);
+            warmedAny = true;
         }
+        if (dirtyForStep) scheduleMasonry();
         schedule(step);
     };
     schedule(step);
@@ -9934,6 +10017,7 @@ function __fushiBodyRenderSkipped(body) {
 
 function observeMasonryTargets() {
     if (!masonrySupported()) return;
+    if (dictColumns() <= 1 && !__fushiHasStickyMasonryCols(masonryBodies())) return;
     if (!masonryObserver) {
         // 卡片尺寸变化只标脏它所在的 body（其它词条纹丝不动）；找不到所属 body 时退化全量。
         masonryObserver = new ResizeObserver(observed => {
@@ -9970,6 +10054,14 @@ function scheduleMasonry() {
     if (!masonrySupported()) return;
     // 没标脏任何 body 的调用 = 全量（历史无参语义：resize / 换列数 / 收尾）。
     if (masonryDirtyBodies.size === 0) masonryDirtyAll = true;
+    if (dictColumns() <= 1) {
+        const bodies = masonryDirtyAll ? masonryBodies() : [...masonryDirtyBodies];
+        if (!__fushiHasStickyMasonryCols(bodies)) {
+            masonryDirtyAll = false;
+            masonryDirtyBodies.clear();
+            return;
+        }
+    }
     if (masonryRaf) return;
     const generation = window._renderGeneration;
     masonryRaf = requestAnimationFrame(() => {
@@ -9980,6 +10072,7 @@ function scheduleMasonry() {
         masonryDirtyAll = false;
         masonryDirtyBodies.clear();
         if (generation !== window._renderGeneration) return;
+        if (dictColumns() > 1 && !masonryObserver) observeMasonryTargets();
         layoutMasonry(all ? undefined : dirty);
         // 铺完复报高度（容器高度已由 masonry 改写），让宿主给弹窗重新定尺。
         // 尾批在途（首发与末发 popupRendered 之间）的中间高度不报：那些帧的高度
@@ -10524,6 +10617,10 @@ window.renderPopup = function() {
     // returned before advancing this generation, so an old multi-entry timer
     // could append stale cards into the freshly-rendered empty state.
     const gen = ++window._renderGeneration;
+    if (__fushiLazyHeightTimer && typeof clearTimeout === 'function') {
+        clearTimeout(__fushiLazyHeightTimer);
+        __fushiLazyHeightTimer = 0;
+    }
     // 换词重渲染：上一个词的音频源菜单随旧 DOM 作废。
     if (typeof closeAudioSourceMenu === 'function') closeAudioSourceMenu(false);
     // 灯箱挂在 __fushiOverlayParent()（词条容器之外），换 innerHTML 摘不掉它：上一个词的
@@ -11852,26 +11949,49 @@ if (!(typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id)) {
 // setPopupScrollIndicatorActive 同法同参）。capture:true 才收得到内部滚动容器
 // （.grammar-tooltip / .expression-scroll 等）的 scroll（scroll 不冒泡）。
 var __fushiPopupScrollIndicatorTimer = 0;
+var __fushiPopupScrollRootActive = false;
+var __fushiPopupScrollTargets = typeof Set === 'function' ? new Set() : null;
 document.addEventListener('scroll', function (event) {
     var root = document.documentElement;
     var body = document.body;
     var activeClass = 'popup-scroll-active';
-    root.classList.add(activeClass);
-    if (body) body.classList.add(activeClass);
+    if (!__fushiPopupScrollRootActive) {
+        __fushiPopupScrollRootActive = true;
+        if (root && root.classList) root.classList.add(activeClass);
+        if (body && body.classList) body.classList.add(activeClass);
+    }
     var scrollTarget = event.target && event.target.nodeType === Node.ELEMENT_NODE
         ? event.target
         : null;
     if (scrollTarget && scrollTarget.classList) {
-        scrollTarget.classList.add(activeClass);
+        if (__fushiPopupScrollTargets) {
+            if (!__fushiPopupScrollTargets.has(scrollTarget)) {
+                __fushiPopupScrollTargets.add(scrollTarget);
+                scrollTarget.classList.add(activeClass);
+            }
+        } else {
+            scrollTarget.classList.add(activeClass);
+        }
     }
     if (__fushiPopupScrollIndicatorTimer) {
         clearTimeout(__fushiPopupScrollIndicatorTimer);
     }
     __fushiPopupScrollIndicatorTimer = setTimeout(function () {
-        root.classList.remove(activeClass);
-        if (body) body.classList.remove(activeClass);
-        document.querySelectorAll('.' + activeClass).forEach(function (element) {
-            element.classList.remove(activeClass);
-        });
+        __fushiPopupScrollIndicatorTimer = 0;
+        __fushiPopupScrollRootActive = false;
+        if (root && root.classList) root.classList.remove(activeClass);
+        if (body && body.classList) body.classList.remove(activeClass);
+        if (__fushiPopupScrollTargets) {
+            __fushiPopupScrollTargets.forEach(function (element) {
+                if (element && element.classList) {
+                    element.classList.remove(activeClass);
+                }
+            });
+            __fushiPopupScrollTargets.clear();
+        } else {
+            document.querySelectorAll('.' + activeClass).forEach(function (element) {
+                element.classList.remove(activeClass);
+            });
+        }
     }, 900);
 }, { passive: true, capture: true });

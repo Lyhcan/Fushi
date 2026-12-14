@@ -13,6 +13,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fushi/main.dart' as app;
 import 'package:fushi/src/diagnostics/ui_activity_probe.dart';
+import 'package:fushi/src/diagnostics/video_diag_log.dart';
 import 'package:fushi/src/media/audiobook/audiobook_controller.dart';
 import 'package:fushi/src/media/collections/collection_episode_slot.dart'
     show loadCollectionEpisodeSlots;
@@ -28,6 +29,12 @@ import 'package:fushi/src/media/video/video_import_dialog.dart'
 import 'package:fushi/src/media/video/video_library_section.dart';
 import 'package:fushi/src/media/video/video_subtitle_overlay.dart';
 import 'package:fushi/src/models/app_model.dart';
+import 'package:fushi/src/pages/base_source_page.dart' show BaseSourcePageState;
+import 'package:fushi/src/pages/implementations/dictionary_popup_webview.dart'
+    show
+        DictionaryPopupWebView,
+        DictionaryPopupWebViewState,
+        dictionaryPopupWebViewUsesHybridComposition;
 import 'package:fushi/src/pages/implementations/home_page.dart';
 import 'package:fushi/src/pages/implementations/home_video_page.dart'
     show openLocalVideoBook;
@@ -35,6 +42,7 @@ import 'package:fushi/src/pages/implementations/media_collection_detail_page.dar
 import 'package:fushi/src/pages/implementations/media_server/media_server_aggregate_search_view.dart';
 import 'package:fushi/src/pages/implementations/media_server/media_server_session.dart';
 import 'package:fushi/src/pages/implementations/music/music_lyrics_page.dart';
+import 'package:fushi/src/pages/implementations/reader_fushi_page.dart';
 import 'package:fushi/src/pages/implementations/video_fushi_page.dart';
 import 'package:fushi/src/reader/reader_audio_position.dart';
 import 'package:fushi/src/reader/reader_chapter_perf_trace.dart';
@@ -211,12 +219,117 @@ Future<AppModel> _readyAppModel(WidgetTester tester) async {
   return appModel;
 }
 
-Future<void> _touchTapAt(WidgetTester tester, Offset pos) async {
-  final TestPointer pointer = TestPointer(1, PointerDeviceKind.touch);
-  await tester.sendEventToBinding(pointer.down(pos));
+int _nextPerfPointerId = 1;
+
+Duration _currentMonotonicPointerTimeStamp() {
+  final Duration sysTs = SchedulerBinding.instance.currentSystemFrameTimeStamp;
+  if (sysTs > Duration.zero) return sysTs;
+  return Duration(microseconds: developer.Timeline.now);
+}
+
+Future<({int downUptimeMs, int upUptimeMs, double holdAndGapMs})>
+_touchTapAtWithTimes(WidgetTester tester, Offset pos) async {
+  final Stopwatch holdSw = Stopwatch()..start();
+  final int downUptimeMs = VideoDiagLog.instance.uptimeMs;
+  final Duration downTs = _currentMonotonicPointerTimeStamp();
+  final TestPointer pointer = TestPointer(
+    _nextPerfPointerId++,
+    PointerDeviceKind.touch,
+  );
+  await tester.sendEventToBinding(pointer.down(pos, timeStamp: downTs));
   await _wait(35);
-  await tester.sendEventToBinding(pointer.up());
+  final int upUptimeMs = VideoDiagLog.instance.uptimeMs;
+  final Duration upTs = downTs + const Duration(milliseconds: 35);
+  await tester.sendEventToBinding(pointer.up(timeStamp: upTs));
   await _wait(16);
+  holdSw.stop();
+  return (
+    downUptimeMs: downUptimeMs,
+    upUptimeMs: upUptimeMs,
+    holdAndGapMs: holdSw.elapsedMicroseconds / 1000.0,
+  );
+}
+
+Future<void> _touchTapAt(WidgetTester tester, Offset pos) async {
+  await _touchTapAtWithTimes(tester, pos);
+}
+
+final RegExp _uptimeBracketRe = RegExp(r'\[\s*(\d+)\.(\d{3})\]');
+final RegExp _stageMetricRe = RegExp(r'(\w+)=\+(\d+)ms');
+
+/// Parses [VideoDiagLog] lines emitted during one lookup round so E2E timing can
+/// honestly separate synthetic touch hold time, Flutter/FFI prep, WebView render
+/// (`push -> rendered`), and poll overhead.
+Map<String, double>? _extractLookupTraceBreakdown(
+  List<String> newLines, {
+  required int upUptimeMs,
+  required double totalE2eMs,
+  required double holdAndGapMs,
+}) {
+  int? parseLineUptimeMs(String line) {
+    final Match? m = _uptimeBracketRe.firstMatch(line);
+    if (m == null) return null;
+    final int secs = int.parse(m.group(1)!);
+    final int ms = int.parse(m.group(2)!);
+    return secs * 1000 + ms;
+  }
+
+  String? doneLine;
+  String? beginLine;
+  for (final String line in newLines) {
+    if (line.contains('[lookup] begin ')) {
+      beginLine ??= line;
+    } else if (line.contains('[lookup] done ')) {
+      doneLine = line;
+    }
+  }
+  if (doneLine == null || beginLine == null) return null;
+  final int? beginUptimeMs = parseLineUptimeMs(beginLine);
+  final int? doneUptimeMs = parseLineUptimeMs(doneLine);
+  if (beginUptimeMs == null || doneUptimeMs == null) return null;
+
+  final Map<String, double> metrics = <String, double>{
+    'harness_hold_ms': holdAndGapMs,
+    'tap_up_to_begin_ms': (beginUptimeMs - upUptimeMs)
+        .clamp(0, 10000)
+        .toDouble(),
+    'tap_up_to_done_ms': (doneUptimeMs - upUptimeMs).clamp(0, 10000).toDouble(),
+    'tap_down_to_poll_ms': totalE2eMs,
+  };
+  for (final Match m in _stageMetricRe.allMatches(doneLine)) {
+    final String stage = m.group(1)!;
+    final double delta = double.parse(m.group(2)!);
+    metrics['stage_${stage}_ms'] = delta;
+  }
+  final Match? totMatch = RegExp(r'total=(\d+)ms').firstMatch(doneLine);
+  if (totMatch != null) {
+    metrics['trace_total_ms'] = double.parse(totMatch.group(1)!);
+  }
+  // Real time from pointer.up() until content was rendered/revealed in DOM,
+  // independent of _PopupEntranceFade animation duration and poll loop slack.
+  if (metrics.containsKey('trace_total_ms')) {
+    metrics['tap_up_to_content_ready_ms'] =
+        metrics['tap_up_to_begin_ms']! + metrics['trace_total_ms']!;
+  }
+  return metrics;
+}
+
+Map<String, dynamic> _aggregateBreakdownStats(
+  List<Map<String, double>> samples,
+) {
+  final Set<String> keys = <String>{};
+  for (final Map<String, double> s in samples) {
+    keys.addAll(s.keys);
+  }
+  final Map<String, dynamic> out = <String, dynamic>{};
+  for (final String k in keys) {
+    final List<double> vals = <double>[
+      for (final Map<String, double> s in samples)
+        if (s.containsKey(k)) s[k]!,
+    ];
+    out[k] = _statsMs(vals);
+  }
+  return out;
 }
 
 void main() {
@@ -241,8 +354,17 @@ void main() {
         await _runEpubScenario(tester, appModel, fixturesDir);
       case 'epub_audiobook':
         await _runEpubAudiobookScenario(binding, tester, appModel, fixturesDir);
+      case 'epub_audiobook_lookup':
+        await _runEpubAudiobookLookupScenario(
+          binding,
+          tester,
+          appModel,
+          fixturesDir,
+        );
       case 'dict':
         await _runDictScenario(binding, tester, appModel, fixturesDir);
+      case 'popup_scroll':
+        await _runPopupScrollScenario(binding, tester, appModel, fixturesDir);
       case 'danmaku':
         await _runDanmakuScenario(tester, appModel, fixturesDir);
       case 'jellyfin':
@@ -447,8 +569,15 @@ File _writeBenchWav120s(String path) {
   return f;
 }
 
-Future<void> _runEpubAudiobookScenario(
-  IntegrationTestWidgetsFlutterBinding binding,
+typedef _OpenedAudiobookSession = ({
+  String bookKey,
+  int targetChapter,
+  AudiobookRepository abRepo,
+  AudiobookPlayerController abCtrl,
+  NavigatorState nav,
+});
+
+Future<_OpenedAudiobookSession> _openEpubWithAudiobook(
   WidgetTester tester,
   AppModel appModel,
   String fixturesDir,
@@ -561,7 +690,6 @@ Future<void> _runEpubAudiobookScenario(
       : targetChapter;
   final String nextHref =
       (rawChapters[nextSec] as Map<String, dynamic>)['href'] as String;
-  // Pad up to 2,500 cues to mirror a full-length book in _allBookCues/_chapterCues
   while (cues.length < 2500) {
     final int idx = cues.length;
     cues.add(
@@ -644,8 +772,34 @@ Future<void> _runEpubAudiobookScenario(
   expect(abCtrl, isNotNull, reason: 'Audiobook controller must attach');
   await _wait(1500);
 
+  return (
+    bookKey: bookKey,
+    targetChapter: targetChapter,
+    abRepo: abRepo,
+    abCtrl: abCtrl!,
+    nav: nav,
+  );
+}
+
+Future<void> _runEpubAudiobookScenario(
+  IntegrationTestWidgetsFlutterBinding binding,
+  WidgetTester tester,
+  AppModel appModel,
+  String fixturesDir,
+) async {
+  final _OpenedAudiobookSession session = await _openEpubWithAudiobook(
+    tester,
+    appModel,
+    fixturesDir,
+  );
+  final String bookKey = session.bookKey;
+  final AudiobookRepository abRepo = session.abRepo;
+  final AudiobookPlayerController abCtrl = session.abCtrl;
+  final NavigatorState nav = session.nav;
+  const Key webViewKey = ValueKey<String>('fushi_webview');
+
   int dbWrites = 0;
-  final Future<void> Function(String, int)? origWrite = abCtrl!.onPositionWrite;
+  final Future<void> Function(String, int)? origWrite = abCtrl.onPositionWrite;
   abCtrl.onPositionWrite = (String uid, int posMs) async {
     dbWrites++;
     if (origWrite != null) {
@@ -861,6 +1015,356 @@ Future<void> _runEpubAudiobookScenario(
 }
 
 // ============================================================================
+// SCENARIO 1C: EPUB LOOKUP LATENCY (AUDIOBOOK PAUSED vs PLAYING)
+// ============================================================================
+Future<void> _runEpubAudiobookLookupScenario(
+  IntegrationTestWidgetsFlutterBinding binding,
+  WidgetTester tester,
+  AppModel appModel,
+  String fixturesDir,
+) async {
+  await SystemChrome.setPreferredOrientations(const <DeviceOrientation>[
+    DeviceOrientation.portraitUp,
+  ]);
+  await _wait(500);
+  await tester.pump();
+  try {
+    // Ensure English dictionary is active
+    if (appModel.dictionaries.isEmpty) {
+      final File wty = File('$fixturesDir/wty-en-en.zip');
+      if (wty.existsSync()) {
+        final ValueNotifier<String> prog = ValueNotifier<String>('');
+        await appModel.importDictionary(
+          file: wty,
+          progressNotifier: prog,
+          onImportSuccess: () {},
+        );
+        prog.dispose();
+      }
+    }
+    await ReaderFushiSource.instance.setPauseOnLookup(value: true);
+
+    final _OpenedAudiobookSession session = await _openEpubWithAudiobook(
+      tester,
+      appModel,
+      fixturesDir,
+    );
+    final String bookKey = session.bookKey;
+    final AudiobookRepository abRepo = session.abRepo;
+    final AudiobookPlayerController abCtrl = session.abCtrl;
+    final NavigatorState nav = session.nav;
+    const Key webViewKey = ValueKey<String>('fushi_webview');
+    const Key playBarKey = ValueKey<String>('fushi_play_bar');
+
+    Future<void> dismissPopupCleanly() async {
+      final Size screen = tester.getSize(find.byType(MaterialApp).first);
+      final Finder popupWebViews = find.byType(DictionaryPopupWebView);
+      final List<Rect> occupiedRects = <Rect>[
+        for (final Element el in popupWebViews.evaluate())
+          Rect.fromLTRB(
+            tester.getTopLeft(find.byElementPredicate((e) => e == el)).dx - 12,
+            tester.getTopLeft(find.byElementPredicate((e) => e == el)).dy - 48,
+            tester.getBottomRight(find.byElementPredicate((e) => e == el)).dx +
+                12,
+            tester.getBottomRight(find.byElementPredicate((e) => e == el)).dy +
+                48,
+          ),
+      ];
+      final List<Offset> corners = <Offset>[
+        const Offset(16, 16),
+        Offset(16, screen.height - 16),
+        Offset(screen.width - 16, 16),
+        Offset(screen.width - 16, screen.height - 16),
+      ];
+      final List<Offset> ordered = <Offset>[
+        ...corners.where(
+          (Offset c) => occupiedRects.every((Rect r) => !r.contains(c)),
+        ),
+        ...corners.where(
+          (Offset c) => occupiedRects.any((Rect r) => r.contains(c)),
+        ),
+      ];
+      for (int attempt = 0; attempt < ordered.length; attempt++) {
+        if (find.byType(LookupDismissBarrier).evaluate().isEmpty) break;
+        await _touchTapAt(tester, ordered[attempt]);
+        for (
+          int i = 0;
+          i < 35 && find.byType(LookupDismissBarrier).evaluate().isNotEmpty;
+          i++
+        ) {
+          await _wait(30);
+          await tester.pump();
+        }
+      }
+      await _wait(160);
+      await tester.pump();
+    }
+
+    Future<void> ensureChromeHidden() async {
+      if (find.byType(LookupDismissBarrier).evaluate().isNotEmpty) {
+        await dismissPopupCleanly();
+      }
+      if (find.byKey(playBarKey).evaluate().isEmpty) return;
+      final Rect currentWebRect = tester.getRect(find.byKey(webViewKey));
+      final List<Offset> togglePoints = <Offset>[
+        Offset(currentWebRect.left + 8, currentWebRect.center.dy),
+        Offset(currentWebRect.right - 8, currentWebRect.center.dy),
+        Offset(currentWebRect.center.dx, currentWebRect.top + 12),
+        Offset(currentWebRect.center.dx, currentWebRect.bottom - 12),
+        currentWebRect.center,
+      ];
+      for (final Offset pt in togglePoints) {
+        if (find.byKey(playBarKey).evaluate().isEmpty) return;
+        await _touchTapAt(tester, pt);
+        await _wait(500);
+        await tester.pump();
+        if (find.byType(LookupDismissBarrier).evaluate().isNotEmpty) {
+          await dismissPopupCleanly();
+        }
+      }
+    }
+
+    if (abCtrl.isPlaying) {
+      await abCtrl.pause();
+      await _wait(250);
+    }
+    await ensureChromeHidden();
+    final Rect webRect = tester.getRect(find.byKey(webViewKey));
+    final dynamic pageState = tester.state(find.byType(ReaderFushiPage));
+
+    // Calibrate up to 8 real English word coordinates in the rendered chapter
+    final List<Offset> wordTargets = <Offset>[];
+    final List<double> yFracs = <double>[
+      0.26,
+      0.32,
+      0.38,
+      0.44,
+      0.50,
+      0.56,
+      0.62,
+      0.68,
+      0.74,
+    ];
+    final List<double> xFracs = <double>[0.28, 0.44, 0.60, 0.36, 0.52];
+    for (final double yf in yFracs) {
+      if (wordTargets.length >= 8) break;
+      for (final double xf in xFracs) {
+        if (wordTargets.length >= 8) break;
+        final Offset candidate = Offset(
+          webRect.left + webRect.width * xf,
+          webRect.top + webRect.height * yf,
+        );
+        await _touchTapAt(tester, candidate);
+        bool opened = false;
+        for (int p = 0; p < 50; p++) {
+          await _wait(20);
+          await tester.pump();
+          if (find.byType(LookupDismissBarrier).evaluate().isNotEmpty &&
+              pageState.caretTopPopupState != null) {
+            opened = true;
+            break;
+          }
+        }
+        if (opened) {
+          wordTargets.add(candidate);
+          await dismissPopupCleanly();
+        } else {
+          await ensureChromeHidden();
+        }
+      }
+    }
+    _logProof(
+      'EPUB lookup calibrated ${wordTargets.length} real word tap positions',
+    );
+    expect(
+      wordTargets.length,
+      greaterThanOrEqualTo(4),
+      reason: 'Must find >= 4 real tappable English word targets in chapter',
+    );
+
+    final bool prevDiagEnabled = VideoDiagLog.instance.enabled;
+    final String prevDiagLevel = VideoDiagLog.instance.msgLevel;
+    VideoDiagLog.instance.applyMsgLevel('all=off,lookup=debug');
+    await VideoDiagLog.instance.setEnabled(true);
+
+    Future<Map<String, dynamic>> measureLookupPhase({
+      required bool playing,
+    }) async {
+      const int totalRounds = 12; // 2 warmups + 10 measured
+      final List<double> e2eMs = <double>[];
+      final List<double> pauseAckMs = <double>[];
+      final List<Map<String, double>> breakdowns = <Map<String, double>>[];
+      bool allPausedOnLookup = true;
+      bool allResumedOnClose = true;
+      bool allPositionPreserved = true;
+
+      for (int r = 0; r < totalRounds; r++) {
+        if (playing) {
+          if (!abCtrl.isPlaying) {
+            unawaited(abCtrl.play());
+          }
+          for (
+            int i = 0;
+            i < 60 && (!abCtrl.isPlaying || abCtrl.currentCue == null);
+            i++
+          ) {
+            await _wait(100);
+            await tester.pump();
+          }
+          expect(abCtrl.isPlaying, isTrue, reason: 'Audiobook must play first');
+          await _wait(350);
+        } else {
+          if (abCtrl.isPlaying) {
+            await abCtrl.pause();
+          }
+          await _wait(200);
+        }
+
+        await ensureChromeHidden();
+        if (find.byType(LookupDismissBarrier).evaluate().isNotEmpty) {
+          await dismissPopupCleanly();
+        }
+        bool shown = false;
+        double? firstPausedMs;
+        double elapsed = 0;
+        int diagStart = VideoDiagLog.instance.lines.length;
+        int posBeforeMs = abCtrl.globalPosition.inMilliseconds;
+        ({int downUptimeMs, int upUptimeMs, double holdAndGapMs})? tapTimes;
+
+        for (int attempt = 0; attempt < 4 && !shown; attempt++) {
+          if (attempt > 0) {
+            if (playing && !abCtrl.isPlaying) {
+              unawaited(abCtrl.play());
+              await _wait(250);
+            }
+            await ensureChromeHidden();
+          }
+          final Offset pt = wordTargets[(r + attempt) % wordTargets.length];
+          posBeforeMs = abCtrl.globalPosition.inMilliseconds;
+          diagStart = VideoDiagLog.instance.lines.length;
+          final Stopwatch sw = Stopwatch()..start();
+          final times = await _touchTapAtWithTimes(tester, pt);
+          tapTimes = times;
+          firstPausedMs = null;
+          for (int p = 0; p < 500; p++) {
+            await _wait(8);
+            await tester.pump();
+            if (playing && firstPausedMs == null && !abCtrl.isPlaying) {
+              firstPausedMs = sw.elapsedMicroseconds / 1000.0;
+            }
+            if (find.byType(LookupDismissBarrier).evaluate().isNotEmpty &&
+                pageState.caretTopPopupState != null) {
+              shown = true;
+              break;
+            }
+          }
+          elapsed = sw.elapsedMicroseconds / 1000.0;
+          if (shown && playing && abCtrl.isPlaying) {
+            for (int q = 0; q < 40 && abCtrl.isPlaying; q++) {
+              await _wait(8);
+              await tester.pump();
+              if (!abCtrl.isPlaying) {
+                firstPausedMs = sw.elapsedMicroseconds / 1000.0;
+                break;
+              }
+            }
+          }
+          sw.stop();
+        }
+        expect(
+          shown,
+          isTrue,
+          reason: 'EPUB lookup popup must open (playing=$playing round=$r)',
+        );
+        if (playing) {
+          if (abCtrl.isPlaying) allPausedOnLookup = false;
+        }
+
+        final List<String> newDiag = VideoDiagLog.instance.lines.sublist(
+          diagStart,
+        );
+        final Map<String, double>? bd = _extractLookupTraceBreakdown(
+          newDiag,
+          upUptimeMs: tapTimes!.upUptimeMs,
+          totalE2eMs: elapsed,
+          holdAndGapMs: tapTimes.holdAndGapMs,
+        );
+        if (r >= 2) {
+          e2eMs.add(elapsed);
+          if (firstPausedMs != null) pauseAckMs.add(firstPausedMs);
+          if (bd != null) breakdowns.add(bd);
+        }
+        _logProof(
+          '[epub-lookup playing=$playing #$r] e2e=${elapsed.toStringAsFixed(2)}ms '
+          'contentReady=${bd?['tap_up_to_content_ready_ms']?.toStringAsFixed(1)}ms '
+          'pauseAck=${firstPausedMs?.toStringAsFixed(1)}ms',
+        );
+
+        await _wait(250);
+        await dismissPopupCleanly();
+        if (playing) {
+          bool resumed = abCtrl.isPlaying;
+          for (int i = 0; i < 60 && !abCtrl.isPlaying; i++) {
+            await _wait(40);
+            await tester.pump();
+            if (abCtrl.isPlaying) {
+              resumed = true;
+              break;
+            }
+          }
+          if (!resumed) allResumedOnClose = false;
+          if (abCtrl.globalPosition.inMilliseconds < posBeforeMs - 250) {
+            allPositionPreserved = false;
+          }
+        }
+      }
+
+      return <String, dynamic>{
+        'e2e': _statsMs(e2eMs),
+        'breakdown': _aggregateBreakdownStats(breakdowns),
+        if (playing) 'audio_pause_ack_ms': _statsMs(pauseAckMs),
+        if (playing) 'audio_paused_on_lookup_ok': allPausedOnLookup,
+        if (playing) 'audio_resumed_on_close_ok': allResumedOnClose,
+        if (playing) 'position_preserved_ok': allPositionPreserved,
+      };
+    }
+
+    final Map<String, dynamic> pausedRes = await measureLookupPhase(
+      playing: false,
+    );
+    final Map<String, dynamic> playingRes = await measureLookupPhase(
+      playing: true,
+    );
+
+    await abCtrl.pause();
+    VideoDiagLog.instance.applyMsgLevel(prevDiagLevel);
+    await VideoDiagLog.instance.setEnabled(prevDiagEnabled);
+
+    final double pausedP50 =
+        ((pausedRes['e2e'] as Map<String, dynamic>)['p50'] as num).toDouble();
+    final double playingP50 =
+        ((playingRes['e2e'] as Map<String, dynamic>)['p50'] as num).toDouble();
+    final double deltaP50 = double.parse(
+      (playingP50 - pausedP50).toStringAsFixed(2),
+    );
+
+    _logJson('epub_audiobook_lookup', <String, Object?>{
+      'calibrated_targets': wordTargets.length,
+      'paused': pausedRes,
+      'playing': playingRes,
+      'delta_p50_ms': deltaP50,
+    });
+
+    nav.pop();
+    await _wait(1500);
+    await appModel.audiobookSession.stop();
+    await abRepo.deleteAudiobook(bookKey);
+  } finally {
+    await SystemChrome.setPreferredOrientations(const <DeviceOrientation>[]);
+  }
+}
+
+// ============================================================================
 // SCENARIO 2A, 2B, 2C: ENGLISH DICT + SUBTITLE TAP E2E + POPUP RENDER TAIL
 // ============================================================================
 Future<void> _runDictScenario(
@@ -979,7 +1483,8 @@ Future<void> _runDictScenario(
   final Map<String, dynamic> fourDict = await measureEngine('4dict');
 
   // ── 2B: Real Subtitle Tap E2E (VideoSubtitleOverlay -> _lookupAt -> popup) ──
-  final Map<String, dynamic> subtitleE2E = await _measureVideoSubtitleTapE2E(
+  final ({Map<String, dynamic> e2e, Map<String, dynamic> breakdown})
+  subtitleRes = await _measureVideoSubtitleTapE2E(
     tester,
     appModel,
     fixturesDir,
@@ -995,12 +1500,14 @@ Future<void> _runDictScenario(
     'engine_1dict_warm': oneDict['warm'],
     'engine_4dict_cold': fourDict['cold'],
     'engine_4dict_warm': fourDict['warm'],
-    'subtitle_tap_e2e': subtitleE2E,
+    'subtitle_tap_e2e': subtitleRes.e2e,
+    'subtitle_tap_breakdown': subtitleRes.breakdown,
     'popup_render_tail': tailResults,
   });
 }
 
-Future<Map<String, dynamic>> _measureVideoSubtitleTapE2E(
+Future<({Map<String, dynamic> e2e, Map<String, dynamic> breakdown})>
+_measureVideoSubtitleTapE2E(
   WidgetTester tester,
   AppModel appModel,
   String fixturesDir,
@@ -1034,7 +1541,13 @@ Future<Map<String, dynamic>> _measureVideoSubtitleTapE2E(
   await _wait(800);
   await hooks.debugPause();
 
+  final bool prevDiagEnabled = VideoDiagLog.instance.enabled;
+  final String prevDiagLevel = VideoDiagLog.instance.msgLevel;
+  VideoDiagLog.instance.applyMsgLevel('all=off,lookup=debug');
+  await VideoDiagLog.instance.setEnabled(true);
+
   final List<double> e2eMs = <double>[];
+  final List<Map<String, double>> breakdowns = <Map<String, double>>[];
   const int totalRounds = 14; // 2 warmups + 12 measured
   for (int r = 0; r < totalRounds; r++) {
     final int seekMs = (r % 10) * 1000 + 400;
@@ -1078,8 +1591,10 @@ Future<Map<String, dynamic>> _measureVideoSubtitleTapE2E(
     );
 
     final dynamic pageState = tester.state(find.byType(VideoFushiPage));
+    final int diagStart = VideoDiagLog.instance.lines.length;
     final Stopwatch sw = Stopwatch()..start();
-    await _touchTapAt(tester, tapPos!);
+    final ({int downUptimeMs, int upUptimeMs, double holdAndGapMs}) tapTimes =
+        await _touchTapAtWithTimes(tester, tapPos!);
     bool shown = false;
     for (int p = 0; p < 500; p++) {
       await _wait(8);
@@ -1097,9 +1612,21 @@ Future<Map<String, dynamic>> _measureVideoSubtitleTapE2E(
       isTrue,
       reason: 'Subtitle tap must open lookup popup ($hitWord)',
     );
-    if (r >= 2) e2eMs.add(elapsed);
+    final List<String> newDiag = VideoDiagLog.instance.lines.sublist(diagStart);
+    final Map<String, double>? bd = _extractLookupTraceBreakdown(
+      newDiag,
+      upUptimeMs: tapTimes.upUptimeMs,
+      totalE2eMs: elapsed,
+      holdAndGapMs: tapTimes.holdAndGapMs,
+    );
+    if (r >= 2) {
+      e2eMs.add(elapsed);
+      if (bd != null) breakdowns.add(bd);
+    }
     _logProof(
-      '[subtitle-e2e #$r] word="$hitWord" at=${tapPos.dx.round()},${tapPos.dy.round()} -> ${elapsed.toStringAsFixed(2)}ms',
+      '[subtitle-e2e #$r] word="$hitWord" at=${tapPos.dx.round()},${tapPos.dy.round()} '
+      '-> ${elapsed.toStringAsFixed(2)}ms '
+      'contentReady=${bd?['tap_up_to_content_ready_ms']?.toStringAsFixed(1)}ms',
     );
 
     // Dismiss popup cleanly via blank barrier corner touch
@@ -1109,12 +1636,18 @@ Future<Map<String, dynamic>> _measureVideoSubtitleTapE2E(
     await tester.pump();
   }
 
+  VideoDiagLog.instance.applyMsgLevel(prevDiagLevel);
+  await VideoDiagLog.instance.setEnabled(prevDiagEnabled);
+
   final NavigatorState nav = tester.state<NavigatorState>(
     find.byType(Navigator).first,
   );
   nav.pop();
   await _wait(1200);
-  return _statsMs(e2eMs);
+  return (
+    e2e: _statsMs(e2eMs),
+    breakdown: _aggregateBreakdownStats(breakdowns),
+  );
 }
 
 Future<List<Map<String, dynamic>>> _measurePopupRenderTail(
@@ -1227,15 +1760,471 @@ Future<List<Map<String, dynamic>>> _measurePopupRenderTail(
       'settleMs_p50': ss['p50'],
       'settleMs_p95': ss['p95'],
       'raf_p50': _statsMs(rafs)['p50'],
+      'raf_p95': _statsMs(rafs)['p95'],
       'reports_p50': _statsMs(reports)['p50'],
+      'reports_p95': _statsMs(reports)['p95'],
     });
     _logProof(
-      '[popup-tail ${s.entries}x${s.dicts}] complete_p50=${cs['p50']}ms settle_p50=${ss['p50']}ms',
+      '[popup-tail ${s.entries}x${s.dicts}] complete_p50=${cs['p50']}ms '
+      'settle_p50=${ss['p50']}ms raf_p50=${_statsMs(rafs)['p50']} '
+      'reports_p50=${_statsMs(reports)['p50']}',
     );
   }
   nav.pop();
   await _wait(1000);
   return out;
+}
+
+// ============================================================================
+// SCENARIO 2E: POPUP INTERNAL SCROLL A/B (TLHC vs HYBRID COMPOSITION)
+// ============================================================================
+const String _popupScrollSamplerStartJs = r'''
+(() => {
+  if (window.__fushiScrollBenchStop) {
+    try { window.__fushiScrollBenchStop(); } catch (_) {}
+  }
+  const deltas = [];
+  let lastTs = 0;
+  let running = true;
+  let scrollEvents = 0;
+  const se = document.scrollingElement || document.documentElement;
+  const ec = document.getElementById('entries-container');
+  const curTop = () => Math.max(se ? se.scrollTop : 0, ec ? ec.scrollTop : 0);
+  const curScrollH = () => Math.max(se ? se.scrollHeight : 0, ec ? ec.scrollHeight : 0);
+  const curClientH = () => Math.max(se ? se.clientHeight : 0, ec ? ec.clientHeight : 0);
+  let minSt = curTop();
+  let maxSt = minSt;
+  let prevSt = minSt;
+  let travel = 0;
+  const sampleTop = () => {
+    const st = curTop();
+    if (st < minSt) minSt = st;
+    if (st > maxSt) maxSt = st;
+    travel += Math.abs(st - prevSt);
+    prevSt = st;
+  };
+  const onScroll = () => {
+    scrollEvents++;
+    sampleTop();
+  };
+  window.addEventListener('scroll', onScroll, { capture: true, passive: true });
+  const tick = (ts) => {
+    if (!running) return;
+    if (lastTs > 0) {
+      deltas.push(ts - lastTs);
+    }
+    lastTs = ts;
+    sampleTop();
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+  window.__fushiScrollBenchStop = () => {
+    running = false;
+    window.removeEventListener('scroll', onScroll, { capture: true, passive: true });
+    return JSON.stringify({
+      deltas,
+      scrollEvents,
+      minScrollTop: Math.round(minSt),
+      maxScrollTop: Math.round(maxSt),
+      scrollTravelPx: Math.round(travel),
+      scrollHeight: Math.round(curScrollH()),
+      clientHeight: Math.round(curClientH()),
+    });
+  };
+})();
+''';
+
+Map<String, dynamic> _summarizeJsScrollRaf(Map<String, dynamic> raw) {
+  final List<double> deltas = <double>[
+    for (final Object? d
+        in (raw['deltas'] as List<dynamic>? ?? const <dynamic>[]))
+      if (d is num && d.isFinite && d > 0) d.toDouble(),
+  ];
+  int over120 = 0;
+  int over60 = 0;
+  double totalMs = 0;
+  for (final double d in deltas) {
+    totalMs += d;
+    if (d > 8.333) over120++;
+    if (d > 16.667) over60++;
+  }
+  final int n = deltas.length;
+  final double fps = totalMs > 0 ? (n * 1000.0 / totalMs) : 0.0;
+  return <String, dynamic>{
+    'frames': n,
+    'fps': double.parse(fps.toStringAsFixed(1)),
+    'deltas': _statsMs(deltas),
+    'jank_120hz_pct': n == 0
+        ? 0.0
+        : double.parse((over120 * 100.0 / n).toStringAsFixed(2)),
+    'jank_60hz_pct': n == 0
+        ? 0.0
+        : double.parse((over60 * 100.0 / n).toStringAsFixed(2)),
+    'scroll_events': (raw['scrollEvents'] as num?)?.toInt() ?? 0,
+    'min_scroll_top': (raw['minScrollTop'] as num?)?.toInt() ?? 0,
+    'max_scroll_top': (raw['maxScrollTop'] as num?)?.toInt() ?? 0,
+    'scroll_travel_px': (raw['scrollTravelPx'] as num?)?.toInt() ?? 0,
+    'scroll_height': (raw['scrollHeight'] as num?)?.toInt() ?? 0,
+    'client_height': (raw['clientHeight'] as num?)?.toInt() ?? 0,
+  };
+}
+
+Future<void> _runPopupScrollScenario(
+  IntegrationTestWidgetsFlutterBinding binding,
+  WidgetTester tester,
+  AppModel appModel,
+  String fixturesDir,
+) async {
+  if (appModel.dictionaries.isEmpty) {
+    final File wty = File('$fixturesDir/wty-en-en.zip');
+    expect(wty.existsSync(), isTrue, reason: 'wty-en-en.zip fixture required');
+    final ValueNotifier<String> prog = ValueNotifier<String>('');
+    await appModel.importDictionary(
+      file: wty,
+      progressNotifier: prog,
+      onImportSuccess: () {},
+    );
+    prog.dispose();
+  }
+  if (appModel.dictionaries.length < 4) {
+    for (int d = 1; d <= 3; d++) {
+      final File extra = File('$fixturesDir/extra_en_dict_$d.zip');
+      if (!extra.existsSync()) continue;
+      final ValueNotifier<String> prog = ValueNotifier<String>('');
+      await appModel.importDictionary(
+        file: extra,
+        progressNotifier: prog,
+        onImportSuccess: () {},
+      );
+      prog.dispose();
+    }
+  }
+
+  final ReaderFushiSource source = ReaderFushiSource.instance;
+  List<MediaItem> books = await source.getBooksFromDb(appModel: appModel);
+  MediaItem? epubBook = books.cast<MediaItem?>().firstWhere(
+    (MediaItem? b) => b!.title.toLowerCase().contains('dungeon crawler carl'),
+    orElse: () => null,
+  );
+  if (epubBook == null) {
+    final File epubFile = File('$fixturesDir/dungeon_crawler_carl.epub');
+    expect(epubFile.existsSync(), isTrue);
+    final String bookKey = await EpubImporter.import(
+      db: appModel.database,
+      bytes: epubFile.readAsBytesSync(),
+      fileName: 'Matt Dinniman - Dungeon Crawler Carl.epub',
+    );
+    books = await source.getBooksFromDb(appModel: appModel);
+    epubBook = books.firstWhere(
+      (MediaItem b) =>
+          b.mediaIdentifier.contains(bookKey) || b.title == bookKey,
+    );
+  }
+
+  final VideoBookRepository videoRepo = VideoBookRepository(appModel.database);
+  final String videoPath = '$fixturesDir/bench_1080p_60s.mp4';
+  final String videoUid = singleVideoBookUid(videoPath);
+  await videoRepo.saveVideoBook(
+    VideoBooksCompanion(
+      bookUid: Value(videoUid),
+      title: const Value('bench-popup-scroll'),
+      videoPath: Value(videoPath),
+    ),
+  );
+
+  final bool prevHybridFlag = dictionaryPopupWebViewUsesHybridComposition;
+  final Map<String, Object?> results = <String, Object?>{};
+
+  Future<DictionaryPopupWebViewState?> findVisiblePopupWebViewState(
+    Size screen,
+  ) async {
+    for (final Element el
+        in find.byType(DictionaryPopupWebView).evaluate().toList().reversed) {
+      final RenderBox? box = el.renderObject as RenderBox?;
+      if (box == null || !box.hasSize || !box.attached) continue;
+      final Offset tl = box.localToGlobal(Offset.zero);
+      final Rect r = tl & box.size;
+      if (r.width >= 100 &&
+          r.height >= 100 &&
+          r.left >= -4 &&
+          r.left < screen.width - 10) {
+        if (el is StatefulElement && el.state is DictionaryPopupWebViewState) {
+          return el.state as DictionaryPopupWebViewState;
+        }
+      }
+    }
+    return null;
+  }
+
+  Rect? findVisiblePopupWebViewRect(Size screen) {
+    for (final Element el
+        in find.byType(DictionaryPopupWebView).evaluate().toList().reversed) {
+      final RenderBox? box = el.renderObject as RenderBox?;
+      if (box == null || !box.hasSize || !box.attached) continue;
+      final Offset tl = box.localToGlobal(Offset.zero);
+      final Rect r = tl & box.size;
+      if (r.width >= 100 &&
+          r.height >= 100 &&
+          r.left >= -4 &&
+          r.left < screen.width - 10) {
+        return r;
+      }
+    }
+    return null;
+  }
+
+  Future<Map<String, dynamic>> measurePopupCell({
+    required String cellTag,
+    required bool isVideo,
+    required bool? hybridOverride,
+  }) async {
+    if (hybridOverride != null) {
+      dictionaryPopupWebViewUsesHybridComposition = hybridOverride;
+    }
+    if (!isVideo) {
+      await SystemChrome.setPreferredOrientations(const <DeviceOrientation>[
+        DeviceOrientation.portraitUp,
+      ]);
+      await _wait(400);
+      await tester.pump();
+    } else {
+      await SystemChrome.setPreferredOrientations(const <DeviceOrientation>[]);
+      await _wait(400);
+      await tester.pump();
+    }
+
+    final NavigatorState nav = tester.state<NavigatorState>(
+      find.byType(Navigator).first,
+    );
+    if (!isVideo) {
+      unawaited(
+        nav.push<void>(
+          MaterialPageRoute<void>(
+            builder: (_) => source.buildLaunchPage(item: epubBook!),
+          ),
+        ),
+      );
+      await _wait(1200);
+      const Key webViewKey = ValueKey<String>('fushi_webview');
+      const Key contentReadyKey = ValueKey<String>('fushi_content_ready');
+      for (
+        int i = 0;
+        i < 80 && find.byKey(webViewKey).evaluate().isEmpty;
+        i++
+      ) {
+        await _wait(250);
+        await tester.pump();
+      }
+      for (
+        int i = 0;
+        i < 120 && find.byKey(contentReadyKey).evaluate().isEmpty;
+        i++
+      ) {
+        await _wait(250);
+        await tester.pump();
+      }
+      await _wait(1200);
+    } else {
+      final BuildContext ctx = tester.element(find.byType(Scaffold).first);
+      unawaited(
+        openLocalVideoBook(context: ctx, repo: videoRepo, bookUid: videoUid),
+      );
+      for (int i = 0; i < 60 && find.byType(Video).evaluate().isEmpty; i++) {
+        await _wait(250);
+        await tester.pump();
+      }
+      expect(find.byType(Video), findsOneWidget);
+      final VideoFushiTestHooks hooks =
+          tester.state<State<VideoFushiPage>>(find.byType(VideoFushiPage))
+              as VideoFushiTestHooks;
+      for (int i = 0; i < 40 && hooks.debugPositionMs == null; i++) {
+        await _wait(250);
+        await tester.pump();
+      }
+      await hooks.debugPlay();
+      await _wait(800);
+      await hooks.debugPause();
+      await _wait(400);
+    }
+
+    Size currentScreen() => tester.getSize(find.byType(MaterialApp).first);
+
+    Future<DictionaryPopupWebViewState> openTerm(String term) async {
+      if (!isVideo) {
+        final BaseSourcePageState epubState = tester.state<BaseSourcePageState>(
+          find.byType(ReaderFushiPage),
+        );
+        unawaited(
+          epubState.searchDictionaryResult(
+            searchTerm: term,
+            selectionRect: const Rect.fromLTWH(140, 180, 60, 28),
+          ),
+        );
+      } else {
+        final VideoFushiTestHooks hooks =
+            tester.state<State<VideoFushiPage>>(find.byType(VideoFushiPage))
+                as VideoFushiTestHooks;
+        unawaited(
+          hooks.debugLookupAt(
+            term,
+            0,
+            anchor: const Rect.fromLTWH(180, 200, 32, 24),
+          ),
+        );
+      }
+      DictionaryPopupWebViewState? wvState;
+      for (int i = 0; i < 200; i++) {
+        await _wait(20);
+        await tester.pump();
+        if (find.byType(LookupDismissBarrier).evaluate().isNotEmpty) {
+          wvState = await findVisiblePopupWebViewState(currentScreen());
+          if (wvState != null) break;
+        }
+      }
+      expect(
+        wvState,
+        isNotNull,
+        reason: 'Popup must open for "$term" ($cellTag)',
+      );
+      await _wait(450);
+      await tester.pump();
+      return wvState!;
+    }
+
+    Future<void> dismissTerm() async {
+      final Size s = currentScreen();
+      final List<Offset> corners = <Offset>[
+        Offset(s.width / 2, s.height - 96),
+        const Offset(16, 16),
+        Offset(s.width - 16, 16),
+        const Offset(16, 96),
+        Offset(s.width - 16, s.height - 80),
+      ];
+      for (int attempt = 0; attempt < corners.length; attempt++) {
+        if (find.byType(LookupDismissBarrier).evaluate().isEmpty) break;
+        await _touchTapAt(tester, corners[attempt]);
+        for (
+          int i = 0;
+          i < 35 && find.byType(LookupDismissBarrier).evaluate().isNotEmpty;
+          i++
+        ) {
+          await _wait(20);
+          await tester.pump();
+        }
+      }
+      await _wait(120);
+      await tester.pump();
+    }
+
+    // Exercise 3 real word opens/closes so ImageReader/surface behavior logs cleanly
+    for (final String w in const <String>['make', 'get', 'take']) {
+      await openTerm(w);
+      await dismissTerm();
+    }
+
+    // Open heavy entry "set" for sustained internal fling measurement
+    final DictionaryPopupWebViewState wvState = await openTerm('set');
+    final Rect? wvRect = findVisiblePopupWebViewRect(currentScreen());
+    expect(
+      wvRect,
+      isNotNull,
+      reason: 'Visible popup WebView rect missing ($cellTag)',
+    );
+    final double dpr = binding.platformDispatcher.views.first.devicePixelRatio;
+    final int swipeX = (wvRect!.center.dx * dpr).round();
+    final int swipeY1 = ((wvRect.top + wvRect.height * 0.78) * dpr).round();
+    final int swipeY2 = ((wvRect.top + wvRect.height * 0.24) * dpr).round();
+
+    await wvState.evaluateJavascriptForTesting(_popupScrollSamplerStartJs);
+    final List<FrameTiming> timings = <FrameTiming>[];
+    void collect(List<FrameTiming> batch) => timings.addAll(batch);
+    SchedulerBinding.instance.addTimingsCallback(collect);
+    final bool prevPropagate = binding.shouldPropagateDevicePointerEvents;
+    binding.shouldPropagateDevicePointerEvents = true;
+    try {
+      _logMarker('phase=scroll_start tag=$cellTag');
+      _logMarker(
+        'phase=adb_swipe_rect tag=$cellTag x=$swipeX y1=$swipeY1 y2=$swipeY2 count=6 dur=140',
+      );
+      await _wait(4800);
+    } finally {
+      binding.shouldPropagateDevicePointerEvents = prevPropagate;
+      SchedulerBinding.instance.removeTimingsCallback(collect);
+      _logMarker('phase=scroll_end tag=$cellTag');
+    }
+
+    final Object? rawStop = await wvState.evaluateJavascriptForTesting(
+      'window.__fushiScrollBenchStop ? window.__fushiScrollBenchStop() : "{}"',
+    );
+    final Map<String, dynamic> decoded = rawStop is String && rawStop.isNotEmpty
+        ? (jsonDecode(rawStop) as Map<String, dynamic>)
+        : <String, dynamic>{};
+    final Map<String, dynamic> jsSummary = _summarizeJsScrollRaf(decoded);
+    final Map<String, dynamic> flSummary = _frameTimingSummary(timings);
+    _logProof(
+      '[popup_scroll $cellTag] jsFps=${jsSummary['fps']} '
+      'jsP50=${(jsSummary['deltas'] as Map<String, dynamic>)['p50']}ms '
+      'jsP95=${(jsSummary['deltas'] as Map<String, dynamic>)['p95']}ms '
+      'jank120=${jsSummary['jank_120hz_pct']}% '
+      'travelPx=${jsSummary['scroll_travel_px']} '
+      'scrollH=${jsSummary['scroll_height']} '
+      'flutterFrames=${flSummary['frames']} flutterJank120=${flSummary['jank_120hz_pct']}%',
+    );
+
+    await _wait(350);
+    await dismissTerm();
+    nav.pop();
+    for (int i = 0; i < 40; i++) {
+      await _wait(100);
+      await tester.pump();
+      if (find.byType(ReaderFushiPage).evaluate().isEmpty &&
+          find.byType(VideoFushiPage).evaluate().isEmpty) {
+        break;
+      }
+    }
+    await _wait(800);
+
+    return <String, dynamic>{
+      'hybrid_composition':
+          hybridOverride ?? dictionaryPopupWebViewUsesHybridComposition,
+      'popup_rect_logical': <String, num>{
+        'left': wvRect.left.round(),
+        'top': wvRect.top.round(),
+        'width': wvRect.width.round(),
+        'height': wvRect.height.round(),
+      },
+      'js_raf': jsSummary,
+      'flutter_scroll': flSummary,
+    };
+  }
+
+  try {
+    results['epub_tlhc'] = await measurePopupCell(
+      cellTag: 'epub_tlhc',
+      isVideo: false,
+      hybridOverride: false,
+    );
+    results['video_tlhc'] = await measurePopupCell(
+      cellTag: 'video_tlhc',
+      isVideo: true,
+      hybridOverride: false,
+    );
+  } finally {
+    dictionaryPopupWebViewUsesHybridComposition = prevHybridFlag;
+    await SystemChrome.setPreferredOrientations(const <DeviceOrientation>[]);
+  }
+
+  _logJson('popup_scroll', <String, Object?>{'mode': 'final', ...results});
+  for (final MapEntry<String, Object?> entry in results.entries) {
+    final Map<String, dynamic> cell = entry.value as Map<String, dynamic>;
+    final Map<String, dynamic> jsRaf = cell['js_raf'] as Map<String, dynamic>;
+    expect(
+      (jsRaf['scroll_travel_px'] as num).toInt(),
+      greaterThan(200),
+      reason:
+          'Popup content must actually scroll under ADB swipes (${entry.key})',
+    );
+  }
 }
 
 // ============================================================================
@@ -1322,17 +2311,90 @@ Future<void> _runDanmakuScenario(
   await appModel.setVideoDanmakuEnabled(true);
   await hooks.debugSeekMs(22000); // dense section (20..60s)
   await _wait(6000);
+  final dynamic danmakuState = tester.state(find.byType(VideoDanmakuOverlay));
+  final bool playingTickerActive = danmakuState.debugTickerActive as bool;
+  final int buildsBeforePlaying = danmakuState.debugBuildCount as int;
+  final UiActivitySnapshot playingSnap = scanUiActivity(
+    WidgetsBinding.instance.rootElement,
+  );
+  _logProof(
+    '[danmaku playing_tickers] tickers=${describeTickerOwners(playingSnap.tickers)} '
+    'raw=${playingSnap.tickers}',
+  );
   final Map<String, dynamic> onPlaying = await sampleWindow(
     'on_playing_dense',
     8000,
   );
+  final int playingBuilds =
+      (danmakuState.debugBuildCount as int) - buildsBeforePlaying;
 
   // Critical baseline check: pause video while Danmaku remains enabled!
   await hooks.debugPause();
   await _wait(1500);
+  final bool pausedTickerActive = danmakuState.debugTickerActive as bool;
+  final int buildsBeforePaused = danmakuState.debugBuildCount as int;
+  final UiActivitySnapshot pausedSnap = scanUiActivity(
+    WidgetsBinding.instance.rootElement,
+  );
+  _logProof(
+    '[danmaku paused_tickers] tickers=${describeTickerOwners(pausedSnap.tickers)} '
+    'raw=${pausedSnap.tickers}',
+  );
   final Map<String, dynamic> onPaused = await sampleWindow(
     'on_paused_dense',
     8000,
+  );
+  final int pausedBuilds =
+      (danmakuState.debugBuildCount as int) - buildsBeforePaused;
+
+  // Seek while paused: VideoDanmakuOverlay must update rendered comments immediately
+  // even though ticker is paused, and Play resume must continue smoothly.
+  List<String> visibleDanmakuTexts() => find
+      .descendant(
+        of: find.byType(VideoDanmakuOverlay),
+        matching: find.byType(Text),
+      )
+      .evaluate()
+      .map((Element e) => (e.widget as Text).data ?? '')
+      .where((String s) => s.isNotEmpty)
+      .toList();
+
+  final List<String> pausedBeforeSeek = visibleDanmakuTexts();
+  final int buildsBeforeSeek = danmakuState.debugBuildCount as int;
+  await hooks.debugSeekMs(48000);
+  await _wait(350);
+  await tester.pump();
+  final int pausedSeekBuilds =
+      (danmakuState.debugBuildCount as int) - buildsBeforeSeek;
+  final bool pausedSeekTickerActive = danmakuState.debugTickerActive as bool;
+  final List<String> pausedAfterSeek = visibleDanmakuTexts();
+  final Set<String> beforeSet = pausedBeforeSeek.toSet();
+  final Set<String> afterSet = pausedAfterSeek.toSet();
+  final bool seekUpdatedOk =
+      pausedAfterSeek.isNotEmpty &&
+      (!beforeSet.containsAll(afterSet) || !afterSet.containsAll(beforeSet));
+
+  final int posAtResume = hooks.debugPositionMs ?? 48000;
+  await hooks.debugPlay();
+  await _wait(1200);
+  await tester.pump();
+  final bool resumedTickerActive = danmakuState.debugTickerActive as bool;
+  final int posAfterResume = hooks.debugPositionMs ?? 0;
+  final bool playResumeOk = posAfterResume > posAtResume + 300;
+  final Map<String, Object?> tickerProof = <String, Object?>{
+    'playing_ticker_active': playingTickerActive,
+    'playing_builds': playingBuilds,
+    'paused_ticker_active': pausedTickerActive,
+    'paused_builds': pausedBuilds,
+    'paused_seek_builds': pausedSeekBuilds,
+    'paused_seek_ticker_active': pausedSeekTickerActive,
+    'resumed_ticker_active': resumedTickerActive,
+  };
+  _logProof('[danmaku ticker_proof] $tickerProof');
+  _logProof(
+    '[danmaku paused_seek_resume] beforeCount=${pausedBeforeSeek.length} '
+    'afterCount=${pausedAfterSeek.length} seekUpdatedOk=$seekUpdatedOk '
+    'playResumeOk=$playResumeOk ($posAtResume -> $posAfterResume)',
   );
 
   _logJson('danmaku', <String, Object?>{
@@ -1341,6 +2403,11 @@ Future<void> _runDanmakuScenario(
       'on_playing_dense': onPlaying,
       'on_paused_dense': onPaused,
     },
+    'playing_tickers': playingSnap.tickers,
+    'paused_tickers': pausedSnap.tickers,
+    'danmaku_ticker_proof': tickerProof,
+    'seek_while_paused_updated_ok': seekUpdatedOk,
+    'play_resume_ok': playResumeOk,
   });
 
   final NavigatorState nav = tester.state<NavigatorState>(

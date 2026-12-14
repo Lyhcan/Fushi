@@ -9409,6 +9409,8 @@
   "popup_ctx_sentence_text_cleared": "ล้างข้อความแล้ว · เก็บเสียงไว้",
   "popup_dictionary_max_columns": "จำนวนคอลัมน์พจนานุกรมสูงสุด (เติมอัตโนมัติ)",
   "popup_dictionary_max_columns_hint": "เติมคอลัมน์พจนานุกรมอัตโนมัติสูงสุดตามจำนวนนี้ต่อแถว หน้าจอแคบจะใช้น้อยกว่า",
+  "popup_entrance_fade_duration": "Popup entrance fade",
+  "popup_entrance_fade_duration_hint": "Fade-in duration when the dictionary popup opens. Set to 0 ms for instant opening.",
   "popup_font_size_decrease": "ลดขนาดตัวอักษรพจนานุกรม",
   "popup_font_size_increase": "เพิ่มขนาดตัวอักษรพจนานุกรม",
   "popup_history_back": "ย้อนกลับ",

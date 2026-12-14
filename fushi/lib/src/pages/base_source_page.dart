@@ -1116,7 +1116,6 @@ abstract class BaseSourcePageState<T extends BaseSourcePage>
     );
   }
 
-
   /// BYOK AI 解释的 `{{sentence}}` 上下文（docs/agent/ai-explanation.md §6.2）。
   ///
   /// 默认空串：没有上下文是合法状态，模型照样能解释一个孤立的词，只是不结合语境。
@@ -1210,6 +1209,9 @@ abstract class BaseSourcePageState<T extends BaseSourcePage>
         if (!mounted || item.entranceSettled == settled) return;
         setState(() => item.entranceSettled = settled);
       },
+      entranceFadeDuration: Duration(
+        milliseconds: appModel.popupEntranceFadeMs,
+      ),
       screen: screen,
       child: DictionaryPopupLayer(
         result: item.result,

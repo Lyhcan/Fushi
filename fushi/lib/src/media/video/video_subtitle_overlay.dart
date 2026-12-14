@@ -18,7 +18,7 @@ import 'package:flutter/rendering.dart'
         RenderBoxContainerDefaultsMixin,
         RenderObject,
         RenderProxyBox;
-import 'package:flutter/scheduler.dart' show Ticker;
+import 'package:flutter/scheduler.dart' show SchedulerBinding, Ticker;
 import 'package:fushi/src/models/content_font_chain.dart';
 
 import 'package:fushi/src/media/video/ass_font_metrics.dart';
@@ -1161,6 +1161,15 @@ class _VideoSubtitleOverlayState extends State<VideoSubtitleOverlay>
   /// onTapUp 用它经 [_charHitByEntryIndex] 查词，使命中锁定按下时刻（字幕盒尚未被控制条避让
   /// 动画推移），而非 up 时刻的实时反查。-1 表示按下未命中字符。
   int _pendingTapEntry = -1;
+  SubtitleCharHit? _pendingTapHit;
+  final List<Rect> _hitScratchRects = <Rect>[];
+  int _charEntriesVersion = 0;
+  int _hitCacheVersion = -1;
+  Duration? _hitCacheFrameStamp;
+  Offset? _hitCachePos;
+  Offset? _hitCacheOrigin;
+  bool _hitCacheExactOnly = false;
+  int _hitCacheResult = -1;
 
   /// Shift-悬停查词的移动节流阈值（像素，TODO-756a）。与阅读器 `webview.part.dart` 的
   /// `dx*dx+dy*dy < 64`（8px）同构：鼠标移动距离平方未超 64 时不重新命中查词。
@@ -1183,11 +1192,37 @@ class _VideoSubtitleOverlayState extends State<VideoSubtitleOverlay>
   /// 的共享命中内核。
   int _hitEntryIndexAt(Offset globalPos, {bool exactOnly = false}) {
     if (_charEntries.isEmpty) return -1;
-    final List<Rect> rects = <Rect>[
-      for (final _SubtitleCharEntry e in _charEntries)
-        e.blurred ? Rect.zero : _globalRectOf(e.context),
-    ];
-    return resolveSubtitleCharHit(rects, globalPos, exactOnly: exactOnly);
+    final Duration frameStamp =
+        SchedulerBinding.instance.currentSystemFrameTimeStamp;
+    final RenderObject? ro = context.findRenderObject();
+    final Offset? overlayOrigin = ro is RenderBox && ro.hasSize && ro.attached
+        ? ro.localToGlobal(Offset.zero)
+        : null;
+    if (_hitCacheVersion == _charEntriesVersion &&
+        _hitCacheFrameStamp == frameStamp &&
+        _hitCacheOrigin == overlayOrigin &&
+        _hitCachePos == globalPos &&
+        _hitCacheExactOnly == exactOnly &&
+        (_hitCacheResult < 0 || _hitCacheResult < _charEntries.length)) {
+      return _hitCacheResult;
+    }
+    _hitScratchRects.clear();
+    for (int i = 0; i < _charEntries.length; i++) {
+      final _SubtitleCharEntry e = _charEntries[i];
+      _hitScratchRects.add(e.blurred ? Rect.zero : _globalRectOf(e.context));
+    }
+    final int result = resolveSubtitleCharHit(
+      _hitScratchRects,
+      globalPos,
+      exactOnly: exactOnly,
+    );
+    _hitCacheVersion = _charEntriesVersion;
+    _hitCacheFrameStamp = frameStamp;
+    _hitCacheOrigin = overlayOrigin;
+    _hitCachePos = globalPos;
+    _hitCacheExactOnly = exactOnly;
+    _hitCacheResult = result;
+    return result;
   }
 
   /// 按全局坐标反查命中的字幕字符，返回其**所属整条 cue 文本** + 该 cue 内 grapheme 下标
@@ -1361,6 +1396,7 @@ class _VideoSubtitleOverlayState extends State<VideoSubtitleOverlay>
   @override
   void didUpdateWidget(VideoSubtitleOverlay oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _charEntriesVersion++;
     // 关闭**遮蔽**（模糊与隐藏都关）时重置显形态，避免下次开启残留（主/副各自独立）。
     // 判据必须含隐藏：隐藏态也用同一个显形态，只看 blurEnabled 会在「模糊→隐藏」切换
     // 的那一帧把用户刚悬停出来的显形态误清掉。
@@ -1443,6 +1479,7 @@ class _VideoSubtitleOverlayState extends State<VideoSubtitleOverlay>
         // 每帧重置字符登记表并（重新）绑定命中句柄——空句也要绑定，使浮层打开但当前无字幕
         // 时 hitTest 返回 null（barrier 走 dismiss）。TODO-1312：登记表二维（主 + 副字幕）。
         _charEntries.clear();
+        _charEntriesVersion++;
         widget.hitTester?.bindHitTest(_charHitTest);
         widget.revealHandle?.bindToggle(_toggleMainTapReveal);
         // 选词光标视图与命中句柄同帧绑定（同一登记表真相源）。
@@ -2259,41 +2296,39 @@ class _VideoSubtitleOverlayState extends State<VideoSubtitleOverlay>
                 (_SubtitleCharTapRecognizer instance) {
                   instance
                     ..onTapDown = (TapDownDetails details) {
-                      _pendingTapEntry = _hitEntryIndexAt(
-                        details.globalPosition,
-                      );
+                      final int idx = _hitEntryIndexAt(details.globalPosition);
+                      _pendingTapEntry = idx;
+                      _pendingTapHit = _charHitByEntryIndex(idx);
                     }
                     ..onTapUp = (TapUpDetails details) {
-                      final SubtitleCharHit? hit = _charHitByEntryIndex(
-                        _pendingTapEntry,
-                      );
+                      final SubtitleCharHit? snap = _pendingTapHit;
+                      final int idx = _pendingTapEntry;
                       _pendingTapEntry = -1;
-                      if (hit != null) {
-                        widget.onCharTap!(
-                          hit.sentence,
-                          hit.graphemeIndex,
-                          hit.charRect,
-                          hit.cue,
-                        );
-                      }
+                      _pendingTapHit = null;
+                      if (snap == null) return;
+                      final SubtitleCharHit? live = _charHitByEntryIndex(idx);
+                      final Rect charRect =
+                          (live != null &&
+                              live.cue == snap.cue &&
+                              live.sentence == snap.sentence &&
+                              live.graphemeIndex == snap.graphemeIndex &&
+                              live.charRect != Rect.zero)
+                          ? live.charRect
+                          : snap.charRect;
+                      widget.onCharTap!(
+                        snap.sentence,
+                        snap.graphemeIndex,
+                        charRect,
+                        snap.cue,
+                      );
                     }
                     ..onTapCancel = () {
                       _pendingTapEntry = -1;
+                      _pendingTapHit = null;
                     };
                 },
               ),
         },
-        child: content,
-      );
-      // 查词优先（BUG-838）：命中字符 glyph 时**吸收**指针（[hitTest] 返回 true），阻止其
-      // 下探到 media_kit 进度条。进度条 seek 走裸 [Listener.onPointerDown/Up]（见 media_kit
-      // `MaterialSeekBar`），**不进手势竞技场**——上面 [RawGestureDetector] 赢竞技场也拦不住
-      // 它，只能在上层截断命中链。点字缝 / 空白仍返回 false、translucent 穿透 → 进度条 seek、
-      // 点画面唤控制条一切照旧（BUG-198/553 non-opaque 穿透纪律不回归）。判据与查词识别器
-      // 同一条（[_hitEntryIndexAt] >= 0），保证「查词命中」与「吸收命中」严格一致。
-      content = _GlyphPriorityHitTest(
-        hitTestChar: (Offset globalPosition) =>
-            _hitEntryIndexAt(globalPosition) >= 0,
         child: content,
       );
     }
@@ -2362,39 +2397,45 @@ class _VideoSubtitleOverlayState extends State<VideoSubtitleOverlay>
         hoverRevealEnabled ||
         widget.onHoverChanged != null ||
         widget.onCharHover != null;
-    if (!needHover) return content;
-    // ② 的回报只认**真实指针移动**（onHover），不在 onEnter 里发：MouseTracker 在
-    // 「字幕盒挪到静止指针之下」（\pos 招牌落在鼠标停放点、\move 逐帧插值）或子树重挂
-    // 时也会派发 onEnter——鼠标一动没动，页面却当成用户在摸播放器、把控制条唤出来
-    // （用户报「.ass 字幕出现在奇怪位置时控制条像鼠标划过一样弹出」）。显形（①）仍
-    // 走 onEnter：它是「指针在盒上」的状态语义，本就该跟着几何走。
-    return MouseRegion(
-      opaque: false,
-      onEnter: (_) {
-        if (hoverRevealEnabled) {
-          _setRevealed(true, isSecondary: isSecondary, byTap: false);
-        }
-      },
-      onHover: (PointerHoverEvent event) {
-        if (!_hoverReported) {
-          _hoverReported = true;
-          widget.onHoverChanged?.call(true);
-        }
-        _handleShiftHover(event);
-      },
-      onExit: (_) {
-        if (hoverRevealEnabled) {
-          _setRevealed(false, isSecondary: isSecondary, byTap: false);
-        }
-        if (_hoverReported) {
-          _hoverReported = false;
-          widget.onHoverChanged?.call(false);
-        }
-        _lastShiftHoverPos = Offset.zero;
-        _lastShiftHoverEntry = -1;
-      },
-      child: content,
-    );
+    if (needHover) {
+      content = MouseRegion(
+        opaque: false,
+        onEnter: (_) {
+          if (hoverRevealEnabled) {
+            _setRevealed(true, isSecondary: isSecondary, byTap: false);
+          }
+        },
+        onHover: (PointerHoverEvent event) {
+          if (!_hoverReported) {
+            _hoverReported = true;
+            widget.onHoverChanged?.call(true);
+          }
+          _handleShiftHover(event);
+        },
+        onExit: (_) {
+          if (hoverRevealEnabled) {
+            _setRevealed(false, isSecondary: isSecondary, byTap: false);
+          }
+          if (_hoverReported) {
+            _hoverReported = false;
+            widget.onHoverChanged?.call(false);
+          }
+          _lastShiftHoverPos = Offset.zero;
+          _lastShiftHoverEntry = -1;
+        },
+        child: content,
+      );
+    }
+    if (widget.onCharTap != null && !blurred && !hidden) {
+      // 查词优先（BUG-838）：放在 MouseRegion 外层，避免 opaque: false 把 hitTest 返回值
+      // 盖回 false。命中字符 glyph 时吸收指针阻止下探进度条与底层双击。
+      content = _GlyphPriorityHitTest(
+        hitTestChar: (Offset globalPosition) =>
+            _hitEntryIndexAt(globalPosition) >= 0,
+        child: content,
+      );
+    }
+    return content;
   }
 
   /// 拖拽调整模式下一组字幕盒的交互包装（TODO-2838）：可拖指示边框（foregroundDecoration
@@ -4884,11 +4925,11 @@ class _RenderGlyphPriorityHitTest extends RenderProxyBox {
   @override
   bool hitTest(BoxHitTestResult result, {required Offset position}) {
     if (!size.contains(position)) return false;
-    // 只吸收落在字符 glyph 上的指针；字缝 / 空白 translucent 穿透到下层进度条。
-    if (!hitTestChar(localToGlobal(position))) return false;
-    // 命中字：把子树（[RawGestureDetector] 的 [_SubtitleCharTapRecognizer]）挂进命中链，
-    // 让查词 tap 照常收指针；再登记自身并返回 true —— 截断父 [Stack] 对下层进度条的命中。
+    final bool onGlyph = hitTestChar(localToGlobal(position));
+    // 先把子树（MouseRegion / RawGestureDetector）挂进命中链，再决定是否截断下探。
     hitTestChildren(result, position: position);
+    // 只吸收落在字符 glyph 上的指针；字缝 / 空白 translucent 穿透到下层进度条。
+    if (!onGlyph) return false;
     result.add(BoxHitTestEntry(this, position));
     return true;
   }

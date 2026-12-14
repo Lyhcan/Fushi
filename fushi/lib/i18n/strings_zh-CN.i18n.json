@@ -9409,6 +9409,8 @@
   "popup_ctx_sentence_text_cleared": "已清空文字 · 保留这句音频",
   "popup_dictionary_max_columns": "词典最多列数",
   "popup_dictionary_max_columns_hint": "每行自动填充词典，最多不超过此列数；窄屏会自动减少",
+  "popup_entrance_fade_duration": "弹窗入场淡入时长",
+  "popup_entrance_fade_duration_hint": "查词弹窗打开时的淡入时长，设为 0 ms 即瞬间打开。",
   "popup_font_size_decrease": "缩小查词字号",
   "popup_font_size_increase": "放大查词字号",
   "popup_history_back": "后退",

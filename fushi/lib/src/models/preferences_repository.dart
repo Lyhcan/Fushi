@@ -1845,6 +1845,35 @@ class PreferencesRepository extends ChangeNotifier
   // jump scrolling is an e-ink opt-in enabled only by the dedicated lookup
   // setting. getPref returns this default solely when the key was never set,
   // so existing users who already toggled the switch keep their stored value.
+  // 查词弹窗入场淡入时长（ms，clamp 0–300）：0 = 瞬间打开，默认 60 ms（>3x 快于
+  // 200 ms 原值并避免 Android 停驻 WebView 首帧旧内容），> 0 按指定时长平滑淡入。
+  static const int kPopupEntranceFadeMsMin = 0;
+  static const int kPopupEntranceFadeMsMax = 300;
+  static const int kPopupEntranceFadeMsDefault = 60;
+
+  static int _clampPopupEntranceFadeMs(Object? raw, int fallback) {
+    if (raw is! num) return fallback;
+    final double v = raw.toDouble();
+    if (!v.isFinite) return fallback;
+    return v.round().clamp(kPopupEntranceFadeMsMin, kPopupEntranceFadeMsMax);
+  }
+
+  int get popupEntranceFadeMs => _clampPopupEntranceFadeMs(
+    getPref(
+      'popup_entrance_fade_ms',
+      defaultValue: kPopupEntranceFadeMsDefault,
+    ),
+    kPopupEntranceFadeMsDefault,
+  );
+
+  Future<void> setPopupEntranceFadeMs(int value) async {
+    await setPref(
+      'popup_entrance_fade_ms',
+      _clampPopupEntranceFadeMs(value, kPopupEntranceFadeMsDefault),
+    );
+    notifyListeners();
+  }
+
   bool get popupInstantScroll =>
       getPref('popup_instant_scroll', defaultValue: false) as bool;
 

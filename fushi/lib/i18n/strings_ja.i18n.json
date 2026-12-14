@@ -9409,6 +9409,8 @@
   "popup_ctx_sentence_text_cleared": "文字を消去 · 音声は保持",
   "popup_dictionary_max_columns": "辞書の最大カラム数（自動調整）",
   "popup_dictionary_max_columns_hint": "1行あたり最大このカラム数まで自動配置します。画面が狭い場合は少なくなります",
+  "popup_entrance_fade_duration": "Popup entrance fade",
+  "popup_entrance_fade_duration_hint": "Fade-in duration when the dictionary popup opens. Set to 0 ms for instant opening.",
   "popup_font_size_decrease": "辞書テキストを小さく",
   "popup_font_size_increase": "辞書テキストを大きく",
   "popup_history_back": "戻る",

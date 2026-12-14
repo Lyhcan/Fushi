@@ -1311,4 +1311,31 @@ void main() {
       expect(repo.remoteSubtitleSource('bk', episodeIndex: 1), '/b.srt');
     });
   });
+
+  group('popupEntranceFadeMs', () {
+    test('defaults to 60 ms, clamps 0..300 ms, and persists', () async {
+      expect(
+        repo.popupEntranceFadeMs,
+        PreferencesRepository.kPopupEntranceFadeMsDefault,
+      );
+      expect(repo.popupEntranceFadeMs, 60);
+
+      await repo.setPopupEntranceFadeMs(-25);
+      expect(repo.popupEntranceFadeMs, 0);
+
+      await repo.setPopupEntranceFadeMs(999);
+      expect(
+        repo.popupEntranceFadeMs,
+        PreferencesRepository.kPopupEntranceFadeMsMax,
+      );
+
+      await repo.setPopupEntranceFadeMs(120);
+      expect(repo.popupEntranceFadeMs, 120);
+
+      final PreferencesRepository repo2 = PreferencesRepository(db);
+      await repo2.loadFromDb();
+      addTearDown(repo2.dispose);
+      expect(repo2.popupEntranceFadeMs, 120);
+    });
+  });
 }

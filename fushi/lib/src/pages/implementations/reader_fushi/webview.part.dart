@@ -3547,6 +3547,8 @@ updateLive: function(patch) {
       await _applyChapterHighlights();
       ReaderChapterPerfTrace.mark('highlights');
       if (!mounted || _navigateGeneration != gen) return;
+      // 章节重载完成后，清掉上一章的高亮去重缓存，确保新文档按当前 cue 重新着色。
+      _lastHighlightedCueSignature = null;
       // BUG-111: 基线取「JS 实际分页用的尺寸」(_paginatedWidth/Height)，不是当前
       // MediaQuery——这样后续 resize 才与真正生效的版面宽度比对。
       _lastSyncedWidth = _paginatedWidth;

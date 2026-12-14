@@ -124,6 +124,12 @@ class AudiobookPlayerController extends ChangeNotifier {
   bool _stopRequested = false;
   Future<void>? _stopPlaybackFuture;
   bool _teardownDone = false;
+  Timer? _deferredPauseSaveTimer;
+
+  void _cancelDeferredPauseSave() {
+    _deferredPauseSaveTimer?.cancel();
+    _deferredPauseSaveTimer = null;
+  }
 
   /// 测试注入：模拟 stop 平台层抛错，验证 disposeAndRelease 仍完成资源收束。
   @visibleForTesting
@@ -1628,6 +1634,7 @@ class AudiobookPlayerController extends ChangeNotifier {
   /// 全书毫秒（BUG-2330）：多文件书若存文件内毫秒而不存文件下标，重开只能落回文件 0。
   void _maybeSavePosition({bool force = false}) {
     if (_stopRequested) return;
+    if (force) _cancelDeferredPauseSave();
     final String? uid = _audiobook?.bookKey;
     if (uid == null) return;
     final int posMs = globalPosition.inMilliseconds;
@@ -1658,6 +1665,7 @@ class AudiobookPlayerController extends ChangeNotifier {
   /// 加上后台 Dart timer 挂起后周期保存本身也停了。这里在仍存活的 onPause
   /// 窗口里把当前位置 await 写穿，保证退到后台那一刻的进度可靠落库。
   Future<void> flushPosition() async {
+    _cancelDeferredPauseSave();
     final String? uid = _audiobook?.bookKey;
     if (uid == null) {
       await _positionWriteTail;
@@ -1856,6 +1864,7 @@ class AudiobookPlayerController extends ChangeNotifier {
   /// BUG-1240 要求的「落库值取自 stop 归零之前」由同步采样满足。
   /// 这段文档此前写的正好相反，是当初把死锁写进来的直接来源，别再改回去。
   Future<void> play() async {
+    _cancelDeferredPauseSave();
     // 对齐 Sasayaki：首次 play 之后才允许跨章自动翻页。打开书 / 恢复
     // 位置阶段 cue 与 reader 当前章不一致是常态，不应在用户没按播放时
     // 就把 reader 拉到音频章。
@@ -1960,7 +1969,8 @@ class AudiobookPlayerController extends ChangeNotifier {
   bool get activationRestorePendingForTesting =>
       _activationRestoreTarget != null;
 
-  Future<void> pause() async {
+  Future<void> pause({bool deferPositionSave = false}) async {
+    _cancelDeferredPauseSave();
     // TODO-2389：用户在插图停留期按暂停——成对作废，让 awaitImageChapterPause
     // 的 await 立刻返回（且续体因 epoch 不匹配不会把播放又恢复回去）。
     _invalidateImageChapterPause();
@@ -1970,7 +1980,15 @@ class AudiobookPlayerController extends ChangeNotifier {
     _pausedAtPageEnd = false;
     _cancelPageStopTimer();
     await _player.pause();
-    _maybeSavePosition(force: true);
+    if (!deferPositionSave) {
+      _maybeSavePosition(force: true);
+    } else if (!_teardownDone && !_stopRequested) {
+      _deferredPauseSaveTimer = Timer(const Duration(milliseconds: 250), () {
+        _deferredPauseSaveTimer = null;
+        if (_teardownDone || _stopRequested || _player.playing) return;
+        _maybeSavePosition(force: true);
+      });
+    }
   }
 
   Future<void> togglePlayPause() async {
@@ -3688,6 +3706,7 @@ class AudiobookPlayerController extends ChangeNotifier {
   }
 
   Future<void> _stopPlaybackOnce() async {
+    _cancelDeferredPauseSave();
     // TODO-2389：退出阅读器是 reader 级作废（`_stopRequested` 已同步立起，续体
     // 即便被唤醒也不得恢复播放）。
     _invalidateReaderTransition();
@@ -3881,6 +3900,7 @@ class AudiobookPlayerController extends ChangeNotifier {
   void _teardownForDispose() {
     if (_teardownDone) return;
     _teardownDone = true;
+    _cancelDeferredPauseSave();
     // stopPlayback 已写穿最终 live position；stop 后再 force-save 会把归零值覆盖回去。
     if (!_stopRequested) {
       _maybeSavePosition(force: true);

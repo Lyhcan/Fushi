@@ -9409,6 +9409,8 @@
   "popup_ctx_sentence_text_cleared": "Đã xóa văn bản · giữ âm thanh",
   "popup_dictionary_max_columns": "Số cột từ điển tối đa (tự động điền)",
   "popup_dictionary_max_columns_hint": "Tự động điền tối đa số cột từ điển này mỗi hàng; màn hình hẹp hơn sẽ dùng ít cột hơn",
+  "popup_entrance_fade_duration": "Popup entrance fade",
+  "popup_entrance_fade_duration_hint": "Fade-in duration when the dictionary popup opens. Set to 0 ms for instant opening.",
   "popup_font_size_decrease": "Thu nhỏ chữ từ điển",
   "popup_font_size_increase": "Phóng to chữ từ điển",
   "popup_history_back": "Quay lại",

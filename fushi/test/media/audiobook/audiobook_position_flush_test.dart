@@ -374,6 +374,103 @@ void main() {
       );
     },
   );
+
+  group(
+    'M2: pause(deferPositionSave: true) deferred persistence & immediate flush',
+    () {
+      test(
+        'pause(deferPositionSave: true) defers write by 250ms and cancels if play resumes',
+        () async {
+          final _FakePlatform plat = installPlatform();
+          final AudiobookPlayerController c = AudiobookPlayerController();
+          addTearDown(c.dispose);
+
+          await c.load(
+            audiobook: ab(),
+            audioFiles: <File>[makeFile('fushi-defer-pause-a.mp3')],
+            initialPositionMs: 65000,
+          );
+          final List<int> writes = <int>[];
+          c.onPositionWrite = (String uid, int ms) async {
+            writes.add(ms);
+          };
+
+          await c.play();
+          plat.player!.emit(65100, ProcessingStateMessage.ready, playing: true);
+          await Future<void>.delayed(Duration.zero);
+          writes.clear();
+
+          await c.pause(deferPositionSave: true);
+          expect(writes, isEmpty, reason: 'deferPositionSave 不得在 pause 当下同步落库');
+          await Future<void>.delayed(const Duration(milliseconds: 80));
+          expect(writes, isEmpty, reason: '80ms 内延迟落库尚未到期');
+
+          // Resume before 250ms -> timer must cancel without writing stale paused pos.
+          await c.play();
+          await Future<void>.delayed(const Duration(milliseconds: 220));
+          expect(writes, isEmpty, reason: '提前 play 恢复应取消延迟保存定时器');
+
+          // Pause with defer again and let the 250ms timer elapse -> writes once.
+          await c.pause(deferPositionSave: true);
+          expect(writes, isEmpty);
+          await Future<void>.delayed(const Duration(milliseconds: 300));
+          expect(writes, hasLength(1), reason: '超过 250ms 仍保持暂停时应安全落库');
+        },
+      );
+
+      test(
+        'flushPosition, stopPlayback, and dispose cancel pending deferred save timer',
+        () async {
+          final _FakePlatform plat = installPlatform();
+          final AudiobookPlayerController c1 = AudiobookPlayerController();
+          addTearDown(c1.dispose);
+
+          await c1.load(
+            audiobook: ab(),
+            audioFiles: <File>[makeFile('fushi-defer-pause-b.mp3')],
+            initialPositionMs: 40000,
+          );
+          final List<int> writes1 = <int>[];
+          c1.onPositionWrite = (String uid, int ms) async {
+            writes1.add(ms);
+          };
+
+          await c1.play();
+          plat.player!.emit(40100, ProcessingStateMessage.ready, playing: true);
+          await Future<void>.delayed(Duration.zero);
+          writes1.clear();
+
+          await c1.pause(deferPositionSave: true);
+          expect(writes1, isEmpty);
+          await c1.flushPosition();
+          expect(writes1, hasLength(1), reason: 'flushPosition 必须立刻写穿并取消延迟定时器');
+          await Future<void>.delayed(const Duration(milliseconds: 300));
+          expect(writes1, hasLength(1), reason: '延迟定时器已取消，不得重复写入');
+
+          final AudiobookPlayerController c2 = AudiobookPlayerController();
+          await c2.load(
+            audiobook: ab(),
+            audioFiles: <File>[makeFile('fushi-defer-pause-c.mp3')],
+            initialPositionMs: 50000,
+          );
+          final List<int> writes2 = <int>[];
+          c2.onPositionWrite = (String uid, int ms) async {
+            writes2.add(ms);
+          };
+          await c2.play();
+          plat.player!.emit(50100, ProcessingStateMessage.ready, playing: true);
+          await Future<void>.delayed(Duration.zero);
+          writes2.clear();
+
+          await c2.pause(deferPositionSave: true);
+          expect(writes2, isEmpty);
+          c2.dispose();
+          await Future<void>.delayed(const Duration(milliseconds: 300));
+          expect(writes2, hasLength(1), reason: 'dispose 必须立刻落库一次且不重复写入');
+        },
+      );
+    },
+  );
 }
 
 /// 播放位置断言的**物理上界**计算器。

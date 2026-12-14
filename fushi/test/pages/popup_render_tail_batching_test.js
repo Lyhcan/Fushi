@@ -134,6 +134,7 @@ function makeElement(tag, log) {
     hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attributes, k); },
     removeAttribute(k) { delete this.attributes[k]; },
     addEventListener() {},
+    removeEventListener() {},
     closest(sel) {
       const cls = sel.replace(/^\./, '');
       let cur = this;
@@ -152,6 +153,22 @@ function makeElement(tag, log) {
       const out = [];
       if (sel === ':scope > .entry') {
         for (const c of this.children) if (matchClass(c, 'entry')) out.push(c);
+        return out;
+      }
+      if (sel === ':scope > .entry.fushi-lazy-entry') {
+        for (const c of this.children) {
+          if (matchClass(c, 'entry') && matchClass(c, 'fushi-lazy-entry')) out.push(c);
+        }
+        return out;
+      }
+      if (sel === '.fushi-lazy-chunk') {
+        const walkChunks = (el) => {
+          for (const c of (el.children || [])) {
+            if (matchClass(c, 'fushi-lazy-chunk')) out.push(c);
+            walkChunks(c);
+          }
+        };
+        walkChunks(this);
         return out;
       }
       if (sel === '.glossary-section .category-body' ||
@@ -192,6 +209,8 @@ function makeSandbox(opts) {
     f.tagName = 'DOCUMENTFRAGMENT';
     return f;
   };
+  const documentListeners = [];
+  const windowListeners = [];
   const documentObj = {
     documentElement: { style: { setProperty() {} }, classList: makeClassList() },
     head: makeElement('head', log),
@@ -199,14 +218,19 @@ function makeSandbox(opts) {
     _byId: {},
     getElementById(id) { return this._byId[id] || null; },
     querySelector() { return null; },
-    querySelectorAll() { return []; },
+    querySelectorAll(sel) {
+      if (o.onQuerySelectorAll) o.onQuerySelectorAll(sel);
+      return [];
+    },
     createElement(tag) {
       if ((tag || '').toLowerCase() === 'fragment') return fragmentFactory();
       return makeElement(tag, log);
     },
     createDocumentFragment() { return fragmentFactory(); },
     createTextNode(text) { return { nodeType: 3, textContent: String(text) }; },
-    addEventListener() {},
+    addEventListener(type, fn, opts) { documentListeners.push({ type, fn, opts }); },
+    removeEventListener() {},
+    __listeners: documentListeners,
   };
   const windowObj = {
     audioSources: [],
@@ -220,19 +244,29 @@ function makeSandbox(opts) {
     innerHeight: 800,
     flutter_inappwebview: { callHandler() { return Promise.resolve(false); } },
     getSelection() { return { toString() { return ''; } }; },
-    addEventListener() {},
+    addEventListener(type, fn, opts) { windowListeners.push({ type, fn, opts }); },
+    removeEventListener() {},
     scrollTo() {},
+    __listeners: windowListeners,
   };
   documentObj.defaultView = windowObj;
 
   const timers = [];
+  let nextTimerId = 0;
+  const clearedTimers = new Set();
   const sandbox = {
     Node: { TEXT_NODE: 3, ELEMENT_NODE: 1 },
     Date, Math, URL, JSON, RegExp, Set, Map, Object, Array, Number, String, console, Promise,
     performance: o.performance || { now() { return 0; } },
-    setTimeout(cb) { timers.push(cb); return timers.length; },
-    clearTimeout() {},
+    setTimeout(cb) {
+      const id = ++nextTimerId;
+      cb.__tid = id;
+      timers.push(cb);
+      return id;
+    },
+    clearTimeout(id) { clearedTimers.add(id); },
     __timers: timers,
+    __clearedTimers: clearedTimers,
     DOMParser: class {
       parseFromString() { return { body: makeElement('body', log), querySelectorAll() { return []; } }; }
     },
@@ -259,8 +293,24 @@ function makeSandbox(opts) {
     };
   }
   if (o.MessageChannel) sandbox.MessageChannel = o.MessageChannel;
+  if (o.lazyEntries) {
+    windowObj.oncontentvisibilityautostatechange = null;
+    sandbox.CSS = {
+      supports(prop, val) {
+        return prop === 'content-visibility' && val === 'auto';
+      },
+    };
+  }
   sandbox.globalThis = sandbox;
   return sandbox;
+}
+
+function flushTimers(sb) {
+  while (sb.__timers.length) {
+    const cb = sb.__timers.shift();
+    if (sb.__clearedTimers && sb.__clearedTimers.has(cb.__tid)) continue;
+    cb();
+  }
 }
 
 function loadPopup(opts) {
@@ -271,6 +321,12 @@ function loadPopup(opts) {
     ;window.__test = {
       layoutMasonry, markMasonryDirty, scheduleMasonry, scheduleMasonryAll,
       scheduleRenderTail, observeMasonryTargets, ensureDictionaryStyle, createGlossarySection,
+      observeContentResize: __fushiObserveContentResize,
+      firePopupRendered: _firePopupRendered,
+      onLazyEntryVisibility: __fushiOnLazyEntryVisibility,
+      onGrammarTooltipScroll,
+      showGrammarTooltip,
+      hideGrammarTooltip,
     };
   `;
   vm.runInContext(exported, sandbox, { filename: 'popup.js' });
@@ -623,4 +679,245 @@ function drainFrames(sb) {
   assert.strictEqual(container.scrollTop, 72);
 }
 
-console.log('all assertions passed');
+// ---------- M2-1: 单列 1-column 预热不排无效 masonry rAF、fontRevision 缓存 document.fonts.ready ----------
+{
+  let fontsReadyReads = 0;
+  let idleQueue = [];
+  const sb = loadPopup({
+    dictColumns: 1,
+    innerWidth: 390,
+    innerHeight: 700,
+    lazyEntries: true,
+  });
+  // Inject requestIdleCallback & fake document.fonts.ready getter counter
+  sb.requestIdleCallback = (cb) => { idleQueue.push(cb); return idleQueue.length; };
+  sb.window.requestIdleCallback = sb.requestIdleCallback;
+  Object.defineProperty(sb.document, 'fonts', {
+    get() {
+      return {
+        get ready() {
+          fontsReadyReads++;
+          return Promise.resolve();
+        },
+      };
+    },
+  });
+
+  const container = setupContainer(sb);
+  container.scrollHeight = 3000;
+  let masonryCallsDuringWarm = 0;
+  const origLayoutMasonry = sb.window.__test.layoutMasonry;
+  sb.window.__test.layoutMasonry = function() {
+    masonryCallsDuringWarm++;
+    return origLayoutMasonry.apply(this, arguments);
+  };
+  let reports = 0;
+  sb.window.flutter_inappwebview.callHandler = (name) => {
+    if (name === 'popupRendered') reports++;
+    return Promise.resolve(false);
+  };
+  sb.window.__fushiDictionaryFontsConfigured = true;
+  sb.window.__fushiFontRevision = 1;
+
+  // Build 30 entries x 5 glossaries -> render + drain tail + drain idle warm
+  const entries = [];
+  for (let e = 0; e < 30; e++) {
+    entries.push({
+      expression: 'word_' + e,
+      reading: 'word_' + e,
+      frequencies: [],
+      pitches: [],
+      glossaries: [0, 1, 2, 3, 4].map((d) => ({
+        dictionary: 'Dict ' + d,
+        content: '"Def ' + e + '-' + d + '"',
+        definitionTags: '',
+        termTags: '',
+      })),
+    });
+  }
+  sb.window.lookupEntries = entries;
+  sb.window.renderPopup();
+  assert.strictEqual(fontsReadyReads, 1, 'cold open with custom fonts awaits document.fonts.ready once');
+
+  // Let first-entry font promise settle before tail completion, matching real frame cadence
+  Promise.resolve().then(() => {
+    const framesBeforeTail = drainFrames(sb);
+    masonryCallsDuringWarm = 0;
+    while (sb.__timers.length) {
+      const cb = sb.__timers.shift();
+      if (!sb.__clearedTimers || !sb.__clearedTimers.has(cb.__tid)) cb();
+    }
+    const lazyBeforeWarm = container.querySelectorAll(':scope > .entry.fushi-lazy-entry').length;
+    assert.ok(lazyBeforeWarm >= 20, '30x5 tail marks later entries as lazy, got ' + lazyBeforeWarm);
+    while (idleQueue.length) {
+      idleQueue.shift()();
+    }
+    assert.strictEqual(
+      container.querySelectorAll(':scope > .entry.fushi-lazy-entry').length,
+      0,
+      'idle warm released all lazy entries',
+    );
+    const drainedFrames = drainFrames(sb);
+    assert.ok(drainedFrames <= 1, 'single-column 30x5 schedules 0 no-op masonry rAFs (<=1 coalesced non-masonry rAF), got ' + drainedFrames);
+    assert.ok(framesBeforeTail <= 1, 'initial render schedules at most 1 non-masonry tone rAF, got ' + framesBeforeTail);
+    assert.strictEqual(masonryCallsDuringWarm, 0, 'no masonry layout calls on 1-column');
+    assert.ok(reports <= 3, 'single-column 30x5 produces minimal popupRendered calls, got ' + reports);
+
+    // Second open at the same font revision skips document.fonts.ready; incrementing revision re-awaits it
+    const fontsBeforeRepeat = fontsReadyReads;
+    sb.window.renderPopup();
+    assert.strictEqual(fontsReadyReads, fontsBeforeRepeat, 'same __fushiFontRevision skips document.fonts.ready');
+
+    sb.window.__fushiFontRevision = 2;
+    sb.window.renderPopup();
+    assert.strictEqual(fontsReadyReads, fontsBeforeRepeat + 1, 'incrementing __fushiFontRevision re-awaits document.fonts.ready');
+
+    // ---------- M2-2: .popup-scroll-active 去重（不每帧 addClass / querySelectorAll） ----------
+    {
+      let nowMs = 1000;
+      let queryScrollActiveCount = 0;
+      const sbScroll = loadPopup({
+        performance: { now: () => nowMs },
+        onQuerySelectorAll(sel) {
+          if (sel === '.popup-scroll-active') queryScrollActiveCount++;
+        },
+      });
+      const rootCl = sbScroll.document.documentElement.classList;
+      let rootAdds = 0;
+      const origRootAdd = rootCl.add.bind(rootCl);
+      rootCl.add = (name) => {
+        if (name === 'popup-scroll-active') rootAdds++;
+        return origRootAdd(name);
+      };
+      const target = sbScroll.document.createElement('div');
+      let targetAdds = 0;
+      const origTargetAdd = target.classList.add.bind(target.classList);
+      target.classList.add = (name) => {
+        if (name === 'popup-scroll-active') targetAdds++;
+        return origTargetAdd(name);
+      };
+      const docScroll = sbScroll.document.__listeners.find(l => l.type === 'scroll');
+      assert.ok(docScroll, 'document scroll listener is registered');
+      docScroll.fn({ target });
+      docScroll.fn({ target });
+      docScroll.fn({ target });
+      assert.strictEqual(rootAdds, 1, 'consecutive scroll events add popup-scroll-active to root only once');
+      assert.strictEqual(targetAdds, 1, 'consecutive scroll events add popup-scroll-active to target only once');
+      flushTimers(sbScroll);
+      assert.strictEqual(queryScrollActiveCount, 0, 'scroll active cleanup uses tracked Set without querySelectorAll');
+      assert.strictEqual(rootCl.contains('popup-scroll-active'), false);
+      assert.strictEqual(target.classList.contains('popup-scroll-active'), false);
+    }
+
+    // ---------- M2-2: 滚动中延后 popupContentResized，停滚 quiet 后再报 ----------
+    {
+      let nowMs = 100;
+      const resizedCalls = [];
+      const sbResize = loadPopup({
+        performance: { now: () => nowMs },
+      });
+      const container2 = setupContainer(sbResize);
+      container2.offsetHeight = undefined;
+      Object.defineProperty(container2, '_height', { get: () => 520 });
+      sbResize.document.body.scrollHeight = 520;
+      sbResize.document.documentElement.scrollHeight = 520;
+      sbResize.window.flutter_inappwebview.callHandler = (name, h) => {
+        if (name === 'popupContentResized') resizedCalls.push(h);
+        return Promise.resolve(false);
+      };
+      sbResize.window.__test.observeContentResize();
+      const noteScroll = sbResize.window.__listeners.find(l => l.type === 'scroll');
+      assert.ok(noteScroll, 'window scroll timestamp listener registered');
+      noteScroll.fn({});
+      sbResize.__ro.cb([]);
+      drainFrames(sbResize);
+      assert.strictEqual(resizedCalls.length, 0, 'popupContentResized deferred while scrolling');
+      nowMs = 400; // > LAZY_WARM_SCROLL_QUIET_MS (200ms)
+      flushTimers(sbResize);
+      drainFrames(sbResize);
+      assert.strictEqual(resizedCalls.length, 1, 'popupContentResized emitted once scroll quiets');
+    }
+
+    // ---------- M2-3: _firePopupRendered emits synchronously without extra rAF delay ----------
+    {
+      let renderedCount = 0;
+      const sbSync = loadPopup();
+      setupContainer(sbSync);
+      sbSync.window.flutter_inappwebview.callHandler = (name) => {
+        if (name === 'popupRendered') renderedCount++;
+        return Promise.resolve(false);
+      };
+      sbSync.window.lookupEntries = [{
+        expression: 'apple',
+        reading: 'apple',
+        frequencies: [],
+        pitches: [],
+        glossaries: [{ dictionary: 'Dict', content: '"A fruit"', definitionTags: '', termTags: '' }],
+      }];
+      sbSync.window.renderPopup();
+      assert.strictEqual(renderedCount, 1, 'popupRendered emits synchronously without 24ms rAF delay');
+
+      renderedCount = 0;
+      sbSync.window.lookupPending = false;
+      sbSync.window.lookupIdle = true;
+      sbSync.window.lookupEntries = [];
+      sbSync.window.renderPopup();
+      assert.strictEqual(renderedCount, 1, 'idle state emits popupRendered synchronously');
+    }
+
+    // ---------- M2-3: lazy visibility skips 1-col masonry and defers height report during active scroll ----------
+    {
+      let nowMs = 1000;
+      let lazyReports = 0;
+      const lazyLog = [];
+      const sbLazy = loadPopup({
+        log: lazyLog,
+        dictColumns: 1,
+        performance: { now: () => nowMs },
+      });
+      const lazyContainer = setupContainer(sbLazy);
+      sbLazy.window.flutter_inappwebview.callHandler = (name) => {
+        if (name === 'popupRendered') lazyReports++;
+        return Promise.resolve(false);
+      };
+      const entryNode = el(sbLazy, 'entry');
+      makeBody(sbLazy, entryNode, 2);
+      lazyContainer.appendChild(entryNode);
+      sbLazy.window._renderInProgress = false;
+      const noteScroll = sbLazy.window.__listeners.find(l => l.type === 'scroll');
+      assert.ok(noteScroll, 'window scroll listener registered for active-scroll guard');
+      noteScroll.fn({});
+      sbLazy.window.__test.onLazyEntryVisibility({ currentTarget: entryNode, skipped: false });
+      assert.strictEqual(lazyLog.length, 0, '1-col lazy visibility performs zero masonry style writes or layout reads');
+      assert.strictEqual(lazyReports, 0, 'lazy visibility defers _reportPopupHeight during active scroll');
+      nowMs = 1300;
+      flushTimers(sbLazy);
+      assert.strictEqual(lazyReports, 1, 'deferred height report fires once scroll quiets');
+    }
+
+    // ---------- M2-3: onGrammarTooltipScroll exits early when tooltip is closed ----------
+    {
+      const sbTip = loadPopup();
+      sbTip.document.body.getBoundingClientRect = () => ({ left: 0, top: 0, bottom: 20, width: 20, height: 20 });
+      sbTip.window.innerWidth = 400;
+      sbTip.window.innerHeight = 400;
+      let closestCalls = 0;
+      const fakeTarget = {
+        nodeType: 1,
+        closest() { closestCalls++; return null; },
+      };
+      sbTip.window.__test.onGrammarTooltipScroll({ target: fakeTarget });
+      assert.strictEqual(closestCalls, 0, 'onGrammarTooltipScroll must not call closest() while tooltip is closed');
+      const fakeAnchor = {
+        getAttribute: (k) => (k === 'data-description' ? 'past tense' : null),
+        textContent: 'past',
+        getBoundingClientRect: () => ({ left: 10, top: 10, bottom: 24, width: 30, height: 14 }),
+      };
+      sbTip.window.__test.showGrammarTooltip(fakeAnchor, true);
+      sbTip.window.__test.onGrammarTooltipScroll({ target: fakeTarget });
+      assert.strictEqual(closestCalls, 1, 'onGrammarTooltipScroll checks target.closest only when tooltip is open');
+    }
+
+    console.log('all assertions passed');
+  });
+}

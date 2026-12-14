@@ -9409,6 +9409,8 @@
   "popup_ctx_sentence_text_cleared": "Text gelöscht · Audio behalten",
   "popup_dictionary_max_columns": "Max. Wörterbuchspalten (auto-fill)",
   "popup_dictionary_max_columns_hint": "Füllt automatisch bis zu dieser Anzahl Wörterbuchspalten pro Zeile; schmalere Bildschirme verwenden weniger",
+  "popup_entrance_fade_duration": "Popup entrance fade",
+  "popup_entrance_fade_duration_hint": "Fade-in duration when the dictionary popup opens. Set to 0 ms for instant opening.",
   "popup_font_size_decrease": "Wörterbuchtext verkleinern",
   "popup_font_size_increase": "Wörterbuchtext vergrößern",
   "popup_history_back": "Zurück",

@@ -73,6 +73,51 @@ class AudiobookSession extends ChangeNotifier {
   /// 每次 notify 都认领——音乐认领后要等有声书的暂停落地，那之间的进度 notify 仍报
   /// 「在播」，逐次认领会把会话又抢回来、反把音乐停掉。
   bool _mediaSeatPlaying = false;
+  String? _lastNotifiedTitle;
+  String? _lastNotifiedSubtitle;
+  ({
+    bool playing,
+    double speed,
+    Duration duration,
+    bool minimal,
+    Duration position,
+    DateTime at,
+  })?
+  _lastSyncedPlaybackState;
+
+  static const Duration kLookupPauseNotificationDelay = Duration(
+    milliseconds: 280,
+  );
+  Timer? _deferredPauseNotificationTimer;
+  DateTime? _transientLookupPauseExpiresAt;
+
+  /// 查词触发的临时暂停：音频立即暂停，但把系统媒体通知 `playing: false` 推迟一个短窗口
+  /// （[kLookupPauseNotificationDelay]），避免 `NotificationManager.notify` 同步 Binder IPC
+  /// 与查词弹窗首帧渲染抢主线程。手动暂停 / 切章 / 退书 / 进后台不经此口，立即推通知。
+  void noteTransientLookupPause() {
+    if (_controller == null) return;
+    _transientLookupPauseExpiresAt = DateTime.now().add(
+      const Duration(seconds: 2),
+    );
+  }
+
+  /// 立即刷出因查词暂停而延后的系统媒体通知（如 app 进后台时）。
+  void flushDeferredMediaNotification() {
+    _transientLookupPauseExpiresAt = null;
+    final Timer? timer = _deferredPauseNotificationTimer;
+    if (timer == null) return;
+    timer.cancel();
+    _deferredPauseNotificationTimer = null;
+    final AudiobookPlayerController? controller = _controller;
+    if (controller == null) return;
+    _syncMediaNotification(controller);
+  }
+
+  void _cancelDeferredPauseNotification() {
+    _transientLookupPauseExpiresAt = null;
+    _deferredPauseNotificationTimer?.cancel();
+    _deferredPauseNotificationTimer = null;
+  }
 
   /// 此刻能往系统媒体会话推内容的 handler：会话归别人（音乐 / 后台视频）时为 null，
   /// 有声书暂停时推的「未播放」态不会盖掉对方的锁屏卡、停书时也不会清掉对方的通知。
@@ -501,6 +546,10 @@ class AudiobookSession extends ChangeNotifier {
     _reader = null;
     _controller = null;
     _book = null;
+    _lastNotifiedTitle = null;
+    _lastNotifiedSubtitle = null;
+    _lastSyncedPlaybackState = null;
+    _cancelDeferredPauseNotification();
     // TODO-831：同步清空 _book/_controller 后立即通知一次，让监听者（书架
     // NowListeningMiniBar）在下面 await stopPlayback / _stopBackgroundSurfaces
     // 之前就见到空会话并收起，不必等末尾那次 notifyListeners。止声/释放解码器的
@@ -816,22 +865,91 @@ class AudiobookSession extends ChangeNotifier {
     final FushiAudioHandler? handler = _handler();
     if (handler == null) return;
     final bool full = _showMediaNotification();
-    handler.updatePlaybackState(
-      playing: controller.isPlaying,
-      position: controller.position,
-      speed: controller.speed,
-      duration: controller.duration,
-      minimal: !full,
-    );
+    final DateTime now = DateTime.now();
+    final bool playing = controller.isPlaying;
+    final Duration position = controller.position;
+    final double speed = controller.speed;
+    final Duration duration = controller.duration;
+    final bool minimal = !full;
+    final prev = _lastSyncedPlaybackState;
+    if (playing) {
+      _deferredPauseNotificationTimer?.cancel();
+      _deferredPauseNotificationTimer = null;
+      if (prev != null && !prev.playing) {
+        _transientLookupPauseExpiresAt = null;
+      }
+    }
+    bool shouldPushState =
+        prev == null ||
+        prev.playing != playing ||
+        prev.speed != speed ||
+        prev.duration != duration ||
+        prev.minimal != minimal;
+    if (!shouldPushState) {
+      final Duration elapsed = now.difference(prev.at);
+      final Duration expectedPosition =
+          prev.position +
+          (playing
+              ? Duration(microseconds: (elapsed.inMicroseconds * speed).round())
+              : Duration.zero);
+      if ((position - expectedPosition).abs() >=
+          const Duration(milliseconds: 1500)) {
+        shouldPushState = true;
+      }
+    }
+    if (shouldPushState) {
+      final bool pendingLookupPause =
+          _transientLookupPauseExpiresAt != null &&
+          !now.isAfter(_transientLookupPauseExpiresAt!);
+      final bool isTransientPause =
+          prev != null &&
+          prev.playing &&
+          !playing &&
+          prev.speed == speed &&
+          prev.minimal == minimal &&
+          (pendingLookupPause || _deferredPauseNotificationTimer != null);
+      _transientLookupPauseExpiresAt = null;
+      if (isTransientPause) {
+        _deferredPauseNotificationTimer ??= Timer(
+          kLookupPauseNotificationDelay,
+          () {
+            _deferredPauseNotificationTimer = null;
+            final AudiobookPlayerController? current = _controller;
+            if (current == null || current.isPlaying) return;
+            _syncMediaNotification(current);
+          },
+        );
+      } else {
+        _cancelDeferredPauseNotification();
+        _lastSyncedPlaybackState = (
+          playing: playing,
+          speed: speed,
+          duration: duration,
+          minimal: minimal,
+          position: position,
+          at: now,
+        );
+        handler.updatePlaybackState(
+          playing: playing,
+          position: position,
+          speed: speed,
+          duration: duration,
+          minimal: minimal,
+        );
+      }
+    }
     if (!full) return;
     // 锁屏/媒体通知副标题同属「显示意图」（TODO-1065, BUG-509）：用 display cue
     // 让引子期先显示首句、gap 提前显示下一句。不涉及高亮/进度语义。
     final AudioCue? cue = controller.displayCueForFloatingLyric;
     if (cue != null) {
-      handler.updateNotificationSubtitle(
-        title: _book?.title ?? 'Fushi',
-        subtitle: cue.text,
-      );
+      final String title = _book?.title ?? 'Fushi';
+      final String subtitle = cue.text;
+      if (title != _lastNotifiedTitle || subtitle != _lastNotifiedSubtitle) {
+        _lastNotifiedTitle = title;
+        _lastNotifiedSubtitle = subtitle;
+        handler.updateNotificationSubtitle(title: title, subtitle: subtitle);
+      }
     }
   }
 
@@ -852,6 +970,10 @@ class AudiobookSession extends ChangeNotifier {
   }
 
   Future<void> _stopBackgroundSurfaces() async {
+    _lastNotifiedTitle = null;
+    _lastNotifiedSubtitle = null;
+    _lastSyncedPlaybackState = null;
+    _cancelDeferredPauseNotification();
     FloatingLyricChannel.clearEventHandlers();
     await FloatingLyricChannel.hide();
     _handler()?.clearNotification();
@@ -1070,6 +1192,8 @@ class AudiobookSession extends ChangeNotifier {
   void onMediaNotificationToggled({required bool enabled}) {
     final AudiobookPlayerController? controller = _controller;
     if (controller == null) return;
+    _cancelDeferredPauseNotification();
+    _lastSyncedPlaybackState = null;
     _setMediaItemForCurrentForm(controller);
     _syncMediaNotification(controller);
   }
@@ -1103,6 +1227,10 @@ class AudiobookSession extends ChangeNotifier {
     _controller = null;
     _book = null;
     _reader = null;
+    _lastNotifiedTitle = null;
+    _lastNotifiedSubtitle = null;
+    _lastSyncedPlaybackState = null;
+    _cancelDeferredPauseNotification();
     _mediaSeat?.onPreempted = null;
     super.dispose();
   }

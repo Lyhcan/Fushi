@@ -2042,8 +2042,8 @@ class AppModel
   /// 界面再查一次又得付一次钱。弹窗侧各自持 [AiExplanationController]，共用这一个。
   /// 懒建：AI 没配置时这条路径一次都不会走到，弹窗热路径不该为它付任何代价。
   AiExplanationRepository? _aiExplanations;
-  AiExplanationRepository get aiExplanations =>
-      _aiExplanations ??= AiExplanationRepository(client: AiExplanationClient());
+  AiExplanationRepository get aiExplanations => _aiExplanations ??=
+      AiExplanationRepository(client: AiExplanationClient());
 
   /// v101 统一更新提醒。懒建：四个投递方（番剧订阅检查、漫画库刷新、扩展检查、
   /// app 版本检查）与更新页共用这一份，进程内单例。
@@ -13072,6 +13072,13 @@ class AppModel
     setExtensionPopupMaxWidth(size.width);
     setExtensionPopupMaxHeight(size.height);
   }
+
+  /// 查词弹窗入场淡入时长（0–300 ms；0 = 瞬间打开，默认 60 ms）。
+  int get popupEntranceFadeMs => isPreferencesReady
+      ? prefsRepo.popupEntranceFadeMs
+      : PreferencesRepository.kPopupEntranceFadeMsDefault;
+  Future<void> setPopupEntranceFadeMs(int value) =>
+      prefsRepo.setPopupEntranceFadeMs(value);
 
   bool get popupInstantScroll => prefsRepo.popupInstantScroll;
   Future<void> setPopupInstantScroll(bool value) =>

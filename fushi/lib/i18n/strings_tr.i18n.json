@@ -9409,6 +9409,8 @@
   "popup_ctx_sentence_text_cleared": "Metin temizlendi · ses korundu",
   "popup_dictionary_max_columns": "Maks sözlük sütunu (otomatik doldurma)",
   "popup_dictionary_max_columns_hint": "Satır başına en fazla bu kadar sözlük sütunu otomatik doldurulur; dar ekranlarda daha az kullanılır",
+  "popup_entrance_fade_duration": "Popup entrance fade",
+  "popup_entrance_fade_duration_hint": "Fade-in duration when the dictionary popup opens. Set to 0 ms for instant opening.",
   "popup_font_size_decrease": "Sözlük metnini küçült",
   "popup_font_size_increase": "Sözlük metnini büyüt",
   "popup_history_back": "Geri",
