@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:fushi/src/media/video/stremio/stremio_gate.dart';
 import 'package:fushi/src/models/module_id.dart';
 import 'package:fushi/src/models/store_compliance.dart';
 
@@ -869,7 +870,9 @@ void main() {
       );
       expect(
         sources,
-        contains('OnlineSourcesDomain.video=>isVideoOnlineSourcesAvailable,'),
+        contains(
+          'OnlineSourcesDomain.video=>isVideoOnlineSourcesAvailable||isStremioSourcesAvailable,',
+        ),
         reason: '浏览页签是否出现视频域也问同一道门。',
       );
       expect(
@@ -1384,6 +1387,196 @@ void main() {
             entity.path,
       ];
       expect(offenders, isEmpty);
+    });
+  });
+
+  group('Stremio validation route (onlineVideoSource)', () {
+    const String dir = 'lib/src/media/video/stremio';
+
+    test('the gate is written once: build opt-in AND onlineVideoSource', () {
+      final String gate = compactCode(read('$dir/stremio_gate.dart'));
+      expect(
+        gate,
+        contains(
+          "constboolkStremioBuildEnabled=bool.fromEnvironment('FUSHI_STREMIO');",
+        ),
+      );
+      expect(
+        gate,
+        contains(
+          'onlineVideoSourceAvailable:'
+          'StoreRestrictedCapability.onlineVideoSource.isAvailable,',
+        ),
+      );
+      expect(gate, isNot(contains('Platform.isIOS')));
+      expect(
+        stremioAvailableOn(
+          buildEnabled: true,
+          onlineVideoSourceAvailable: StoreRestrictedCapability
+              .onlineVideoSource
+              .availableOn(isIOS: true),
+        ),
+        isFalse,
+        reason: 'iOS never gets Stremio, even in a build with the flag.',
+      );
+      expect(
+        stremioAvailableOn(
+          buildEnabled: false,
+          onlineVideoSourceAvailable: StoreRestrictedCapability
+              .onlineVideoSource
+              .availableOn(isIOS: false),
+        ),
+        isFalse,
+        reason: 'no flag, no route.',
+      );
+    });
+
+    test('the dev page checks the gate before it creates the client', () {
+      final String page = compactCode(read('$dir/stremio_dev_page.dart'));
+      const String gateCheck =
+          'voidinitState(){super.initState();'
+          'if(!isStremioSourcesAvailable)return;';
+      expect(page, contains(gateCheck));
+      expect(
+        'StremioClient('.allMatches(page).length,
+        1,
+        reason: 'the core is created in exactly one place.',
+      );
+      expect(
+        page.indexOf(gateCheck),
+        lessThan(page.indexOf('StremioClient(')),
+        reason: 'gate first, then the lazy initialization.',
+      );
+      expect(page, isNot(contains('Platform.isIOS')));
+    });
+
+    test('nothing outside the stremio folder touches the package or the '
+        'core, so there is no startup cost', () {
+      final List<String> offenders = <String>[];
+      for (final FileSystemEntity e in Directory(
+        'lib',
+      ).listSync(recursive: true)) {
+        if (e is! File || !e.path.endsWith('.dart')) continue;
+        if (e.path.replaceAll('\\', '/').contains('/media/video/stremio/'))
+          continue;
+        final String code = compactCode(e.readAsStringSync());
+        if (code.contains('package:fushi_stremio') ||
+            code.contains('StremioClient(')) {
+          offenders.add(e.path);
+        }
+      }
+      expect(offenders, isEmpty);
+    });
+
+    test('the video sources view shows the entry only behind the gate', () {
+      final String view = compactCode(
+        read('lib/src/pages/implementations/browse_online_sources_view.dart'),
+      );
+      expect(
+        view,
+        contains(
+          'if(widget.section==OnlineSourcesSection.sources&&'
+          'isStremioSourcesAvailable)'
+          'constSliverToBoxAdapter(child:StremioSourcesEntry()),',
+        ),
+      );
+    });
+
+    test(
+      'the settings row is behind the gate, after the music servers row',
+      () {
+        final String schema = compactCode(
+          read('lib/src/settings/settings_schema_services.dart'),
+        );
+        final int media = schema.indexOf("id:'services.media'");
+        final int music = schema.indexOf("id:'services.music_servers'");
+        final int stremio = schema.indexOf("id:'services.stremio'");
+        expect(media, greaterThanOrEqualTo(0));
+        expect(music, greaterThan(media));
+        expect(
+          stremio,
+          greaterThan(music),
+          reason: 'appended after the music servers row, never before it.',
+        );
+        expect(
+          "id:'services.stremio'".allMatches(schema).length,
+          1,
+          reason: 'one row.',
+        );
+        final String row = schema.substring(stremio);
+        expect(
+          row.substring(0, row.indexOf('body:')),
+          contains('visible:(_)=>isStremioSourcesAvailable,'),
+          reason: 'the row is shown only where the Stremio gate says so.',
+        );
+        expect(
+          schema,
+          contains(
+            "import'package:fushi/src/media/video/stremio/stremio_gate.dart';",
+          ),
+        );
+        expect(schema, isNot(contains('package:fushi_stremio')));
+        expect(schema, isNot(contains('StremioClient(')));
+        expect(schema, isNot(contains('StremioSessionHub')));
+      },
+    );
+
+    test('no Stremio file branches on the iOS platform itself', () {
+      final List<String> offenders = <String>[
+        for (final FileSystemEntity e in Directory(
+          dir,
+        ).listSync(recursive: true))
+          if (e is File &&
+              e.path.endsWith('.dart') &&
+              compactCode(e.readAsStringSync()).contains('Platform.isIOS'))
+            e.path,
+      ];
+      expect(
+        offenders,
+        isEmpty,
+        reason: 'the gate in stremio_gate.dart is the only decision.',
+      );
+    });
+
+    test('the session hub and the settings page stay inside the folder', () {
+      final List<String> offenders = <String>[];
+      for (final FileSystemEntity e in Directory(
+        'lib',
+      ).listSync(recursive: true)) {
+        if (e is! File || !e.path.endsWith('.dart')) continue;
+        final String path = e.path.replaceAll('\\', '/');
+        if (path.contains('/media/video/stremio/')) continue;
+        // The settings schema row and the video shell may name the page, the
+        // gate and the strings; the hub is never touched from outside.
+        final String code = compactCode(e.readAsStringSync());
+        if (code.contains('StremioSessionHub') ||
+            code.contains('stremio_session_hub.dart')) {
+          offenders.add(e.path);
+        }
+      }
+      expect(
+        offenders,
+        isEmpty,
+        reason: 'the hub starts only from the Stremio tab and its settings.',
+      );
+    });
+
+    test('the settings page and the hub check the gate before the core', () {
+      final String page = compactCode(read('$dir/stremio_settings_page.dart'));
+      expect(
+        page,
+        contains(
+          'voidinitState(){super.initState();'
+          'if(!isStremioSourcesAvailable)return;',
+        ),
+      );
+      expect(page, isNot(contains('StremioClient(')));
+      final String hub = compactCode(read('$dir/stremio_session_hub.dart'));
+      expect(
+        hub,
+        contains('if(!_gate()||_initialized)returnFuture<void>.value();'),
+      );
+      expect(hub, isNot(contains('StremioClient(')));
     });
   });
 

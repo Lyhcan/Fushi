@@ -507,6 +507,32 @@ keep-open=yes
     });
   });
 
+  group('Android hr-seek-framedrop', () {
+    test('buildMpvProperties enables hr-seek-framedrop on Android', () {
+      final Map<String, String> m = buildMpvProperties(
+        VideoMpvConfig.defaults,
+        isAndroid: true,
+      );
+      expect(m['hr-seek-framedrop'], 'yes');
+    });
+
+    test('buildMpvProperties omits hr-seek-framedrop off Android', () {
+      final Map<String, String> m = buildMpvProperties(
+        VideoMpvConfig.defaults,
+        isAndroid: false,
+      );
+      expect(m.containsKey('hr-seek-framedrop'), isFalse);
+    });
+
+    test('rawConf can still override hr-seek-framedrop on Android', () {
+      final Map<String, String> m = buildMpvProperties(
+        VideoMpvConfig.defaults.copyWith(rawConf: 'hr-seek-framedrop=no'),
+        isAndroid: true,
+      );
+      expect(m['hr-seek-framedrop'], 'no');
+    });
+  });
+
   // W-qZRr3lwK：音量上限 100 / 150 / 200（mpv `volume-max`）。
   group('volumeMax (W-qZRr3lwK)', () {
     test('defaults to 100 and is sent to mpv as volume-max', () {
@@ -839,6 +865,7 @@ keep-open=yes
       expect(m['cache'], 'yes');
       // 内存缓存：media_kit 的 cache-on-disk=yes 没有 cache-dir，开流必报错（BUG-4121）。
       expect(m['cache-on-disk'], 'no');
+      expect(m['cache-pause-wait'], '0.35');
       // 预读时长目标（受字节上限封顶）。
       expect(m['cache-secs'], '30');
       // 字节上限是缓存真实约束：128MiB（> media_kit 默认 32MiB）。
@@ -849,64 +876,80 @@ keep-open=yes
       expect(m['network-timeout'], '30');
     });
 
-    test('mobile halves the demuxer buffers (iOS jetsam headroom)', () {
-      // iOS/Android 远端播放：128+64MiB demuxer 缓冲叠上解码 surface / 封面
-      // ImageCache 后贴着 jetsam 线走（Jellyfin/Emby iOS 闪退），移动端降档。
-      final Map<String, String> m = buildNetworkCacheProperties(isMobile: true);
+    test('android uses 64MiB forward / 32MiB back / 40s cache-secs', () {
+      final Map<String, String> m = buildNetworkCacheProperties(
+        isMobile: true,
+        isAndroid: true,
+      );
       expect(m['cache'], 'yes');
       expect(m['cache-on-disk'], 'no');
-      expect(m['cache-secs'], '20');
-      expect(m['demuxer-max-bytes'], '${32 * 1024 * 1024}');
-      expect(m['demuxer-max-back-bytes'], '${16 * 1024 * 1024}');
-      // 超时容忍与桌面同：抖动判据不随内存分档变。
+      expect(m['cache-pause-wait'], '0.35');
+      expect(m['cache-secs'], '40');
+      expect(m['demuxer-max-bytes'], '${64 * 1024 * 1024}');
+      expect(m['demuxer-max-back-bytes'], '${32 * 1024 * 1024}');
       expect(m['network-timeout'], '30');
-      // 键集合两档完全一致，只有值分档。
       expect(
         m.keys.toSet(),
         buildNetworkCacheProperties(isMobile: false).keys.toSet(),
       );
     });
 
+    test(
+      'iOS/conservative mobile keeps 32MiB forward / 16MiB back (jetsam headroom)',
+      () {
+        // iOS 远端播放：128+64MiB demuxer 缓冲叠上解码 surface / 封面
+        // ImageCache 后贴着 jetsam 线走（Jellyfin/Emby iOS 闪退），保持保守分档。
+        final Map<String, String> m = buildNetworkCacheProperties(
+          isMobile: true,
+          isAndroid: false,
+        );
+        expect(m['cache'], 'yes');
+        expect(m['cache-on-disk'], 'no');
+        expect(m['cache-pause-wait'], '0.35');
+        expect(m['cache-secs'], '20');
+        expect(m['demuxer-max-bytes'], '${32 * 1024 * 1024}');
+        expect(m['demuxer-max-back-bytes'], '${16 * 1024 * 1024}');
+        // 超时容忍与桌面同：抖动判据不随内存分档变。
+        expect(m['network-timeout'], '30');
+        // 键集合三档完全一致，只有值分档。
+        expect(
+          m.keys.toSet(),
+          buildNetworkCacheProperties(isMobile: false).keys.toSet(),
+        );
+      },
+    );
+
     test('default platform judgement follows Platform.isAndroid/isIOS', () {
       final bool hostIsMobile = Platform.isAndroid || Platform.isIOS;
       expect(
         buildNetworkCacheProperties(),
-        buildNetworkCacheProperties(isMobile: hostIsMobile),
+        buildNetworkCacheProperties(
+          isMobile: hostIsMobile,
+          isAndroid: Platform.isAndroid,
+        ),
       );
     });
 
-    test('byte caps stay bounded on both tiers (no runaway memory)', () {
-      for (final bool mobile in <bool>[false, true]) {
-        final Map<String, String> m = buildNetworkCacheProperties(
-          isMobile: mobile,
-        );
+    test('byte caps stay bounded across desktop, android and iOS tiers', () {
+      final List<Map<String, String>> tiers = <Map<String, String>>[
+        buildNetworkCacheProperties(isMobile: false, isAndroid: false),
+        buildNetworkCacheProperties(isMobile: true, isAndroid: true),
+        buildNetworkCacheProperties(isMobile: true, isAndroid: false),
+      ];
+      for (final Map<String, String> m in tiers) {
         final int fwd = int.parse(m['demuxer-max-bytes']!);
         final int back = int.parse(m['demuxer-max-back-bytes']!);
         // 上界守卫：单段会话总缓冲 <= 256MiB，避免大码率流爆内存。
-        expect(
-          fwd,
-          lessThanOrEqualTo(256 * 1024 * 1024),
-          reason: 'mobile=$mobile',
-        );
-        expect(back, lessThanOrEqualTo(fwd), reason: 'mobile=$mobile');
+        expect(fwd, lessThanOrEqualTo(256 * 1024 * 1024));
+        expect(back, lessThanOrEqualTo(fwd));
         // 下界守卫：不得低于 media_kit 默认 32MiB，否则调优反而缩水。
-        expect(
-          fwd,
-          greaterThanOrEqualTo(32 * 1024 * 1024),
-          reason: 'mobile=$mobile',
-        );
+        expect(fwd, greaterThanOrEqualTo(32 * 1024 * 1024));
       }
-      // 移动端严格小于桌面：分档不是摆设。
-      expect(
-        int.parse(
-          buildNetworkCacheProperties(isMobile: true)['demuxer-max-bytes']!,
-        ),
-        lessThan(
-          int.parse(
-            buildNetworkCacheProperties(isMobile: false)['demuxer-max-bytes']!,
-          ),
-        ),
-      );
+      final int desktopFwd = int.parse(tiers[0]['demuxer-max-bytes']!);
+      final int androidFwd = int.parse(tiers[1]['demuxer-max-bytes']!);
+      final int iosFwd = int.parse(tiers[2]['demuxer-max-bytes']!);
+      expect(androidFwd, lessThan(desktopFwd));
+      expect(iosFwd, lessThan(desktopFwd));
     });
 
     test('only network-relevant keys are emitted (no codec/scale knobs)', () {
@@ -921,6 +964,7 @@ keep-open=yes
       expect(m.keys.toSet(), <String>{
         'cache',
         'cache-on-disk',
+        'cache-pause-wait',
         'cache-secs',
         'demuxer-max-bytes',
         'demuxer-max-back-bytes',

@@ -3,6 +3,10 @@ name: Linux x64 artifact
 on:
   workflow_dispatch:
     inputs:
+      stremio:
+        description: 'Include the Stremio validation route and native library'
+        type: boolean
+        default: false
       validate_only:
         description: 'Run lookup and OCR checks without packaging Linux'
         type: boolean
@@ -27,6 +31,7 @@ jobs:
 
       - name: Build Linux x64 release bundle
         env:
+          FUSHI_STREMIO: ${{ inputs.stremio }}
           FUSHI_DOCKER_CPUS: '3'
           FUSHI_DOCKER_MEMORY: 12g
         run: bash tool/linux/build_in_docker.sh

@@ -188,6 +188,10 @@ endforeach()
 # 发布包的保证在流水线侧：release-desktop.yml 先跑 build_windows_dll.ps1（失败即红），
 # 出包后再核对 bundle 里确有 fushi_p2p.dll
 # （docs/specs/2026-09-28-interconnect-remote-reach.md §5 / §9）。
+install(FILES
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../native/fushi_stremio/prebuilt/windows-x64/fushi_stremio.dll"
+  DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime OPTIONAL)
+
 set(FUSHI_P2P_DLL
   "${CMAKE_CURRENT_SOURCE_DIR}/../../native/fushi_p2p/prebuilt/windows-x64/fushi_p2p.dll")
 if(EXISTS "${FUSHI_P2P_DLL}")
