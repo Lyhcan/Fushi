@@ -1,3 +1,5 @@
+import 'dart:async' show unawaited;
+
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -7,6 +9,7 @@ import 'package:fushi/src/media/discovery/user_server_discovery_view.dart';
 import 'package:fushi/src/media/manga/discovery/manga_discovery_page.dart';
 import 'package:fushi/src/media/manga/manga_sources_page.dart';
 import 'package:fushi/src/models/app_model.dart';
+import 'package:fushi/src/models/default_subtab_preferences.dart';
 import 'package:fushi/src/models/store_compliance.dart';
 import 'package:fushi/src/pages/implementations/browse_online_sources_view.dart';
 import 'package:fushi/src/pages/implementations/discovery_ai_acquire_action.dart';
@@ -63,8 +66,33 @@ class MangaLibraryPage extends ConsumerWidget {
     final bool mediaServers = ref.watch(
       userMediaServersAvailableProvider(UserMediaServersDomain.manga),
     );
+    final bool mangaOnline = isOnlineSourcesDomainAvailable(
+      OnlineSourcesDomain.manga,
+    );
+    final List<MediaLibraryViewKind> availableKinds = <MediaLibraryViewKind>[
+      MediaLibraryViewKind.library,
+      if (builtInDiscover || userServerDiscover) MediaLibraryViewKind.discover,
+      if (mediaServers) MediaLibraryViewKind.mediaServers,
+      if (mangaOnline) MediaLibraryViewKind.onlineSources,
+      if (mangaOnline) MediaLibraryViewKind.extensions,
+      MediaLibraryViewKind.sources,
+    ];
+    final AppModel appModel = ref.read(appProvider);
+    final MediaLibraryViewKind initialView = appModel.isPreferencesReady
+        ? resolveMediaLibraryInitialView(
+            available: availableKinds,
+            defaultMode: appModel.defaultSubtab(SubtabDomain.manga),
+            lastUsed: appModel.lastSubtab(SubtabDomain.manga),
+          )
+        : MediaLibraryViewKind.library;
     return MediaLibraryShell(
       focusIdPrefix: 'manga-library-view',
+      initialView: initialView,
+      onViewChanged: (MediaLibraryViewKind kind) {
+        if (appModel.isPreferencesReady) {
+          unawaited(appModel.setLastSubtab(SubtabDomain.manga, kind.name));
+        }
+      },
       views: <MediaLibraryViewSpec>[
         MediaLibraryViewSpec(
           kind: MediaLibraryViewKind.library,

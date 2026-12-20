@@ -80,6 +80,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
 import 'package:remove_emoji/remove_emoji.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:fushi/src/models/subtab_domain.dart';
 import 'package:fushi/src/utils/misc/screen_wakelock.dart';
 import 'package:fushi/src/utils/misc/system_tts.dart'
     show systemTtsDictionaryLanguages;
@@ -7754,6 +7755,19 @@ class AppModel
 
   Future<void> setStartupModule(ModuleId? module) =>
       prefsRepo.setStartupModule(module);
+
+  String? defaultSubtab(SubtabDomain domain) => prefsRepo.defaultSubtab(domain);
+
+  bool hasStoredDefaultSubtab(SubtabDomain domain) =>
+      prefsRepo.hasStoredDefaultSubtab(domain);
+
+  Future<void> setDefaultSubtab(SubtabDomain domain, String? value) =>
+      prefsRepo.setDefaultSubtab(domain, value);
+
+  String? lastSubtab(SubtabDomain domain) => prefsRepo.lastSubtab(domain);
+
+  Future<void> setLastSubtab(SubtabDomain domain, String value) =>
+      prefsRepo.setLastSubtab(domain, value);
 
   /// 启用的 mpv 着色器（JSON 字符串数组；见 video_shader_manager.dart）。
   String get videoShadersEnabled => prefsRepo.videoShadersEnabled;

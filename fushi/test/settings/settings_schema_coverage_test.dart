@@ -519,6 +519,25 @@ const Map<String, String> kCoveredElsewhere = <String, String>{
   // AI 模块的开关行标签取自它的设置分类标题（2026-10-13 起是 LLM 子页的「LLM」，
   // 见 settings_module_labels_match_nav_test）。
   'navigation/AI': 'test/settings/settings_module_gating_test.dart',
+  'navigation/Books default sub-tab':
+      'test/models/default_subtab_preferences_test.dart + '
+      'test/pages/default_subtab_shells_test.dart',
+  'navigation/Manga default sub-tab':
+      'test/models/default_subtab_preferences_test.dart + '
+      'test/pages/default_subtab_shells_test.dart',
+  'navigation/Video default sub-tab':
+      'test/models/default_subtab_preferences_test.dart + '
+      'test/pages/default_subtab_shells_test.dart',
+  'navigation/Music default sub-tab':
+      'test/models/default_subtab_preferences_test.dart',
+  'navigation/Games default sub-tab':
+      'test/models/default_subtab_preferences_test.dart + '
+      'test/pages/default_subtab_shells_test.dart',
+  'navigation/Browse default sub-tab':
+      'test/models/default_subtab_preferences_test.dart',
+  'navigation/Browser default sub-tab':
+      'test/models/default_subtab_preferences_test.dart + '
+      'test/pages/default_subtab_shells_test.dart',
   // 漫画观看偏好五项。写 prefsRepo（changed=true），生效点全部在**漫画阅读器的
   // WebView 文档**里——这些值被注入成 CSS 过渡声明 / JS 常量（ZOOM_SENS、
   // TAP_ZONE_PAGING、IS_RTL、PAGE_ANIM），widget harness 里没有 WebView，也就没有

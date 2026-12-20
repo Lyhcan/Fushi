@@ -61,7 +61,14 @@ bool webHubSectionAvailable(WebHubSection section) => switch (section) {
 /// 扩展、手机只有网页）不画页签，这一行只剩外壳给的标题胶囊（宽窗 M3E）；
 /// 窄窗 M3E 模块名已在底部导航上，整行为空；Apple 由首页外壳的大标题行画模块名。
 class WebHubPage extends StatefulWidget {
-  const WebHubPage({super.key});
+  const WebHubPage({this.initialSection, this.onSectionChanged, super.key});
+
+  /// Optional initial section selected on first mount if available on this
+  /// platform.
+  final WebHubSection? initialSection;
+
+  /// Called when the user switches sections.
+  final ValueChanged<WebHubSection>? onSectionChanged;
 
   @override
   State<WebHubPage> createState() => _WebHubPageState();
@@ -74,7 +81,10 @@ class _WebHubPageState extends State<WebHubPage> {
   ];
 
   /// 通用浏览子页五端都有（[webHubSectionAvailable] 恒为 true），所以至少有一个子页。
-  late WebHubSection _section = _sections.first;
+  late WebHubSection _section =
+      widget.initialSection != null && _sections.contains(widget.initialSection)
+      ? widget.initialSection!
+      : _sections.first;
   late final Set<WebHubSection> _visited = <WebHubSection>{_section};
 
   /// 工具栏行的显隐（滚动驱动，与库页同一套规则）。
@@ -106,6 +116,7 @@ class _WebHubPageState extends State<WebHubPage> {
       _section = value;
       _visited.add(value);
     });
+    widget.onSectionChanged?.call(value);
   }
 
   String _label(WebHubSection section) => switch (section) {

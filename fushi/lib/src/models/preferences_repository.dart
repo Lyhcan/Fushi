@@ -8,6 +8,7 @@ import 'package:fushi_audio/fushi_audio.dart'
 import 'package:fushi_core/fushi_core.dart';
 import 'package:fushi_dictionary/fushi_dictionary.dart' show FushiDicts;
 import 'package:fushi/src/mining/gal_mining_settings.dart';
+import 'package:fushi/src/models/subtab_domain.dart';
 import 'package:fushi/src/profile/work_profile_scope.dart';
 import 'package:fushi_engine/ai/ai_settings.dart';
 import 'package:fushi_engine/media/tracking/media_tracking_service.dart'
@@ -41,6 +42,8 @@ import 'package:fushi/src/models/preference_keys.dart'
         kAiWebSearchPageFetchAllow,
         kAiWebSearchPageFetchDeny,
         kAiWebSearchPageFetchPref,
+        kDefaultSubtabPrefKeyPrefix,
+        kLastSubtabPrefKeyPrefix,
         kLibraryManualOrderPrefKeyPrefix,
         kVideoOrientationPrefKeyPrefix,
         kWhatsNewCardDismissedVersionPrefKey,
@@ -2246,6 +2249,40 @@ class PreferencesRepository extends ChangeNotifier
   Future<void> setStartupModule(ModuleId? module) async {
     await setPref(ModuleId.startupPrefKey, module?.prefKey ?? '');
     notifyListeners();
+  }
+
+  /// Device-local default sub-tab mode (`null` = factory default,
+  /// `'last_used'`, or a fixed sub-tab token).
+  String? defaultSubtab(SubtabDomain domain) {
+    final String value =
+        getPref(
+              '$kDefaultSubtabPrefKeyPrefix${domain.prefId}',
+              defaultValue: '',
+            )
+            as String;
+    return value.isEmpty ? null : value;
+  }
+
+  bool hasStoredDefaultSubtab(SubtabDomain domain) =>
+      defaultSubtab(domain) != null;
+
+  Future<void> setDefaultSubtab(SubtabDomain domain, String? value) async {
+    await setPref('$kDefaultSubtabPrefKeyPrefix${domain.prefId}', value ?? '');
+    notifyListeners();
+  }
+
+  /// Device-local last visited sub-tab for `Last used` mode.
+  String? lastSubtab(SubtabDomain domain) {
+    final String value =
+        getPref('$kLastSubtabPrefKeyPrefix${domain.prefId}', defaultValue: '')
+            as String;
+    return value.isEmpty ? null : value;
+  }
+
+  /// Persists the last visited sub-tab without notifying listeners so normal
+  /// sub-tab switching never triggers app-wide rebuilds.
+  Future<void> setLastSubtab(SubtabDomain domain, String value) async {
+    await setPref('$kLastSubtabPrefKeyPrefix${domain.prefId}', value);
   }
 
   bool get reverseNavigationBar =>

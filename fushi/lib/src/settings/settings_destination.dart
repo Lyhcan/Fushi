@@ -606,12 +606,18 @@ class SettingsSegmentOption<T extends Object> {
   const SettingsSegmentOption({
     required this.value,
     required this.label,
+    this.compactLabel,
     this.icon,
     this.tooltip,
   });
 
   final T value;
   final String label;
+
+  /// Optional shorter label shown only on the closed chip inside
+  /// `SettingsCompactRowsScope` (e.g. the mobile video quick-settings panel).
+  /// The opened menu always displays the full [label].
+  final String? compactLabel;
   final IconData? icon;
   final String? tooltip;
 }

@@ -2848,6 +2848,7 @@ class GlassSettingsPopUpButton extends StatefulWidget {
     required this.selectedIndex,
     required this.onChanged,
     super.key,
+    this.faceLabels,
     this.icons,
     this.placeholder,
     this.semanticLabel,
@@ -2855,6 +2856,10 @@ class GlassSettingsPopUpButton extends StatefulWidget {
   });
 
   final List<String> labels;
+
+  /// Optional shorter labels shown only on the closed button face; the popup
+  /// menu always renders the full [labels].
+  final List<String?>? faceLabels;
 
   /// 与 [labels] 等长；菜单项行首图标（可空）。
   final List<IconData?>? icons;
@@ -2981,7 +2986,11 @@ class _GlassSettingsPopUpButtonState extends State<GlassSettingsPopUpButton> {
     final int? selected = widget.selectedIndex;
     final String value =
         selected != null && selected >= 0 && selected < widget.labels.length
-        ? widget.labels[selected]
+        ? (widget.faceLabels != null &&
+                  selected < widget.faceLabels!.length &&
+                  widget.faceLabels![selected] != null
+              ? widget.faceLabels![selected]!
+              : widget.labels[selected])
         : (widget.placeholder ?? '');
     final IconData? valueIcon =
         selected != null &&
@@ -3469,10 +3478,15 @@ class AdaptiveSettingsPickerOption<T> {
   const AdaptiveSettingsPickerOption({
     required this.value,
     required this.label,
+    this.compactLabel,
   });
 
   final T value;
   final String label;
+
+  /// Optional shorter label shown only on the closed chip inside
+  /// [SettingsCompactRowsScope]. The opened menu always displays [label].
+  final String? compactLabel;
 }
 
 class AdaptiveSettingsPickerRow<T> extends StatelessWidget {
@@ -3543,14 +3557,29 @@ class AdaptiveSettingsPickerRow<T> extends StatelessWidget {
       for (final AdaptiveSettingsPickerOption<T> option in options)
         option.label,
     ];
+    final bool compact = SettingsCompactRowsScope.of(context);
+    final bool hasCompactLabels =
+        compact &&
+        options.any(
+          (AdaptiveSettingsPickerOption<T> option) =>
+              option.compactLabel != null,
+        );
+    final List<String?>? faceLabels = hasCompactLabels
+        ? <String?>[
+            for (final AdaptiveSettingsPickerOption<T> option in options)
+              option.compactLabel,
+          ]
+        : null;
     void pick(int index) => onChanged(options[index].value);
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
-        final bool useSegments = settingsChoiceUsesSegments(
-          labels: labels,
-          controlWidth: appleSegmentedControlWidth(labels),
-          rowWidth: constraints.maxWidth,
-        );
+        final bool useSegments =
+            !hasCompactLabels &&
+            settingsChoiceUsesSegments(
+              labels: labels,
+              controlWidth: appleSegmentedControlWidth(labels),
+              rowWidth: constraints.maxWidth,
+            );
         return AdaptiveSettingsRow(
           title: title,
           subtitle: subtitle,
@@ -3566,6 +3595,7 @@ class AdaptiveSettingsPickerRow<T> extends StatelessWidget {
               : GlassSettingsPopUpButton(
                   semanticLabel: title,
                   labels: labels,
+                  faceLabels: faceLabels,
                   selectedIndex: _selectedIndex,
                   placeholder: placeholder,
                   onChanged: pick,
@@ -3610,7 +3640,8 @@ class AdaptiveSettingsPickerRow<T> extends StatelessWidget {
 
   Widget _buildCompactTrailing(BuildContext context) {
     final ThemeData theme = Theme.of(context);
-    final String label = _selectedLabel ?? placeholder ?? '';
+    final String label =
+        _selectedCompactLabel ?? _selectedLabel ?? placeholder ?? '';
     return Builder(
       builder: (BuildContext anchorContext) => FushiFocusable(
         key: const ValueKey<String>('settings-picker-compact'),
@@ -3732,7 +3763,9 @@ class AdaptiveSettingsPickerRow<T> extends StatelessWidget {
     final Color chevronColor = CupertinoColors.tertiaryLabel.resolveFrom(
       context,
     );
-    final String label = _selectedLabel ?? placeholder ?? '';
+    final String label = SettingsCompactRowsScope.of(context)
+        ? (_selectedCompactLabel ?? _selectedLabel ?? placeholder ?? '')
+        : (_selectedLabel ?? placeholder ?? '');
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -3785,6 +3818,13 @@ class AdaptiveSettingsPickerRow<T> extends StatelessWidget {
   String? get _selectedLabel {
     for (final option in options) {
       if (option.value == selected) return option.label;
+    }
+    return null;
+  }
+
+  String? get _selectedCompactLabel {
+    for (final option in options) {
+      if (option.value == selected) return option.compactLabel;
     }
     return null;
   }

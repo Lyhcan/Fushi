@@ -24,6 +24,8 @@ import 'package:fushi/src/models/preference_keys.dart'
     show
         kAnkiSettingsPrefKey,
         kLibraryManualOrderPrefKeyPrefix,
+        kDefaultSubtabPrefKeyPrefix,
+        kLastSubtabPrefKeyPrefix,
         kSectionTabOrderPrefKeyPrefix,
         kSrsLapisMigrationReminderPrefKey,
         kWhatsNewCardDismissedVersionPrefKey,
@@ -230,6 +232,8 @@ class ProfileKeys {
     kLyricsModeBookPrefDbPrefix,
     // 库页顶部页签的用户顺序与底栏模块顺序同族：描述这台设备的入口布局。进快照
     // 的话切 Profile 会把刚排好的顺序剪掉或换回旧值。
+    kDefaultSubtabPrefKeyPrefix,
+    kLastSubtabPrefKeyPrefix,
     kSectionTabOrderPrefKeyPrefix,
     kLibraryManualOrderPrefKeyPrefix,
   ];

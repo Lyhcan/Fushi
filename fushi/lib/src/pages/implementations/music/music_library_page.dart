@@ -48,6 +48,7 @@ import 'package:fushi/src/media/source_library/add_local_folder_source.dart';
 import 'package:fushi/src/media/source_library/source_library_scanner.dart';
 import 'package:fushi/src/media/import/real_path_directory_picker.dart';
 import 'package:fushi/src/models/app_model.dart';
+import 'package:fushi/src/models/default_subtab_preferences.dart';
 import 'package:fushi/src/pages/implementations/music/music_album_page.dart';
 import 'package:fushi/src/pages/implementations/music/music_cd_detail.dart';
 import 'package:fushi/src/utils/components/fushi_header_more_button.dart';
@@ -340,6 +341,10 @@ class _MusicLibraryPageState extends ConsumerState<MusicLibraryPage> {
   /// （推荐没了）就退回组内第一个（[_onlineGroupValue]）。
   MusicLibrarySection? _lastOnlineSection;
 
+  /// Whether the user has manually switched sections in this session (blocks
+  /// async `recommend` auto-adoption after initial online sources load).
+  bool _userSwitchedSection = false;
+
   /// 「在线」组此刻的成员（[musicOnlineSections]）。
   List<MusicLibrarySection> get _onlineSections => musicOnlineSections(
     hasRecommend: _hasRecommend,
@@ -527,6 +532,30 @@ class _MusicLibraryPageState extends ConsumerState<MusicLibraryPage> {
   @override
   void initState() {
     super.initState();
+    if (widget.snapshotLoader == null && _app.isPreferencesReady) {
+      final List<MusicLibrarySection> initialAvailable = <MusicLibrarySection>[
+        for (final MusicLibrarySection s in MusicLibrarySection.values)
+          if (musicLibrarySectionGroupOf(s) == LibrarySectionGroup.library) s,
+        ...musicOnlineSections(
+          hasRecommend: false,
+          pluginsAvailable: isMusicPluginSourcesAvailable,
+        ),
+      ];
+      final MusicLibrarySection initial = resolveMusicInitialSection(
+        available: initialAvailable,
+        defaultMode: _app.defaultSubtab(SubtabDomain.music),
+        lastUsed: _app.lastSubtab(SubtabDomain.music),
+      );
+      _section = initial;
+      switch (musicLibrarySectionGroupOf(initial)) {
+        case LibrarySectionGroup.library:
+          _lastLibrarySection = initial;
+        case LibrarySectionGroup.stremio:
+          break;
+        case LibrarySectionGroup.online:
+          _lastOnlineSection = initial;
+      }
+    }
     MusicViewStyleStore.instance.addListener(_onViewStyleChanged);
     MusicDiscArtIndex.instance.albums.addListener(_onDiscArtChanged);
     unawaited(_reload());
@@ -1023,21 +1052,27 @@ class _MusicLibraryPageState extends ConsumerState<MusicLibraryPage> {
     busy: _scanning,
   );
 
-  void _selectSection(MusicLibrarySection v) => setState(() {
-    // 换了分区，新页面从顶部开始：页头回来、大字展开。
-    if (v != _section || _importOpen) _chrome.resetToTop();
-    // 点任一分区页签都离开导入视图。
-    _importOpen = false;
-    _section = v;
-    switch (musicLibrarySectionGroupOf(v)) {
-      case LibrarySectionGroup.library:
-        _lastLibrarySection = v;
-      case LibrarySectionGroup.stremio:
-        break;
-      case LibrarySectionGroup.online:
-        _lastOnlineSection = v;
+  void _selectSection(MusicLibrarySection v) {
+    _userSwitchedSection = true;
+    setState(() {
+      // 换了分区，新页面从顶部开始：页头回来、大字展开。
+      if (v != _section || _importOpen) _chrome.resetToTop();
+      // 点任一分区页签都离开导入视图。
+      _importOpen = false;
+      _section = v;
+      switch (musicLibrarySectionGroupOf(v)) {
+        case LibrarySectionGroup.library:
+          _lastLibrarySection = v;
+        case LibrarySectionGroup.stremio:
+          break;
+        case LibrarySectionGroup.online:
+          _lastOnlineSection = v;
+      }
+    });
+    if (widget.snapshotLoader == null && _app.isPreferencesReady) {
+      unawaited(_app.setLastSubtab(SubtabDomain.music, v.name));
     }
-  });
+  }
 
   /// 「在线 › 来源」里「添加来源 › 音源插件」：就地切到「在线 › 插件」（与其它库页
   /// 「来源」去「扩展」同一做法）。
@@ -1598,11 +1633,21 @@ class _MusicLibraryPageState extends ConsumerState<MusicLibraryPage> {
         for (final MusicOrderedSource o in ordered)
           if (o.source case final MusicPluginOnlineSource p) p.manifest,
       ];
-      _section = musicLibrarySectionAfterSourcesChanged(
-        current: _section,
-        lastLibrary: _lastLibrarySection,
+      if (shouldAdoptAsyncMusicRecommend(
+        defaultMode: _app.defaultSubtab(SubtabDomain.music),
+        lastUsed: _app.lastSubtab(SubtabDomain.music),
         hasRecommend: _hasRecommend,
-      );
+        userHasSwitched: _userSwitchedSection,
+      )) {
+        _section = MusicLibrarySection.recommend;
+        _lastOnlineSection = MusicLibrarySection.recommend;
+      } else {
+        _section = musicLibrarySectionAfterSourcesChanged(
+          current: _section,
+          lastLibrary: _lastLibrarySection,
+          hasRecommend: _hasRecommend,
+        );
+      }
     });
     _publishSearchInputs();
   }

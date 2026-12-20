@@ -72,6 +72,8 @@ class VideoLibraryShell extends StatefulWidget {
     this.discoveryController,
     this.discoveryActions = const VideoDiscoveryActions(),
     this.systemBackActive = true,
+    this.initialSection,
+    this.onSectionChanged,
     super.key,
   });
 
@@ -128,6 +130,13 @@ class VideoLibraryShell extends StatefulWidget {
   /// IndexedStack/Offstage 失效；宿主必须把可见性传进来，否则用户切去词典/设置 tab
   /// 按 Android 返回会静默 pop 一层看不见的分区栈（见 [MediaServerBrowsePage.systemBackActive]）。
   final bool systemBackActive;
+
+  /// Optional initial section selected on first mount (validated against
+  /// feature/compliance gates; [VideoLibrarySection.sources] is ignored).
+  final VideoLibrarySection? initialSection;
+
+  /// Called when the user switches to a non-import section.
+  final ValueChanged<VideoLibrarySection>? onSectionChanged;
 
   @override
   State<VideoLibraryShell> createState() => _VideoLibraryShellState();
@@ -192,6 +201,54 @@ class _VideoLibraryShellState extends State<VideoLibraryShell> {
   final VideoLibraryDropPort _importDropPort = VideoLibraryDropPort();
 
   @override
+  void initState() {
+    super.initState();
+    final VideoLibrarySection? initial = widget.initialSection;
+    if (initial == null || initial == VideoLibrarySection.sources) return;
+    final bool online = isOnlineSourcesDomainAvailable(
+      OnlineSourcesDomain.video,
+    );
+    final bool allowed = switch (initial) {
+      VideoLibrarySection.home ||
+      VideoLibrarySection.series ||
+      VideoLibrarySection.allVideos ||
+      VideoLibrarySection.mediaServers => true,
+      VideoLibrarySection.stremio => isStremioSourcesAvailable,
+      VideoLibrarySection.discover =>
+        StoreRestrictedCapability.externalDiscovery.isAvailable,
+      VideoLibrarySection.onlineSources ||
+      VideoLibrarySection.extensions => online,
+      VideoLibrarySection.sources => false,
+    };
+    if (!allowed) return;
+    _section = initial;
+    switch (_groupOf(initial)) {
+      case LibrarySectionGroup.library:
+        _librarySection = initial;
+      case LibrarySectionGroup.stremio:
+        break;
+      case LibrarySectionGroup.online:
+        _onlineSection = initial;
+      case null:
+        break;
+    }
+    if (initial == VideoLibrarySection.home ||
+        initial == VideoLibrarySection.series ||
+        initial == VideoLibrarySection.allVideos) {
+      _localSection = initial;
+    }
+    if (initial == VideoLibrarySection.mediaServers) {
+      _mediaServersVisited = true;
+    }
+    if (initial == VideoLibrarySection.stremio) _stremioVisited = true;
+    if (initial == VideoLibrarySection.discover ||
+        initial == VideoLibrarySection.onlineSources ||
+        initial == VideoLibrarySection.extensions) {
+      _onlineVisited.add(initial);
+    }
+  }
+
+  @override
   void dispose() {
     for (final FushiFloatingChromeController chrome in _chromes.values) {
       chrome.dispose();
@@ -241,6 +298,9 @@ class _VideoLibraryShellState extends State<VideoLibraryShell> {
         _onlineVisited.add(value);
       }
     });
+    if (value != VideoLibrarySection.sources) {
+      widget.onSectionChanged?.call(value);
+    }
   }
 
   /// 顶栏某组页签此刻代表的分区：组内上次停留的那个（还没进过或已下线时取组内

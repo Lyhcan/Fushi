@@ -229,6 +229,8 @@ class MediaLibraryShell extends StatefulWidget {
   const MediaLibraryShell({
     required this.views,
     required this.focusIdPrefix,
+    this.initialView,
+    this.onViewChanged,
     super.key,
   });
 
@@ -237,6 +239,13 @@ class MediaLibraryShell extends StatefulWidget {
 
   /// 分段条的焦点 id 前缀（每个域一个，避免多域同时挂载时撞 id）。
   final String focusIdPrefix;
+
+  /// Optional initial view kind selected on first mount (falls back to index 0
+  /// if absent or not currently present in [views]).
+  final MediaLibraryViewKind? initialView;
+
+  /// Called when the user switches to a non-import view.
+  final ValueChanged<MediaLibraryViewKind>? onViewChanged;
 
   @override
   State<MediaLibraryShell> createState() => _MediaLibraryShellState();
@@ -322,6 +331,25 @@ class _MediaLibraryShellState extends State<MediaLibraryShell>
   final FushiShellActionsSlot _actionsSlot = FushiShellActionsSlot();
 
   @override
+  void initState() {
+    super.initState();
+    final MediaLibraryViewKind? initial = widget.initialView;
+    if (initial != null && initial != MediaLibraryViewKind.sources) {
+      final int idx = widget.views.indexWhere(
+        (MediaLibraryViewSpec spec) => spec.kind == initial,
+      );
+      if (idx >= 0) {
+        _currentIndex = idx;
+        _visited
+          ..clear()
+          ..add(idx);
+        final LibrarySectionGroup? group = librarySectionGroupOf(initial);
+        if (group != null) _lastInGroup[group] = initial;
+      }
+    }
+  }
+
+  @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     // builder 以壳的 context 构建，读到的继承数据变了就得重建视图。
@@ -375,6 +403,9 @@ class _MediaLibraryShellState extends State<MediaLibraryShell>
         _beforeImport = previous;
       }
     });
+    if (kind != MediaLibraryViewKind.sources) {
+      widget.onViewChanged?.call(kind);
+    }
   }
 
   @override

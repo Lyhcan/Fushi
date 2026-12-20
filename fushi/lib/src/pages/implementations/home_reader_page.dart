@@ -1,6 +1,9 @@
+import 'dart:async' show unawaited;
+
 import 'package:flutter/widgets.dart';
 import 'package:fushi/src/media/media_type.dart';
 import 'package:fushi/src/media/types/reader_media_type.dart';
+import 'package:fushi/src/models/default_subtab_preferences.dart';
 import 'package:fushi/src/pages/base_tab_page.dart';
 import 'package:fushi/src/pages/implementations/reader_fushi_history_page.dart';
 import 'package:fushi_engine/media/discovery/discovery_models.dart';
@@ -57,8 +60,37 @@ class _HomeReaderPageState extends BaseTabPageState<HomeReaderPage> {
     final bool mediaServers = ref.watch(
       userMediaServersAvailableProvider(UserMediaServersDomain.book),
     );
+    final bool hasDiscover =
+        StoreRestrictedCapability.externalDiscovery.isAvailable ||
+        userServerDiscoverViewAvailable(
+          appModel.mediaDiscoveryService,
+          _bookDiscoveryKinds,
+        );
+    final List<MediaLibraryViewKind> availableKinds = <MediaLibraryViewKind>[
+      MediaLibraryViewKind.library,
+      if (hasDiscover) MediaLibraryViewKind.discover,
+      if (mediaServers) MediaLibraryViewKind.mediaServers,
+      if (online) MediaLibraryViewKind.onlineSources,
+      if (online) MediaLibraryViewKind.extensions,
+      MediaLibraryViewKind.sources,
+    ];
+    final MediaLibraryViewKind initialView = appModel.isPreferencesReady
+        ? resolveMediaLibraryInitialView(
+            available: availableKinds,
+            defaultMode: appModel.defaultSubtab(SubtabDomain.books),
+            lastUsed: appModel.lastSubtab(SubtabDomain.books),
+          )
+        : MediaLibraryViewKind.library;
     return MediaLibraryShell(
       focusIdPrefix: 'book-library-view',
+      initialView: initialView,
+      onViewChanged: (MediaLibraryViewKind kind) {
+        if (appModelNoUpdate.isPreferencesReady) {
+          unawaited(
+            appModelNoUpdate.setLastSubtab(SubtabDomain.books, kind.name),
+          );
+        }
+      },
       views: <MediaLibraryViewSpec>[
         MediaLibraryViewSpec(
           kind: MediaLibraryViewKind.library,

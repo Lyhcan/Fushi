@@ -26,6 +26,7 @@ import 'package:fushi/src/pages/implementations/interconnect_download_tasks_sect
 import 'package:fushi/src/pages/implementations/remote_download_tasks_section.dart';
 import 'package:fushi_engine/media/video/download/video_download_pipeline_service.dart';
 import 'package:fushi/src/models/app_model.dart';
+import 'package:fushi/src/models/default_subtab_preferences.dart';
 import 'package:fushi/src/models/module_id.dart';
 import 'package:fushi/src/models/store_compliance.dart';
 import 'package:fushi/src/ai/ai_media_acquisition_assistant.dart'
@@ -303,6 +304,15 @@ class _BrowsePageState extends ConsumerState<BrowsePage>
       initialAppModel.moduleVisibility,
     );
     if (onlineDomains.isNotEmpty) _onlineDomain = onlineDomains.first;
+    if (widget.navigationRequest == null &&
+        widget.initialTab == null &&
+        initialAppModel.isPreferencesReady) {
+      _selectedTab = resolveBrowseInitialTab(
+        available: _visibleTabs(initialAppModel),
+        defaultMode: initialAppModel.defaultSubtab(SubtabDomain.browse),
+        lastUsed: initialAppModel.lastSubtab(SubtabDomain.browse),
+      );
+    }
   }
 
   @override
@@ -360,7 +370,13 @@ class _BrowsePageState extends ConsumerState<BrowsePage>
       if (identical(next, _tabController)) {
         final BrowseTab tab = _controllerTabs[next.index];
         // 换了页签：新页面从顶部开始，头部回来、遮罩撤掉。
-        if (tab != _selectedTab) _chrome.resetToTop();
+        if (tab != _selectedTab) {
+          _chrome.resetToTop();
+          final AppModel appModel = ref.read(appProvider);
+          if (appModel.isPreferencesReady) {
+            unawaited(appModel.setLastSubtab(SubtabDomain.browse, tab.name));
+          }
+        }
         _selectedTab = tab;
       }
     });

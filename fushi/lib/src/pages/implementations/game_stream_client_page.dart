@@ -35,6 +35,8 @@ class GameStreamClientPage extends StatefulWidget {
     required this.streamBuilder,
     this.offersTexthooker = true,
     this.texthookerBuilder,
+    this.initialSection,
+    this.onSectionChanged,
     super.key,
   });
 
@@ -47,6 +49,13 @@ class GameStreamClientPage extends StatefulWidget {
 
   /// 台词视图；缺省为嵌入模式的 [TexthookerPage]。
   final GameStreamClientSectionBuilder? texthookerBuilder;
+
+  /// Optional initial section selected on first mount when [offersTexthooker]
+  /// is true.
+  final GameStreamClientSection? initialSection;
+
+  /// Called when the user switches sections.
+  final ValueChanged<GameStreamClientSection>? onSectionChanged;
 
   static const Key sectionTabsKey = ValueKey<String>(
     'game-stream-client-sections',
@@ -71,6 +80,18 @@ class _GameStreamClientPageState extends State<GameStreamClientPage> {
   final FushiShellActionsSlot _actionsSlot = FushiShellActionsSlot();
 
   @override
+  void initState() {
+    super.initState();
+    final GameStreamClientSection? initial = widget.initialSection;
+    if (widget.offersTexthooker && initial != null) {
+      _section = initial;
+      if (initial == GameStreamClientSection.texthooker) {
+        _texthookerVisited = true;
+      }
+    }
+  }
+
+  @override
   void dispose() {
     _chrome.dispose();
     _actionsSlot.dispose();
@@ -92,6 +113,7 @@ class _GameStreamClientPageState extends State<GameStreamClientPage> {
         _texthookerVisited = true;
       }
     });
+    widget.onSectionChanged?.call(section);
   }
 
   /// 一级页签：桌面是「串流 / 台词」切换；只有串流库时放页面名。

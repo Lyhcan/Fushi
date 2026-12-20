@@ -81,6 +81,10 @@ import 'package:fushi/src/media/video/airing_calendar_loader.dart';
 import 'package:fushi/src/media/video/acquisition/remote_video_acquisition_session.dart';
 import 'package:fushi_engine/media/video/acquisition/video_acquisition_service.dart';
 import 'package:fushi_engine/media/video/download/video_discovery_submit.dart';
+import 'package:fushi/src/media/video/stremio/stremio_gate.dart'
+    show isStremioSourcesAvailable;
+import 'package:fushi/src/media/video/video_library_section.dart';
+import 'package:fushi/src/models/default_subtab_preferences.dart';
 import 'package:fushi/src/models/store_compliance.dart';
 import 'package:fushi/src/pages/implementations/ai_video_acquisition_page.dart';
 import 'package:fushi/src/pages/implementations/game_stream_client_page.dart';
@@ -161,6 +165,8 @@ import 'package:fushi/src/sync/desktop_lookup_service.dart';
 import 'package:fushi/src/media/manga/manga_library_page.dart';
 import 'package:fushi/src/models/home_tab.dart';
 import 'package:fushi/src/pages/base_page.dart';
+import 'package:fushi/src/pages/implementations/browse_online_sources_view.dart'
+    show OnlineSourcesDomain, isOnlineSourcesDomainAvailable;
 import 'package:fushi/src/pages/implementations/browse_page.dart';
 import 'package:fushi/src/pages/implementations/fushi_settings_page.dart';
 import 'package:fushi/src/pages/implementations/home_dashboard_page.dart';
@@ -4527,6 +4533,72 @@ class _HomePageState extends BasePageState<HomePage>
     return _hiddenTabContent[tab] ??= _buildTabContent(tab);
   }
 
+  VideoLibrarySection _initialVideoSection() {
+    if (!appModelNoUpdate.isPreferencesReady) return VideoLibrarySection.home;
+    final bool online = isOnlineSourcesDomainAvailable(
+      OnlineSourcesDomain.video,
+    );
+    final List<VideoLibrarySection> available = <VideoLibrarySection>[
+      VideoLibrarySection.home,
+      VideoLibrarySection.series,
+      VideoLibrarySection.allVideos,
+      VideoLibrarySection.mediaServers,
+      if (isStremioSourcesAvailable) VideoLibrarySection.stremio,
+      if (StoreRestrictedCapability.externalDiscovery.isAvailable)
+        VideoLibrarySection.discover,
+      if (online) VideoLibrarySection.onlineSources,
+      if (online) VideoLibrarySection.extensions,
+      VideoLibrarySection.sources,
+    ];
+    return resolveVideoInitialSection(
+      available: available,
+      defaultMode: appModelNoUpdate.defaultSubtab(SubtabDomain.video),
+      lastUsed: appModelNoUpdate.lastSubtab(SubtabDomain.video),
+    );
+  }
+
+  GameSection _initialGameSection() {
+    if (!appModelNoUpdate.isPreferencesReady) return GameSection.dashboard;
+    final List<GameSection> available = <GameSection>[
+      GameSection.dashboard,
+      GameSection.library,
+      GameSection.monitor,
+      GameSection.stream,
+      if (StoreRestrictedCapability.externalDiscovery.isAvailable)
+        GameSection.discover,
+      GameSection.importGames,
+    ];
+    return resolveGameInitialSection(
+      available: available,
+      defaultMode: appModelNoUpdate.defaultSubtab(SubtabDomain.games),
+      lastUsed: appModelNoUpdate.lastSubtab(SubtabDomain.games),
+    );
+  }
+
+  GameStreamClientSection _initialGameStreamSection() {
+    if (!appModelNoUpdate.isPreferencesReady) {
+      return GameStreamClientSection.stream;
+    }
+    return resolveGameStreamClientInitialSection(
+      offersTexthooker: appModelNoUpdate.gamesOffersExternalTexthooker,
+      defaultMode: appModelNoUpdate.defaultSubtab(SubtabDomain.games),
+      lastUsed: appModelNoUpdate.lastSubtab(SubtabDomain.games),
+    );
+  }
+
+  WebHubSection _initialWebHubSection() {
+    if (!appModelNoUpdate.isPreferencesReady) return WebHubSection.browse;
+    final List<WebHubSection> available = <WebHubSection>[
+      for (final WebHubSection section in WebHubSection.values)
+        if (webHubSectionAvailable(section)) section,
+    ];
+    return resolveWebHubInitialSection(
+      available: available,
+      defaultMode: appModelNoUpdate.defaultSubtab(SubtabDomain.web),
+      lastUsed: appModelNoUpdate.lastSubtab(SubtabDomain.web),
+    );
+  }
+
   Widget _buildTabContent(HomeTab tab) {
     final Widget content = switch (tab) {
       HomeTab.home => HomeDashboardPage(videoRepo: _videoRepository),
@@ -4554,6 +4626,14 @@ class _HomePageState extends BasePageState<HomePage>
         discoveryController: _productionVideoDiscoveryController,
         discoveryActions: _productionVideoDiscoveryActions,
         systemBackActive: _visibleTab == HomeTab.video,
+        initialSection: _initialVideoSection(),
+        onSectionChanged: (VideoLibrarySection section) {
+          if (appModelNoUpdate.isPreferencesReady) {
+            unawaited(
+              appModelNoUpdate.setLastSubtab(SubtabDomain.video, section.name),
+            );
+          }
+        },
       ),
       HomeTab.browse => BrowsePage(
         navigationRequest: _browseRequest,
@@ -4571,14 +4651,46 @@ class _HomePageState extends BasePageState<HomePage>
             ? GameStreamClientPage(
                 offersTexthooker:
                     appModelNoUpdate.gamesOffersExternalTexthooker,
+                initialSection: _initialGameStreamSection(),
+                onSectionChanged: (GameStreamClientSection section) {
+                  if (appModelNoUpdate.isPreferencesReady) {
+                    unawaited(
+                      appModelNoUpdate.setLastSubtab(
+                        SubtabDomain.games,
+                        section.name,
+                      ),
+                    );
+                  }
+                },
                 streamBuilder: (BuildContext context, Widget navigation) =>
                     GameStreamLibraryPage(
                       services: _gameStreamLibraryServices,
                       navigation: navigation,
                     ),
               )
-            : const HomeGamePage(),
-      HomeTab.web => const WebHubPage(),
+            : HomeGamePage(
+                initialSection: _initialGameSection(),
+                onSectionChanged: (GameSection section) {
+                  if (appModelNoUpdate.isPreferencesReady) {
+                    unawaited(
+                      appModelNoUpdate.setLastSubtab(
+                        SubtabDomain.games,
+                        section.name,
+                      ),
+                    );
+                  }
+                },
+              ),
+      HomeTab.web => WebHubPage(
+        initialSection: _initialWebHubSection(),
+        onSectionChanged: (WebHubSection section) {
+          if (appModelNoUpdate.isPreferencesReady) {
+            unawaited(
+              appModelNoUpdate.setLastSubtab(SubtabDomain.web, section.name),
+            );
+          }
+        },
+      ),
       HomeTab.srs => const SrsDeckListPage(),
       HomeTab.settings =>
         // 设置 tab 走侧栏/底栏切回，不显示页头返回箭头；但仍需 PopScope 拦截系统

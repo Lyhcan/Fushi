@@ -107,6 +107,8 @@ class HomeGamePage extends StatefulWidget {
     this.streamBuilder,
     this.sourcesBuilder,
     this.controller,
+    this.initialSection,
+    this.onSectionChanged,
   });
 
   final GameMonitorBuilder? monitorBuilder;
@@ -116,6 +118,14 @@ class HomeGamePage extends StatefulWidget {
   final GameStreamSectionBuilder? streamBuilder;
   final GameSourcesBuilder? sourcesBuilder;
   final GalHookSessionController? controller;
+
+  /// Optional initial section applied on first mount unless an explicit
+  /// [gameSectionNotifier] request (e.g. `openGameCaptureWorkbench`) is active.
+  final GameSection? initialSection;
+
+  /// Called when the user switches to a non-temporary section (excludes
+  /// `importGames` and `diagnostics`).
+  final ValueChanged<GameSection>? onSectionChanged;
 
   static const Key dashboardKey = ValueKey<String>('game-dashboard');
   static const Key libraryKey = ValueKey<String>('game-library');
@@ -166,6 +176,19 @@ class _HomeGamePageState extends State<HomeGamePage> {
   @override
   void initState() {
     super.initState();
+    final GameSection? initial = widget.initialSection;
+    if (initial != null &&
+        initial != GameSection.importGames &&
+        initial != GameSection.diagnostics &&
+        gameSectionNotifier.value == GameSection.dashboard) {
+      gameSectionNotifier.value = initial;
+      _section = initial;
+      if (gameSectionGroupOf(initial) == LibrarySectionGroup.library) {
+        _lastLibrarySection = initial;
+      }
+      if (initial == GameSection.discover) _discoverVisited = true;
+      if (initial == GameSection.stream) _streamVisited = true;
+    }
     gameSectionNotifier.addListener(_onSectionRequested);
     _controller.gameExitedCount.addListener(_onGameExited);
   }
@@ -216,6 +239,10 @@ class _HomeGamePageState extends State<HomeGamePage> {
       if (requested == GameSection.stream) _streamVisited = true;
       if (requested == GameSection.importGames) _importVisited = true;
     });
+    if (requested != GameSection.importGames &&
+        requested != GameSection.diagnostics) {
+      widget.onSectionChanged?.call(requested);
+    }
   }
 
   void _showSection(GameSection section) {

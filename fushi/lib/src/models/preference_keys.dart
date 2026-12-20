@@ -51,6 +51,15 @@ const String kAnkiSettingsPrefKey = 'anki_settings';
 /// Profile 快照（ProfileKeys._excludedPrefPrefixes）。
 const String kSectionTabOrderPrefKeyPrefix = 'section_tab_order::';
 
+/// Device-local default sub-tab mode (`''` = factory default, `'last_used'`,
+/// or a fixed sub-tab token) per [SubtabDomain]. Excluded from Profile
+/// snapshots ([ProfileKeys._excludedPrefPrefixes]).
+const String kDefaultSubtabPrefKeyPrefix = 'default_subtab::';
+
+/// Device-local last visited sub-tab per [SubtabDomain] for `Last used` mode.
+/// Excluded from Profile snapshots ([ProfileKeys._excludedPrefPrefixes]).
+const String kLastSubtabPrefKeyPrefix = 'last_subtab::';
+
 /// 复习翻日时刻的待写标记（int 0–23，-1 = 没有）：后缀 = profile uid。用户在统计设置里显式改了日界、当时没能写进
 /// 这份配置的复习（模块关着 / 打开失败）时记下，复习库下次激活时补写并清掉（`AppModel.flushPendingDayRollover`）。
 /// 默认值从不记。按 uid 分开记；设备本地（`PrefRedactionPolicy.deviceLocalKeyPrefixes`）：不进 Profile 快照 / 分享、
@@ -1541,6 +1550,8 @@ const List<String> kKnownPreferenceKeyPrefixes = <String>[
   // （IntervalCoverage，music_study_tracker.dart 的 kMusicLyricCoveragePrefPrefix，拍板台
   // qQTh1Q3G9U）。与视频 `video_watch_coverage_<uid>` 同一存放形态；跨设备同步缺口见 BUG-5289。
   'music_lyric_coverage_',
+  kDefaultSubtabPrefKeyPrefix,
+  kLastSubtabPrefKeyPrefix,
   kSectionTabOrderPrefKeyPrefix,
   kLibraryManualOrderPrefKeyPrefix,
   kSrsDayRolloverPendingPrefKeyPrefix,

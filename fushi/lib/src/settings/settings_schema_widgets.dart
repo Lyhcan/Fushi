@@ -392,6 +392,7 @@ class SettingsSchemaItem extends StatefulWidget
             AdaptiveSettingsPickerOption<T>(
               value: option.value,
               label: option.label,
+              compactLabel: option.compactLabel,
             ),
         ],
         onChanged: (T value) async {

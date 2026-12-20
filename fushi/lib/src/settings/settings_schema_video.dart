@@ -1672,14 +1672,17 @@ SettingsDestination buildVideoPictureDestination() {
               SettingsSegmentOption<VideoFitMode>(
                 value: VideoFitMode.cover,
                 label: t.video_setting_picture_fit_cover,
+                compactLabel: t.video_setting_picture_fit_cover_short,
               ),
               SettingsSegmentOption<VideoFitMode>(
                 value: VideoFitMode.contain,
                 label: t.video_setting_picture_fit_contain,
+                compactLabel: t.video_setting_picture_fit_contain_short,
               ),
               SettingsSegmentOption<VideoFitMode>(
                 value: VideoFitMode.fill,
                 label: t.video_setting_picture_fit_fill,
+                compactLabel: t.video_setting_picture_fit_fill_short,
               ),
             ],
             selected: (SettingsContext settingsContext) =>
@@ -2673,7 +2676,7 @@ SettingsDestination buildVideoSubtitleDestination() {
             id: 'video.subtitle.dodge_animated',
             title: t.video_setting_subtitle_dodge_animated,
             subtitle: t.video_setting_subtitle_dodge_animated_hint,
-            icon: Icons.animation_outlined,
+            icon: FushiIcons.animation,
             video: VideoPlacement(
               group: VideoGroup.subtitle,
               order: 149,

@@ -601,9 +601,9 @@ void main() {
 
       expect(find.text(t.video_setting_picture_fit), findsWidgets);
       expect(
-        find.text(t.video_setting_picture_fit_contain),
+        find.text(t.video_setting_picture_fit_contain_short),
         findsWidgets,
-        reason: 'selected value must not be truncated to an ellipsis',
+        reason: 'compact chip uses the short label so it is never truncated',
       );
       _expectNoFlutterErrors(tester);
     });
