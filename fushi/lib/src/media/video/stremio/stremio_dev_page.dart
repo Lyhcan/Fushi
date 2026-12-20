@@ -39,6 +39,7 @@
 library;
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform;
@@ -589,6 +590,7 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage>
   void _selectSection(String id) {
     if (id == _sectionId && _searchResults == null && _catalog == null) return;
     _stopStreams();
+    FushiFloatingChromeScope.maybeOf(context)?.resetToTop();
     _update(() {
       _sectionId = id;
       _searchResults = null;
@@ -833,6 +835,7 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage>
     if (_searchOpen) {
       _closeSearch();
     } else {
+      FushiFloatingChromeScope.maybeOf(context)?.show();
       _update(() => _searchOpen = true);
     }
   }
@@ -925,6 +928,7 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage>
             initialVideo: video,
             openPickerOnLoad: pick,
             sourceMemory: _hub.sourceMemory,
+            prefs: _hub.prefs,
             autoPickEnabled: _hub.prefs?.autoPickLastProvider ?? false,
             onPlaybackEnded: () =>
                 _hub.syncIfAutoSyncDue(forceAfterPlayback: true),
@@ -1010,11 +1014,15 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage>
     final List<_Section> sections = _sections(client);
     final _Section active = _activeSection(sections);
     final bool browsing = _catalog != null && _searchResults == null;
+    final bool floating = FushiFloatingChromeScope.maybeOf(context) != null;
+    final double viewportHeight = MediaQuery.sizeOf(context).height;
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
         // The one width everything below sizes from: the hero's height and the
         // grids' columns, so no nested layout builder is needed.
         final double contentWidth = constraints.maxWidth - 2 * _kPageInset;
+        final bool compactLandscape =
+            viewportHeight < 540 && constraints.maxWidth >= 560;
         // Restarts with every layout pass, so the entrance stagger stays 0..n.
         int index = 0;
         Widget stagger(Widget child) =>
@@ -1025,52 +1033,59 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage>
         final double cap = constraints.hasBoundedHeight
             ? constraints.maxHeight / 2
             : double.infinity;
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            ConstrainedBox(
-              constraints: BoxConstraints(maxHeight: cap),
-              child: SingleChildScrollView(
-                // The page's own scroll view owns the primary controller.
-                primary: false,
-                padding: EdgeInsets.fromLTRB(_kPageInset, top, _kPageInset, 8),
-                child: _header(context, client, sections, active),
-              ),
+        final Widget headerChrome = ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: cap),
+          child: SingleChildScrollView(
+            // The page's own scroll view owns the primary controller.
+            primary: false,
+            padding: EdgeInsets.fromLTRB(
+              _kPageInset,
+              floating ? 0 : top,
+              _kPageInset,
+              8,
             ),
-            Expanded(
-              child: FushiEntranceScope(
-                replayKey: active.id,
-                child: CustomScrollView(
-                  // A new section (or browse mode) starts at the top.
-                  key: ValueKey<String>(
-                    '${active.id}|${browsing ? 'browse' : 'shelves'}',
+            child: _header(context, client, sections, active),
+          ),
+        );
+        return FushiFloatingChromeOverlay(
+          chrome: headerChrome,
+          child: FushiEntranceScope(
+            replayKey: active.id,
+            child: CustomScrollView(
+              // A new section (or browse mode) starts at the top.
+              key: ValueKey<String>(
+                '${active.id}|${browsing ? 'browse' : 'shelves'}',
+              ),
+              slivers: <Widget>[
+                if (floating)
+                  const SliverToBoxAdapter(
+                    child: FushiFloatingChromeInsetSpacer(),
                   ),
-                  slivers: <Widget>[
-                    if (!widget.embedded)
-                      _pad(
-                        SliverToBoxAdapter(
-                          child: Padding(
-                            padding: const EdgeInsets.only(bottom: 8),
-                            child: Text(
-                              StremioText.devHint,
-                              style: Theme.of(context).textTheme.bodySmall,
-                            ),
-                          ),
+                if (!widget.embedded)
+                  _pad(
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Text(
+                          StremioText.devHint,
+                          style: Theme.of(context).textTheme.bodySmall,
                         ),
                       ),
-                    ..._bodySlivers(
-                      context,
-                      client,
-                      active,
-                      stagger,
-                      contentWidth,
                     ),
-                    SliverToBoxAdapter(child: SizedBox(height: bottom)),
-                  ],
+                  ),
+                ..._bodySlivers(
+                  context,
+                  client,
+                  active,
+                  stagger,
+                  contentWidth,
+                  compactLandscape: compactLandscape,
+                  viewportHeight: viewportHeight,
                 ),
-              ),
+                SliverToBoxAdapter(child: SizedBox(height: bottom)),
+              ],
             ),
-          ],
+          ),
         );
       },
     );
@@ -1220,8 +1235,10 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage>
     StremioClient client,
     _Section active,
     Widget Function(Widget) stagger,
-    double contentWidth,
-  ) {
+    double contentWidth, {
+    required bool compactLandscape,
+    required double viewportHeight,
+  }) {
     final List<MediaItem>? search = _searchResults;
     if (search != null) {
       return _searchSlivers(client, search, stagger, contentWidth);
@@ -1230,7 +1247,15 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage>
     if (_catalog != null) {
       return _browseSlivers(client, active, stagger, contentWidth);
     }
-    return _shelfSlivers(context, client, active, stagger, contentWidth);
+    return _shelfSlivers(
+      context,
+      client,
+      active,
+      stagger,
+      contentWidth,
+      compactLandscape: compactLandscape,
+      viewportHeight: viewportHeight,
+    );
   }
 
   Widget _pad(Widget sliver) => SliverPadding(
@@ -1332,8 +1357,10 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage>
     StremioClient client,
     _Section active,
     Widget Function(Widget) stagger,
-    double contentWidth,
-  ) {
+    double contentWidth, {
+    required bool compactLandscape,
+    required double viewportHeight,
+  }) {
     final _HeroData? hero = _heroFor(active);
     final List<StremioCatalog> shelfCatalogs = _shelfCatalogsFor(active);
     final bool home = active.id == _homeId;
@@ -1347,10 +1374,22 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage>
         active.catalogs.isEmpty && watching.isEmpty && favorites.isEmpty;
     // While the first shelves are on their way the hero holds its place.
     final bool heroLoading = hero == null && _shelfPending.isNotEmpty;
-    final double heroHeight = _heroHeight(contentWidth);
+    final double heroHeight = compactLandscape
+        ? (viewportHeight * 0.42).clamp(144.0, 168.0).toDouble()
+        : (contentWidth >= 600
+              ? (contentWidth * 9 / 16)
+                    .clamp(180.0, math.min(360.0, viewportHeight * 0.42))
+                    .toDouble()
+              : _heroHeight(contentWidth));
     return <Widget>[
       if (hero != null)
-        _heroSliver(client, hero, contentWidth, heroHeight)
+        _heroSliver(
+          client,
+          hero,
+          contentWidth,
+          heroHeight,
+          compactHorizontal: compactLandscape,
+        )
       else if (heroLoading)
         _pad(
           SliverToBoxAdapter(
@@ -1507,8 +1546,9 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage>
     StremioClient client,
     _HeroData hero,
     double contentWidth,
-    double height,
-  ) {
+    double height, {
+    required bool compactHorizontal,
+  }) {
     final LibraryEntry? entry = hero.entry;
     final String? videoId = entry?.videoId;
     final bool saved = _savedIds.contains(hero.item.id);
@@ -1524,6 +1564,7 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage>
               width: contentWidth,
               height: height,
               fraction: fraction,
+              compactHorizontal: compactHorizontal,
               primaryLabel: hasProgress
                   ? StremioText.resume
                   : StremioText.watch,
@@ -1937,6 +1978,7 @@ class _HeroCard extends StatelessWidget {
     required this.onDetails,
     required this.onToggleSave,
     this.fraction,
+    this.compactHorizontal = false,
   });
 
   final MediaItem item;
@@ -1950,10 +1992,12 @@ class _HeroCard extends StatelessWidget {
   /// Null while another action runs: the toggle is then disabled.
   final VoidCallback? onToggleSave;
   final double? fraction;
+  final bool compactHorizontal;
 
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
+    final ColorScheme colors = theme.colorScheme;
     final String? releaseInfo = item.releaseInfo?.trim();
     final String? description = item.description?.trim();
     final double? watched = fraction;
@@ -1961,6 +2005,123 @@ class _HeroCard extends StatelessWidget {
       if (releaseInfo != null && releaseInfo.isNotEmpty) releaseInfo,
       stremioTypeLabel(item.type),
     ].join(' · ');
+    if (compactHorizontal) {
+      final double artWidth = (width * 0.40).clamp(180.0, 290.0).toDouble();
+      return FushiCard(
+        padding: EdgeInsets.zero,
+        onTap: onDetails,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: height),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: <Widget>[
+              SizedBox(
+                width: artWidth,
+                child: AspectRatio(
+                  aspectRatio: 16 / 9,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: <Widget>[
+                      StremioNetworkImage(
+                        url: item.background ?? item.poster,
+                        cacheWidth: 640,
+                        logicalWidth: artWidth,
+                        placeholder: const StremioImagePlaceholder(),
+                      ),
+                      if (watched != null) ...<Widget>[
+                        const DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.bottomCenter,
+                              end: Alignment.center,
+                              colors: <Color>[
+                                Colors.black54,
+                                Colors.transparent,
+                              ],
+                            ),
+                          ),
+                        ),
+                        Positioned(
+                          left: 10,
+                          right: 10,
+                          bottom: 8,
+                          child: StremioProgressBar(
+                            fraction: watched,
+                            onImage: true,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      StremioPill(label: badge),
+                      const SizedBox(height: 6),
+                      Text(
+                        item.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleMedium,
+                      ),
+                      if (description != null && description.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Text(
+                            description,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: colors.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: <Widget>[
+                          FushiFilledButton.icon(
+                            onPressed: onPrimary,
+                            icon: const FushiIcon(FushiIcons.play),
+                            label: Text(primaryLabel),
+                          ),
+                          FushiFilledButton.tonal(
+                            onPressed: onDetails,
+                            child: const Text(StremioText.details),
+                          ),
+                          FushiIconButton(
+                            icon: saved
+                                ? FushiIcons.filled(FushiIcons.bookmark)
+                                : FushiIcons.bookmarkAdd,
+                            tooltip: saved
+                                ? StremioText.saved
+                                : StremioText.save,
+                            selected: saved,
+                            enabled: onToggleSave != null,
+                            onTap: onToggleSave,
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[

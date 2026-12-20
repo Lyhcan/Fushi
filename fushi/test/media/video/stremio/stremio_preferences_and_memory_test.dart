@@ -119,14 +119,71 @@ void main() {
       expect(decodeStremioBool('true', fallback: false), isTrue);
     });
 
-    test('the defaults are auto-pick on and auto-sync on', () {
-      final StremioPrefsData data = decodeStremioPrefs(<String, String?>{});
-      expect(data.autoPickLastProvider, isTrue);
-      expect(data.autoSync, isTrue);
-      expect(data.disabledAddons, isEmpty);
-      expect(data.hiddenCatalogs, isEmpty);
-      expect(data.hiddenSections, isEmpty);
+    test('episode layout mode decodes tolerantly with fallback', () {
+      expect(
+        decodeStremioEpisodeLayoutMode(
+          null,
+          fallback: StremioEpisodeLayoutMode.list,
+        ),
+        StremioEpisodeLayoutMode.list,
+      );
+      expect(
+        decodeStremioEpisodeLayoutMode(
+          '',
+          fallback: StremioEpisodeLayoutMode.grid,
+        ),
+        StremioEpisodeLayoutMode.grid,
+      );
+      expect(
+        decodeStremioEpisodeLayoutMode(
+          'not json',
+          fallback: StremioEpisodeLayoutMode.list,
+        ),
+        StremioEpisodeLayoutMode.list,
+      );
+      expect(
+        decodeStremioEpisodeLayoutMode(
+          '123',
+          fallback: StremioEpisodeLayoutMode.grid,
+        ),
+        StremioEpisodeLayoutMode.grid,
+      );
+      expect(
+        decodeStremioEpisodeLayoutMode(
+          '"carousel"',
+          fallback: StremioEpisodeLayoutMode.list,
+        ),
+        StremioEpisodeLayoutMode.list,
+      );
+      expect(
+        decodeStremioEpisodeLayoutMode(
+          '"grid"',
+          fallback: StremioEpisodeLayoutMode.list,
+        ),
+        StremioEpisodeLayoutMode.grid,
+      );
+      expect(
+        decodeStremioEpisodeLayoutMode(
+          '"list"',
+          fallback: StremioEpisodeLayoutMode.grid,
+        ),
+        StremioEpisodeLayoutMode.list,
+      );
     });
+
+    test(
+      'the defaults are auto-pick on, auto-sync on, portrait list, landscape grid',
+      () {
+        final StremioPrefsData data = decodeStremioPrefs(<String, String?>{});
+        expect(data.autoPickLastProvider, isTrue);
+        expect(data.autoSync, isTrue);
+        expect(data.disabledAddons, isEmpty);
+        expect(data.hiddenCatalogs, isEmpty);
+        expect(data.hiddenSections, isEmpty);
+        expect(data.episodeLayoutPortrait, StremioEpisodeLayoutMode.list);
+        expect(data.episodeLayoutLandscape, StremioEpisodeLayoutMode.grid);
+      },
+    );
 
     test('encode then decode round-trips every preference', () {
       const StremioPrefsData original = StremioPrefsData(
@@ -135,6 +192,8 @@ void main() {
         hiddenSections: <String>{'anime', 'type:tv'},
         autoPickLastProvider: false,
         autoSync: false,
+        episodeLayoutPortrait: StremioEpisodeLayoutMode.grid,
+        episodeLayoutLandscape: StremioEpisodeLayoutMode.list,
       );
       final Map<String, String> encoded = encodeStremioPrefs(original);
       expect(encoded.keys.toSet(), kStremioPrefKeys.toSet());
@@ -144,6 +203,8 @@ void main() {
       expect(back.hiddenSections, original.hiddenSections);
       expect(back.autoPickLastProvider, isFalse);
       expect(back.autoSync, isFalse);
+      expect(back.episodeLayoutPortrait, StremioEpisodeLayoutMode.grid);
+      expect(back.episodeLayoutLandscape, StremioEpisodeLayoutMode.list);
     });
 
     test('the storage keys are the versioned ones', () {
@@ -152,6 +213,14 @@ void main() {
       expect(kStremioHiddenSectionsKey, 'stremio.hidden_sections.v1');
       expect(kStremioAutoPickKey, 'stremio.auto_pick_last_provider.v1');
       expect(kStremioAutoSyncKey, 'stremio.auto_sync.v1');
+      expect(
+        kStremioEpisodeLayoutPortraitKey,
+        'stremio.episode_layout_portrait.v1',
+      );
+      expect(
+        kStremioEpisodeLayoutLandscapeKey,
+        'stremio.episode_layout_landscape.v1',
+      );
       expect(kStremioSourceMemoryKey, 'stremio.source_memory.v1');
       expect(kStremioLastProviderKey, '__last_provider__');
     });
@@ -203,17 +272,32 @@ void main() {
         await store.setSectionHidden('anime', true);
         await store.setAutoPickLastProvider(false);
         await store.setAutoSync(false);
+        await store.setEpisodeLayout(
+          isLandscape: false,
+          mode: StremioEpisodeLayoutMode.grid,
+        );
+        expect(store.episodeLayoutPortrait, StremioEpisodeLayoutMode.grid);
+        expect(store.episodeLayoutLandscape, StremioEpisodeLayoutMode.grid);
+
+        await store.setEpisodeLayout(
+          isLandscape: true,
+          mode: StremioEpisodeLayoutMode.list,
+        );
 
         expect(store.disabledAddons, <String>{'org.a#1'});
         expect(store.hiddenCatalogs, <String>{'org.a#1|movie|top'});
         expect(store.hiddenSections, <String>{'anime'});
         expect(store.autoPickLastProvider, isFalse);
         expect(store.autoSync, isFalse);
-        expect(notified, 5);
-        expect(store.revision, before + 5);
+        expect(store.episodeLayoutPortrait, StremioEpisodeLayoutMode.grid);
+        expect(store.episodeLayoutLandscape, StremioEpisodeLayoutMode.list);
+        expect(notified, 7);
+        expect(store.revision, before + 7);
         expect(storage.data[kStremioDisabledAddonsKey], '["org.a#1"]');
         expect(storage.data[kStremioHiddenSectionsKey], '["anime"]');
         expect(storage.data[kStremioAutoSyncKey], 'false');
+        expect(storage.data[kStremioEpisodeLayoutPortraitKey], '"grid"');
+        expect(storage.data[kStremioEpisodeLayoutLandscapeKey], '"list"');
 
         await store.setAddonDisabled('org.a#1', false);
         expect(store.disabledAddons, isEmpty);

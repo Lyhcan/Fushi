@@ -639,16 +639,24 @@ class _StateBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ColorScheme cs = colorScheme;
-    return Container(
-      padding: const EdgeInsets.all(5),
-      decoration: ShapeDecoration(
-        color: completed ? cs.secondaryContainer : cs.surfaceContainerHighest,
-        shape: const CircleBorder(),
-      ),
-      child: FushiIcon(
-        completed ? FushiIcons.check : FushiIcons.history,
-        size: 16,
-        color: completed ? cs.onSecondaryContainer : cs.onSurface,
+    return Semantics(
+      label: completed ? 'Watched' : 'In progress',
+      child: Container(
+        padding: const EdgeInsets.all(5),
+        decoration: ShapeDecoration(
+          color: completed ? cs.secondaryContainer : cs.surfaceContainerHighest,
+          shape: CircleBorder(
+            side: BorderSide(
+              color: cs.surface.withValues(alpha: 0.7),
+              width: 1,
+            ),
+          ),
+        ),
+        child: FushiIcon(
+          completed ? FushiIcons.check : FushiIcons.history,
+          size: 16,
+          color: completed ? cs.onSecondaryContainer : cs.onSurface,
+        ),
       ),
     );
   }

@@ -137,11 +137,13 @@ final class StremioVideo {
     this.episode,
     this.thumbnail,
     this.released,
+    this.overview,
+    this.runtime,
     this.streams = const [],
   });
   final String id, title;
   final int? season, episode;
-  final String? thumbnail, released;
+  final String? thumbnail, released, overview, runtime;
   final List<StremioStream> streams;
   _Json get _summaryJson => {
     'id': id,
@@ -156,6 +158,8 @@ final class StremioVideo {
     episode: v['episode'] is int ? v['episode'] as int : null,
     thumbnail: v['thumbnail']?.toString(),
     released: v['released']?.toString(),
+    overview: v['overview']?.toString(),
+    runtime: v['runtime']?.toString(),
     streams: List.unmodifiable(_rows(v['streams']).map(StremioStream.fromJson)),
   );
 }

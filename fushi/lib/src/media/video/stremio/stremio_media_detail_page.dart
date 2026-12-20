@@ -36,6 +36,8 @@ library;
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:fushi/src/media/video/stremio/stremio_episode_helpers.dart';
+import 'package:fushi/src/media/video/stremio/stremio_prefs.dart';
 import 'package:fushi/src/media/video/stremio/stremio_source_memory.dart';
 import 'package:fushi/src/media/video/stremio/stremio_stream_resolver.dart';
 import 'package:fushi/src/media/video/stremio/stremio_stream_safety.dart'
@@ -46,13 +48,19 @@ import 'package:fushi/src/models/app_model.dart';
 import 'package:fushi/src/models/store_compliance.dart';
 import 'package:fushi/src/pages/implementations/manual_download_task_dialog.dart';
 import 'package:fushi/src/pages/implementations/video_fushi_page.dart';
+import 'package:fushi/src/utils/adaptive/adaptive_platform.dart'
+    show isGlassDesign;
 import 'package:fushi/src/utils/adaptive/adaptive_widgets.dart';
 import 'package:fushi/src/utils/components/fushi_floating_chrome.dart';
 import 'package:fushi/src/utils/components/fushi_icon_button.dart';
 import 'package:fushi/src/utils/components/fushi_inline_notice.dart';
+import 'package:fushi/src/utils/components/fushi_m3e_overlays.dart'
+    show showFushiConfirmDialog;
 import 'package:fushi/src/utils/components/fushi_material_components.dart';
 import 'package:fushi/src/utils/components/fushi_staggered_entrance.dart';
 import 'package:fushi/src/utils/components/glass/fushi_glass_buttons.dart';
+import 'package:fushi/src/utils/components/glass/fushi_glass_overlays.dart'
+    show showFushiMenu;
 import 'package:fushi/src/utils/components/glass/fushi_icon.dart';
 import 'package:fushi/src/utils/fushi_icons.dart';
 import 'package:fushi_engine/media/video/video_book_repository.dart';
@@ -255,6 +263,7 @@ class StremioMediaDetailPage extends StatefulWidget {
     this.initialVideo,
     this.openPickerOnLoad = false,
     this.sourceMemory,
+    this.prefs,
     this.autoPickEnabled = false,
     this.onPlaybackEnded,
   });
@@ -265,6 +274,9 @@ class StremioMediaDetailPage extends StatefulWidget {
 
   /// What was watched through which addon; null disables remembering.
   final StremioSourceMemory? sourceMemory;
+
+  /// Local Stremio preferences (e.g. episode list/grid layout per orientation).
+  final StremioPrefsStore? prefs;
 
   /// The "auto-select last provider" preference.
   final bool autoPickEnabled;
@@ -296,11 +308,14 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
   String? _notice;
   bool _favoriteBusy = false;
   bool _itemWatchedBusy = false;
+  bool _batchBusy = false;
   final Set<String> _watchedBusyIds = <String>{};
   Set<String> _watchedVideoIds = const <String>{};
   bool _picking = false;
   bool _autoOpened = false;
   int? _season;
+  StremioEpisodeLayoutMode? _localPortraitLayout;
+  StremioEpisodeLayoutMode? _localLandscapeLayout;
   StreamSubscription<StremioEvent>? _clientEvents;
   bool _playerOpen = false;
   String? _lastEntryVideoId;
@@ -312,6 +327,7 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
   @override
   void initState() {
     super.initState();
+    widget.prefs?.addListener(_onPrefsChanged);
     _syncEntrySnapshot();
     _clientEvents = widget.client.events.listen(_onClientEvent);
     unawaited(_loadDetails());
@@ -320,6 +336,10 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
   @override
   void didUpdateWidget(covariant StremioMediaDetailPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.prefs, widget.prefs)) {
+      oldWidget.prefs?.removeListener(_onPrefsChanged);
+      widget.prefs?.addListener(_onPrefsChanged);
+    }
     if (!identical(oldWidget.client, widget.client)) {
       unawaited(_clientEvents?.cancel());
       _clientEvents = widget.client.events.listen(_onClientEvent);
@@ -329,9 +349,48 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
 
   @override
   void dispose() {
+    widget.prefs?.removeListener(_onPrefsChanged);
     unawaited(_clientEvents?.cancel());
     _clientEvents = null;
     super.dispose();
+  }
+
+  void _onPrefsChanged() {
+    if (mounted) setState(() {});
+  }
+
+  StremioEpisodeLayoutMode _episodeLayoutFor({required bool isLandscape}) {
+    final StremioPrefsStore? prefs = widget.prefs;
+    if (prefs != null) return prefs.episodeLayoutFor(isLandscape: isLandscape);
+    final StremioEpisodeLayoutMode? local = isLandscape
+        ? _localLandscapeLayout
+        : _localPortraitLayout;
+    if (local != null) return local;
+    return isLandscape
+        ? kStremioEpisodeLayoutLandscapeDefault
+        : kStremioEpisodeLayoutPortraitDefault;
+  }
+
+  void _toggleEpisodeLayout({required bool isLandscape}) {
+    final StremioEpisodeLayoutMode current = _episodeLayoutFor(
+      isLandscape: isLandscape,
+    );
+    final StremioEpisodeLayoutMode next =
+        current == StremioEpisodeLayoutMode.grid
+        ? StremioEpisodeLayoutMode.list
+        : StremioEpisodeLayoutMode.grid;
+    final StremioPrefsStore? prefs = widget.prefs;
+    if (prefs != null) {
+      unawaited(prefs.setEpisodeLayout(isLandscape: isLandscape, mode: next));
+      return;
+    }
+    setState(() {
+      if (isLandscape) {
+        _localLandscapeLayout = next;
+      } else {
+        _localPortraitLayout = next;
+      }
+    });
   }
 
   void _syncEntrySnapshot() {
@@ -658,7 +717,7 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
   }
 
   Future<void> _toggleEpisodeWatched(StremioVideo video, bool watched) async {
-    if (_watchedBusyIds.contains(video.id)) return;
+    if (_batchBusy || _watchedBusyIds.contains(video.id)) return;
     setState(() {
       _watchedBusyIds.add(video.id);
       _error = null;
@@ -679,6 +738,211 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
       }
     } finally {
       if (mounted) setState(() => _watchedBusyIds.remove(video.id));
+    }
+  }
+
+  Future<void> _runBatchWatched(
+    StremioBatchTargets targets, {
+    required bool watched,
+  }) async {
+    if (_batchBusy || !mounted) return;
+    if (targets.videoIds.isEmpty) {
+      setState(() => _notice = StremioText.noReleasedEpisodesToMark);
+      return;
+    }
+    if (targets.videoIds.length > 1) {
+      final bool confirmed = await showFushiConfirmDialog(
+        context: context,
+        title: watched
+            ? StremioText.confirmBatchWatchedTitle
+            : StremioText.confirmBatchUnwatchedTitle,
+        message: StremioText.confirmBatchMessage(
+          targets.videoIds.length,
+          watched: watched,
+          skippedUpcoming: targets.skippedUpcoming,
+        ),
+        confirmLabel: StremioText.confirmBatchConfirm,
+        cancelLabel: StremioText.cancel,
+      );
+      if (!confirmed || !mounted) return;
+    }
+    setState(() {
+      _batchBusy = true;
+      _error = null;
+      _notice = null;
+    });
+    try {
+      final Set<String> updated = await widget.client.markWatchedBatch(
+        _item,
+        videoIds: targets.videoIds,
+        watched: watched,
+      );
+      if (mounted) setState(() => _watchedVideoIds = updated);
+    } on StremioException catch (e) {
+      if (mounted) setState(() => _error = StremioText.errorFor(e.code));
+    } on Object {
+      if (mounted) {
+        setState(() => _error = StremioText.errorFor(StremioText.unexpected));
+      }
+    } finally {
+      if (mounted) setState(() => _batchBusy = false);
+    }
+  }
+
+  RelativeRect _menuPositionFor(BuildContext anchorContext, Offset? globalPos) {
+    final RenderBox overlay =
+        Overlay.of(context).context.findRenderObject()! as RenderBox;
+    if (globalPos != null) {
+      return RelativeRect.fromRect(
+        globalPos & const Size(1, 1),
+        Offset.zero & overlay.size,
+      );
+    }
+    final RenderBox box = anchorContext.findRenderObject()! as RenderBox;
+    final Offset topLeft = box.localToGlobal(Offset.zero, ancestor: overlay);
+    final Offset bottomRight = box.localToGlobal(
+      box.size.bottomRight(Offset.zero),
+      ancestor: overlay,
+    );
+    return RelativeRect.fromRect(
+      Rect.fromPoints(topLeft, bottomRight),
+      Offset.zero & overlay.size,
+    );
+  }
+
+  Future<void> _openSeasonMenu(BuildContext anchorContext) async {
+    if (_batchBusy) return;
+    final List<int> seasons = _seasons;
+    final int selected = _effectiveSeason;
+    final int? scopedSeason = seasons.length == 1
+        ? seasons.first
+        : (selected == _allSeasons ? null : selected);
+    final String? scopedLabel = scopedSeason == null
+        ? null
+        : StremioText.seasonLabel(scopedSeason);
+    final bool showAllActions = seasons.length > 1;
+    final List<PopupMenuEntry<String>> items = <PopupMenuEntry<String>>[
+      if (scopedLabel != null) ...<PopupMenuEntry<String>>[
+        FushiPopupMenuItem<String>(
+          value: 'season_watched',
+          icon: FushiIcons.check,
+          label: StremioText.markSeasonWatched(scopedLabel),
+        ),
+        FushiPopupMenuItem<String>(
+          value: 'season_unwatched',
+          icon: FushiIcons.radioUnchecked,
+          label: StremioText.markSeasonUnwatched(scopedLabel),
+        ),
+      ],
+      if (showAllActions) ...<PopupMenuEntry<String>>[
+        FushiPopupMenuItem<String>(
+          value: 'all_watched',
+          icon: FushiIcons.checklist,
+          label: StremioText.markAllWatched,
+        ),
+        FushiPopupMenuItem<String>(
+          value: 'all_unwatched',
+          icon: FushiIcons.radioUnchecked,
+          label: StremioText.markAllUnwatched,
+        ),
+      ],
+    ];
+    if (items.isEmpty) return;
+    final String? choice = await showFushiMenu<String>(
+      context: context,
+      position: _menuPositionFor(anchorContext, null),
+      items: items,
+    );
+    if (choice == null || !mounted) return;
+    switch (choice) {
+      case 'season_watched':
+        await _runBatchWatched(
+          stremioBatchTargetsForScope(
+            _videos,
+            season: scopedSeason,
+            watched: true,
+            currentlyWatched: _watchedVideoIds,
+          ),
+          watched: true,
+        );
+      case 'season_unwatched':
+        await _runBatchWatched(
+          stremioBatchTargetsForScope(
+            _videos,
+            season: scopedSeason,
+            watched: false,
+            currentlyWatched: _watchedVideoIds,
+          ),
+          watched: false,
+        );
+      case 'all_watched':
+        await _runBatchWatched(
+          stremioBatchTargetsForScope(
+            _videos,
+            season: null,
+            watched: true,
+            currentlyWatched: _watchedVideoIds,
+          ),
+          watched: true,
+        );
+      case 'all_unwatched':
+        await _runBatchWatched(
+          stremioBatchTargetsForScope(
+            _videos,
+            season: null,
+            watched: false,
+            currentlyWatched: _watchedVideoIds,
+          ),
+          watched: false,
+        );
+    }
+  }
+
+  Future<void> _openEpisodeMenu(
+    BuildContext anchorContext,
+    StremioVideo video, {
+    Offset? globalPosition,
+  }) async {
+    if (_batchBusy || _watchedBusyIds.contains(video.id)) return;
+    final bool watched = _watchedVideoIds.contains(video.id);
+    final DateTime? rel = parseStremioReleaseDate(video.released);
+    final bool upcoming = isStremioEpisodeUpcoming(rel);
+    final StremioBatchTargets upTo = stremioBatchTargetsUpTo(
+      _videos,
+      video,
+      currentlyWatched: _watchedVideoIds,
+    );
+    final List<PopupMenuEntry<String>> items = <PopupMenuEntry<String>>[
+      if (!upcoming && upTo.videoIds.isNotEmpty)
+        FushiPopupMenuItem<String>(
+          value: 'up_to_here',
+          icon: FushiIcons.checklist,
+          label: StremioText.markWatchedUpToHere,
+        ),
+      FushiPopupMenuItem<String>(
+        value: 'toggle_watched',
+        icon: watched ? FushiIcons.radioUnchecked : FushiIcons.check,
+        label: watched ? StremioText.markUnwatched : StremioText.markWatched,
+      ),
+      FushiPopupMenuItem<String>(
+        value: 'sources',
+        icon: FushiIcons.playlist,
+        label: StremioText.sources,
+      ),
+    ];
+    final String? choice = await showFushiMenu<String>(
+      context: context,
+      position: _menuPositionFor(anchorContext, globalPosition),
+      items: items,
+    );
+    if (choice == null || !mounted) return;
+    switch (choice) {
+      case 'up_to_here':
+        await _runBatchWatched(upTo, watched: true);
+      case 'toggle_watched':
+        await _toggleEpisodeWatched(video, !watched);
+      case 'sources':
+        await _openPicker(video, allowAutoPick: false);
     }
   }
 
@@ -818,48 +1082,130 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
     final double top = FushiFloatingChromeInset.of(context) + 8;
     final List<StremioVideo> shown = _shownVideos;
     final List<int> seasons = _seasons;
-    return FushiEntranceScope(
-      child: CustomScrollView(
-        slivers: <Widget>[
-          SliverPadding(
-            padding: EdgeInsets.fromLTRB(16, top, 16, 0),
-            sliver: SliverList.list(
-              children: <Widget>[
-                FushiStaggeredEntrance(index: 0, child: _header(context)),
-                const SizedBox(height: 12),
-                FushiStaggeredEntrance(index: 1, child: _actions(context)),
-                const SizedBox(height: 12),
-                if (seasons.length > 1) _seasonStrip(seasons),
-              ],
-            ),
-          ),
-          if (_isMultiVideo || _episodeListPending)
-            SliverPadding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              sliver: SliverList.builder(
-                itemCount: shown.length,
-                itemBuilder: (BuildContext context, int i) =>
-                    _episodeCard(context, shown[i]),
+    final DateTime now = DateTime.now();
+    final String? activeResumeId = _activeResumeVideoId();
+    final int selected = _effectiveSeason;
+    final String scopeTitle = seasons.length == 1
+        ? StremioText.seasonLabel(seasons.first)
+        : (selected == _allSeasons
+              ? StremioText.episodes
+              : StremioText.seasonLabel(selected));
+    int releasedTotal = 0;
+    int watchedInScope = 0;
+    for (final StremioVideo v in shown) {
+      final bool upcoming = isStremioEpisodeUpcoming(
+        parseStremioReleaseDate(v.released),
+        now: now,
+      );
+      if (!upcoming) releasedTotal++;
+      if (_watchedVideoIds.contains(v.id)) watchedInScope++;
+    }
+    final int denominator = releasedTotal > 0 ? releasedTotal : shown.length;
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        final bool isLandscapeBucket = isStremioEpisodeWideLayout(
+          constraints.maxWidth,
+        );
+        final StremioEpisodeLayoutMode layoutMode = _episodeLayoutFor(
+          isLandscape: isLandscapeBucket,
+        );
+        final StremioEpisodeGridMetrics metrics =
+            computeStremioEpisodeGridMetrics(
+              context,
+              maxWidth: constraints.maxWidth,
+              layoutMode: layoutMode,
+            );
+        return FushiEntranceScope(
+          child: CustomScrollView(
+            slivers: <Widget>[
+              SliverPadding(
+                padding: EdgeInsets.fromLTRB(16, top, 16, 0),
+                sliver: SliverList.list(
+                  children: <Widget>[
+                    FushiStaggeredEntrance(index: 0, child: _header(context)),
+                    const SizedBox(height: 12),
+                    FushiStaggeredEntrance(index: 1, child: _actions(context)),
+                    const SizedBox(height: 12),
+                    if (seasons.length > 1) _seasonStrip(seasons),
+                    if (_isMultiVideo && shown.isNotEmpty)
+                      StremioSeasonSummaryBar(
+                        scopeTitle: scopeTitle,
+                        watchedCount: watchedInScope,
+                        totalCount: denominator,
+                        batchBusy: _batchBusy,
+                        layoutMode: layoutMode,
+                        onToggleLayout: () => _toggleEpisodeLayout(
+                          isLandscape: isLandscapeBucket,
+                        ),
+                        onOpenMenu: (BuildContext btnContext) =>
+                            unawaited(_openSeasonMenu(btnContext)),
+                      ),
+                  ],
+                ),
               ),
-            ),
-          if (_episodeListPending)
-            SliverPadding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              sliver: SliverToBoxAdapter(child: _pendingEpisodes(context)),
-            ),
-          const SliverToBoxAdapter(child: SizedBox(height: 96)),
-        ],
-      ),
+              if (_isMultiVideo || _episodeListPending)
+                buildStremioEpisodesSliver(
+                  context,
+                  item: _item,
+                  videos: shown,
+                  metrics: metrics,
+                  now: now,
+                  isWideList: isLandscapeBucket,
+                  watchedVideoIds: _watchedVideoIds,
+                  watchedBusyIds: _watchedBusyIds,
+                  batchBusy: _batchBusy,
+                  picking: _picking,
+                  activeResumeVideoId: activeResumeId,
+                  progressFractionFor: (String videoId) =>
+                      stremioProgressFraction(_entryFor(videoId)),
+                  onTapEpisode: (StremioVideo video) =>
+                      unawaited(_openPicker(video, allowAutoPick: true)),
+                  onOpenMenu:
+                      (
+                        BuildContext cardContext,
+                        StremioVideo video, {
+                        Offset? globalPosition,
+                      }) => unawaited(
+                        _openEpisodeMenu(
+                          cardContext,
+                          video,
+                          globalPosition: globalPosition,
+                        ),
+                      ),
+                ),
+              if (_episodeListPending)
+                SliverPadding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  sliver: SliverToBoxAdapter(child: _pendingEpisodes(context)),
+                ),
+              const SliverToBoxAdapter(child: SizedBox(height: 96)),
+            ],
+          ),
+        );
+      },
     );
+  }
+
+  String? _activeResumeVideoId() {
+    final LibraryEntry? resume = _resumeEntry;
+    if (resume == null) return null;
+    final String? vid = resume.videoId;
+    if (vid == null || _watchedVideoIds.contains(vid)) return null;
+    if (resume.positionMs <= kStremioResumeMinPositionMs) return null;
+    return vid;
   }
 
   Widget _header(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final String? releaseInfo = _item.releaseInfo?.trim();
+    final bool shortViewport = MediaQuery.sizeOf(context).height < 540;
+    final double headerHeight = shortViewport ? 176 : 240;
+    final double posterWidth = shortViewport ? 64 : 84;
+    final double posterHeight = shortViewport ? 96 : 126;
     return FushiCard(
       padding: EdgeInsets.zero,
       child: SizedBox(
-        height: 240,
+        height: headerHeight,
         child: Stack(
           fit: StackFit.expand,
           children: <Widget>[
@@ -885,14 +1231,14 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: <Widget>[
                   SizedBox(
-                    width: 84,
-                    height: 126,
+                    width: posterWidth,
+                    height: posterHeight,
                     child: ClipRRect(
                       borderRadius: BorderRadius.circular(12),
                       child: StremioNetworkImage(
                         url: _item.poster,
                         cacheWidth: 320,
-                        logicalWidth: 84,
+                        logicalWidth: posterWidth,
                         placeholder: const StremioImagePlaceholder(
                           icon: true,
                           elevated: true,
@@ -1082,82 +1428,944 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
       child: Text(StremioText.noEpisodes),
     );
   }
+}
 
-  Widget _episodeCard(BuildContext context, StremioVideo video) {
+/// Computed episode grid/list geometry for a given viewport constraint.
+final class StremioEpisodeGridMetrics {
+  const StremioEpisodeGridMetrics({
+    required this.useGrid,
+    required this.columns,
+    required this.gridGap,
+    required this.tileWidth,
+    required this.compact,
+    required this.mainAxisExtent,
+  });
+
+  final bool useGrid;
+  final int columns;
+  final double gridGap;
+  final double tileWidth;
+  final bool compact;
+  final double mainAxisExtent;
+}
+
+/// Shared episode layout calculation used by both the detail page and widget
+/// tests.
+StremioEpisodeGridMetrics computeStremioEpisodeGridMetrics(
+  BuildContext context, {
+  required double maxWidth,
+  required StremioEpisodeLayoutMode layoutMode,
+}) {
+  final double availableWidth = math.max(0.0, maxWidth - 32);
+  final bool useGrid = layoutMode == StremioEpisodeLayoutMode.grid;
+  final int columns = stremioEpisodeGridColumns(availableWidth);
+  final double gridGap = columns <= 2 ? 10 : 12;
+  final double tileWidth = useGrid
+      ? (availableWidth - gridGap * (columns - 1)) / columns
+      : availableWidth;
+  final bool compact = tileWidth < 210;
+  final double textScale = MediaQuery.textScalerOf(context).scale(1.0);
+  final double mainAxisExtent = stremioEpisodeGridMainAxisExtent(
+    tileWidth: tileWidth,
+    textScale: textScale,
+    compact: compact,
+  );
+  return StremioEpisodeGridMetrics(
+    useGrid: useGrid,
+    columns: columns,
+    gridGap: gridGap,
+    tileWidth: tileWidth,
+    compact: compact,
+    mainAxisExtent: mainAxisExtent,
+  );
+}
+
+/// Formats the episode display title (falls back to `Episode N` or series name).
+String stremioEpisodeTitle(MediaItem item, StremioVideo video) {
+  final String title = video.title.trim();
+  if (title.isNotEmpty) return title;
+  final int? episode = video.episode;
+  return episode == null ? item.name : '${StremioText.episodeNumber} $episode';
+}
+
+/// Formats the episode code (`S01E02` or `E02`), or null when unnumbered.
+String? stremioEpisodeCode(StremioVideo video) {
+  final int? season = video.season;
+  final int? episode = video.episode;
+  if (episode == null) return null;
+  final String e = 'E${episode.toString().padLeft(2, '0')}';
+  return season == null ? e : 'S${season.toString().padLeft(2, '0')}$e';
+}
+
+/// Builds the sliver of episodes for either Grid or List mode.
+Widget buildStremioEpisodesSliver(
+  BuildContext context, {
+  required MediaItem item,
+  required List<StremioVideo> videos,
+  required StremioEpisodeGridMetrics metrics,
+  required DateTime now,
+  required bool isWideList,
+  required Set<String> watchedVideoIds,
+  required Set<String> watchedBusyIds,
+  required bool batchBusy,
+  required bool picking,
+  required String? activeResumeVideoId,
+  required double? Function(String videoId) progressFractionFor,
+  required void Function(StremioVideo video) onTapEpisode,
+  required void Function(
+    BuildContext cardContext,
+    StremioVideo video, {
+    Offset? globalPosition,
+  })
+  onOpenMenu,
+}) {
+  return SliverPadding(
+    padding: const EdgeInsets.symmetric(horizontal: 16),
+    sliver: metrics.useGrid
+        ? SliverGrid.builder(
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: metrics.columns,
+              mainAxisSpacing: metrics.gridGap,
+              crossAxisSpacing: metrics.gridGap,
+              mainAxisExtent: metrics.mainAxisExtent,
+            ),
+            itemCount: videos.length,
+            itemBuilder: (BuildContext context, int i) {
+              final StremioVideo video = videos[i];
+              return StremioEpisodeGridCard(
+                item: item,
+                video: video,
+                tileWidth: metrics.tileWidth,
+                compact: metrics.compact,
+                now: now,
+                isResume: video.id == activeResumeVideoId,
+                watched: watchedVideoIds.contains(video.id),
+                busy: batchBusy || watchedBusyIds.contains(video.id),
+                picking: picking,
+                fraction: progressFractionFor(video.id),
+                onTap: () => onTapEpisode(video),
+                onOpenMenu:
+                    (BuildContext cardContext, {Offset? globalPosition}) =>
+                        onOpenMenu(
+                          cardContext,
+                          video,
+                          globalPosition: globalPosition,
+                        ),
+              );
+            },
+          )
+        : SliverList.builder(
+            itemCount: videos.length,
+            itemBuilder: (BuildContext context, int i) {
+              final StremioVideo video = videos[i];
+              return StremioEpisodeListCard(
+                item: item,
+                video: video,
+                wide: isWideList,
+                now: now,
+                isResume: video.id == activeResumeVideoId,
+                watched: watchedVideoIds.contains(video.id),
+                busy: batchBusy || watchedBusyIds.contains(video.id),
+                picking: picking,
+                fraction: progressFractionFor(video.id),
+                onTap: () => onTapEpisode(video),
+                onOpenMenu:
+                    (BuildContext cardContext, {Offset? globalPosition}) =>
+                        onOpenMenu(
+                          cardContext,
+                          video,
+                          globalPosition: globalPosition,
+                        ),
+              );
+            },
+          ),
+  );
+}
+
+/// Season summary row with progress count, layout toggle, and batch menu.
+///
+/// Layout only: uses theme tokens and [FushiIconButton] for both design systems.
+class StremioSeasonSummaryBar extends StatelessWidget {
+  const StremioSeasonSummaryBar({
+    super.key,
+    required this.scopeTitle,
+    required this.watchedCount,
+    required this.totalCount,
+    required this.batchBusy,
+    required this.layoutMode,
+    required this.onToggleLayout,
+    required this.onOpenMenu,
+  });
+
+  final String scopeTitle;
+  final int watchedCount;
+  final int totalCount;
+  final bool batchBusy;
+  final StremioEpisodeLayoutMode layoutMode;
+  final VoidCallback onToggleLayout;
+  final void Function(BuildContext btnContext) onOpenMenu;
+
+  @override
+  Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
-    final LibraryEntry? entry = _entryFor(video.id);
-    final bool watched = _watchedVideoIds.contains(video.id);
-    final bool busy = _watchedBusyIds.contains(video.id);
-    final double? fraction = stremioProgressFraction(entry);
-    final String? code = _episodeCode(video);
-    final int? number = video.episode;
+    final ColorScheme colors = theme.colorScheme;
+    final bool isGrid = layoutMode == StremioEpisodeLayoutMode.grid;
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
-      child: FushiCard(
-        onTap: _picking
-            ? null
-            : () => unawaited(_openPicker(video, allowAutoPick: true)),
-        padding: const EdgeInsets.all(12),
-        child: Row(
-          children: <Widget>[
-            SizedBox(
-              width: 40,
-              child: Text(
-                number == null ? '·' : '$number',
-                textAlign: TextAlign.center,
-                style: theme.textTheme.titleMedium,
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text(
-                    _episodeTitle(video),
-                    maxLines: 2,
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Row(
+              children: <Widget>[
+                Flexible(
+                  child: Text(
+                    scopeTitle,
+                    maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodyLarge,
+                    style: theme.textTheme.titleMedium,
                   ),
-                  if (code != null || watched)
-                    Text(
-                      <String>[
-                        if (code != null) code,
-                        if (watched) StremioText.watched,
-                      ].join(' · '),
-                      style: theme.textTheme.bodySmall,
-                    ),
-                  if (fraction != null) ...<Widget>[
-                    const SizedBox(height: 6),
-                    StremioProgressBar(fraction: fraction),
-                  ],
-                ],
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  StremioText.watchedProgress(watchedCount, totalCount),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          SizedBox(
+            width: 48,
+            height: 48,
+            child: Center(
+              child: FushiIconButton(
+                icon: isGrid ? FushiIcons.listView : FushiIcons.gridView,
+                tooltip: isGrid
+                    ? StremioText.switchToListView
+                    : StremioText.switchToGridView,
+                onTap: onToggleLayout,
               ),
             ),
-            const SizedBox(width: 4),
-            SizedBox(
-              width: 48,
-              height: 48,
-              child: Center(
-                child: FushiIconButton(
-                  icon: watched
-                      ? FushiIcons.filled(FushiIcons.check)
-                      : FushiIcons.radioUnchecked,
-                  tooltip: watched
-                      ? StremioText.markUnwatched
-                      : StremioText.markWatched,
-                  selected: watched,
-                  enabled: !busy,
-                  onTap: busy
-                      ? null
-                      : () => unawaited(_toggleEpisodeWatched(video, !watched)),
+          ),
+          if (batchBusy)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: SizedBox.square(
+                dimension: 18,
+                child: adaptiveIndicator(context: context, strokeWidth: 2),
+              ),
+            )
+          else
+            Builder(
+              builder: (BuildContext btnContext) => SizedBox(
+                width: 48,
+                height: 48,
+                child: Center(
+                  child: FushiIconButton(
+                    icon: FushiIcons.moreHoriz,
+                    tooltip: StremioText.moreActions,
+                    onTap: () => onOpenMenu(btnContext),
+                  ),
                 ),
               ),
             ),
-            const FushiIcon(FushiIcons.chevronRight),
+        ],
+      ),
+    );
+  }
+}
+
+/// Compact top-right circular watched badge over the episode thumbnail.
+///
+/// Layout only: uses active [ColorScheme] tokens under both design systems.
+class StremioWatchedBadge extends StatelessWidget {
+  const StremioWatchedBadge({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme cs = Theme.of(context).colorScheme;
+    return ExcludeSemantics(
+      child: Container(
+        padding: const EdgeInsets.all(4),
+        decoration: ShapeDecoration(
+          color: cs.secondaryContainer,
+          shape: CircleBorder(
+            side: BorderSide(
+              color: cs.surface.withValues(alpha: 0.78),
+              width: 1,
+            ),
+          ),
+          shadows: <BoxShadow>[
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.28),
+              blurRadius: 4,
+              offset: const Offset(0, 1),
+            ),
           ],
         ),
+        child: FushiIcon(
+          FushiIcons.check,
+          size: 14,
+          color: cs.onSecondaryContainer,
+        ),
       ),
+    );
+  }
+}
+
+/// 16:9 episode thumbnail with episode badge, watched badge, upcoming label,
+/// and progress bar.
+///
+/// Layout only: works under both design systems.
+class StremioEpisodeThumbnail extends StatelessWidget {
+  const StremioEpisodeThumbnail({
+    super.key,
+    required this.item,
+    required this.video,
+    required this.logicalWidth,
+    required this.upcoming,
+    required this.watched,
+    required this.fraction,
+    this.borderRadius,
+  });
+
+  final MediaItem item;
+  final StremioVideo video;
+  final double logicalWidth;
+  final bool upcoming;
+  final bool watched;
+  final double? fraction;
+  final BorderRadius? borderRadius;
+
+  @override
+  Widget build(BuildContext context) {
+    final String? badgeText = video.episode != null
+        ? '${video.episode}'
+        : stremioEpisodeCode(video);
+    final Widget art = AspectRatio(
+      aspectRatio: 16 / 9,
+      child: Stack(
+        fit: StackFit.expand,
+        children: <Widget>[
+          Opacity(
+            opacity: watched ? 0.68 : 1.0,
+            child: StremioNetworkImage(
+              url: video.thumbnail ?? item.background ?? item.poster,
+              cacheWidth: 480,
+              logicalWidth: logicalWidth,
+              placeholder: const StremioImagePlaceholder(
+                icon: true,
+                elevated: true,
+              ),
+            ),
+          ),
+          if (upcoming) ColoredBox(color: Colors.black.withValues(alpha: 0.44)),
+          if (badgeText != null)
+            Positioned(
+              left: 6,
+              top: 6,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.68),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 2,
+                  ),
+                  child: Text(
+                    badgeText,
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          if (watched)
+            const Positioned(right: 6, top: 6, child: StremioWatchedBadge()),
+          if (upcoming)
+            Positioned(
+              left: 6,
+              bottom: 6,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.72),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 2,
+                  ),
+                  child: Text(
+                    StremioText.upcoming,
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          if (!watched && fraction != null && fraction! > 0)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: StremioProgressBar(fraction: fraction!, onImage: true),
+            ),
+        ],
+      ),
+    );
+    if (borderRadius == null) return art;
+    return ClipRRect(borderRadius: borderRadius!, child: art);
+  }
+}
+
+/// Two-line episode metadata: factual code/date/runtime on line 1, and an
+/// untruncated dedicated status line (`Today` / `Tomorrow` / `In X days` /
+/// `Watched`) directly below so narrow cards never clip it.
+///
+/// Layout only: uses theme colors under both design systems.
+class StremioEpisodeMeta extends StatelessWidget {
+  const StremioEpisodeMeta({
+    super.key,
+    required this.video,
+    required this.watched,
+    required this.upcoming,
+    required this.released,
+    required this.now,
+    required this.secondaryColor,
+    this.useContainerForeground = false,
+  });
+
+  final StremioVideo video;
+  final bool watched;
+  final bool upcoming;
+  final DateTime? released;
+  final DateTime now;
+  final Color secondaryColor;
+  final bool useContainerForeground;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme colors = theme.colorScheme;
+    final String? code = stremioEpisodeCode(video);
+    final String? dateStr = released == null
+        ? null
+        : stremioFormatReleaseDate(released!);
+    final String? runtimeStr = stremioFormatRuntime(video.runtime);
+    final String baseMeta = <String>[
+      if (code != null) code,
+      if (dateStr != null) dateStr,
+      if (runtimeStr != null) runtimeStr,
+    ].join(' · ');
+    final String? statusText = upcoming && released != null
+        ? stremioUpcomingCountdown(released!, now: now)
+        : (watched ? StremioText.watched : null);
+    final Color statusColor = useContainerForeground
+        ? colors.onPrimaryContainer
+        : (upcoming ? colors.tertiary : colors.primary);
+    if (baseMeta.isEmpty && statusText == null) return const SizedBox.shrink();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        if (baseMeta.isNotEmpty)
+          Text(
+            baseMeta,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.bodySmall?.copyWith(color: secondaryColor),
+          ),
+        if (baseMeta.isNotEmpty && statusText != null)
+          const SizedBox(height: 2),
+        if (statusText != null)
+          Text(
+            statusText,
+            softWrap: true,
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: statusColor,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// Horizontal episode row card (portrait compact or wide landscape).
+///
+/// Uses [FushiCard] so it adapts to both M3E and Glass. Actions live in the
+/// long-press / secondary-tap context menu.
+class StremioEpisodeListCard extends StatelessWidget {
+  const StremioEpisodeListCard({
+    super.key,
+    required this.item,
+    required this.video,
+    required this.wide,
+    required this.now,
+    required this.isResume,
+    required this.watched,
+    required this.busy,
+    required this.picking,
+    required this.fraction,
+    required this.onTap,
+    required this.onOpenMenu,
+  });
+
+  final MediaItem item;
+  final StremioVideo video;
+  final bool wide;
+  final DateTime now;
+  final bool isResume;
+  final bool watched;
+  final bool busy;
+  final bool picking;
+  final double? fraction;
+  final VoidCallback onTap;
+  final void Function(BuildContext cardContext, {Offset? globalPosition})
+  onOpenMenu;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme colors = theme.colorScheme;
+    final bool glass = isGlassDesign(context);
+    final bool useContainerForeground = isResume && !glass;
+    final DateTime? released = parseStremioReleaseDate(video.released);
+    final bool upcoming = isStremioEpisodeUpcoming(released, now: now);
+    final String? overview = video.overview?.trim();
+    final Color? cardColor = isResume
+        ? (glass ? colors.surfaceContainerHigh : colors.primaryContainer)
+        : null;
+    final Color primaryText = useContainerForeground
+        ? colors.onPrimaryContainer
+        : colors.onSurface;
+    final Color secondaryText = useContainerForeground
+        ? colors.onPrimaryContainer.withValues(alpha: 0.78)
+        : colors.onSurfaceVariant;
+    final double dim = watched ? 0.68 : 1.0;
+    final double thumbWidth = wide ? 152 : 112;
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Builder(
+        builder: (BuildContext cardContext) => Semantics(
+          onLongPressHint: busy ? null : StremioText.moreActions,
+          child: GestureDetector(
+            onSecondaryTapUp: busy
+                ? null
+                : (TapUpDetails details) => onOpenMenu(
+                    cardContext,
+                    globalPosition: details.globalPosition,
+                  ),
+            child: FushiCard(
+              color: cardColor,
+              onTap: picking ? null : onTap,
+              onLongPress: busy ? null : () => onOpenMenu(cardContext),
+              padding: EdgeInsets.all(wide ? 12 : 10),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: <Widget>[
+                  SizedBox(
+                    width: thumbWidth,
+                    child: StremioEpisodeThumbnail(
+                      item: item,
+                      video: video,
+                      logicalWidth: thumbWidth,
+                      upcoming: upcoming,
+                      watched: watched,
+                      fraction: fraction,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Opacity(
+                      opacity: dim,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Text(
+                            stremioEpisodeTitle(item, video),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              color: primaryText,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          StremioEpisodeMeta(
+                            video: video,
+                            watched: watched,
+                            upcoming: upcoming,
+                            released: released,
+                            now: now,
+                            secondaryColor: secondaryText,
+                            useContainerForeground: useContainerForeground,
+                          ),
+                          if (overview != null &&
+                              overview.isNotEmpty) ...<Widget>[
+                            const SizedBox(height: 4),
+                            Text(
+                              overview,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: secondaryText,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Vertical grid episode card (compact 2-col or regular).
+///
+/// Uses [FushiCard] so it adapts to both M3E and Glass. Actions live in the
+/// long-press / secondary-tap context menu.
+class StremioEpisodeGridCard extends StatelessWidget {
+  const StremioEpisodeGridCard({
+    super.key,
+    required this.item,
+    required this.video,
+    required this.tileWidth,
+    required this.compact,
+    required this.now,
+    required this.isResume,
+    required this.watched,
+    required this.busy,
+    required this.picking,
+    required this.fraction,
+    required this.onTap,
+    required this.onOpenMenu,
+  });
+
+  final MediaItem item;
+  final StremioVideo video;
+  final double tileWidth;
+  final bool compact;
+  final DateTime now;
+  final bool isResume;
+  final bool watched;
+  final bool busy;
+  final bool picking;
+  final double? fraction;
+  final VoidCallback onTap;
+  final void Function(BuildContext cardContext, {Offset? globalPosition})
+  onOpenMenu;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme colors = theme.colorScheme;
+    final bool glass = isGlassDesign(context);
+    final bool useContainerForeground = isResume && !glass;
+    final DateTime? released = parseStremioReleaseDate(video.released);
+    final bool upcoming = isStremioEpisodeUpcoming(released, now: now);
+    final String? overview = video.overview?.trim();
+    final Color? cardColor = isResume
+        ? (glass ? colors.surfaceContainerHigh : colors.primaryContainer)
+        : null;
+    final Color primaryText = useContainerForeground
+        ? colors.onPrimaryContainer
+        : colors.onSurface;
+    final Color secondaryText = useContainerForeground
+        ? colors.onPrimaryContainer.withValues(alpha: 0.78)
+        : colors.onSurfaceVariant;
+    final double dim = watched ? 0.68 : 1.0;
+
+    return Builder(
+      builder: (BuildContext cardContext) => Semantics(
+        onLongPressHint: busy ? null : StremioText.moreActions,
+        child: GestureDetector(
+          onSecondaryTapUp: busy
+              ? null
+              : (TapUpDetails details) => onOpenMenu(
+                  cardContext,
+                  globalPosition: details.globalPosition,
+                ),
+          child: FushiCard(
+            color: cardColor,
+            padding: EdgeInsets.zero,
+            onTap: picking ? null : onTap,
+            onLongPress: busy ? null : () => onOpenMenu(cardContext),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                StremioEpisodeThumbnail(
+                  item: item,
+                  video: video,
+                  logicalWidth: tileWidth,
+                  upcoming: upcoming,
+                  watched: watched,
+                  fraction: fraction,
+                ),
+                Expanded(
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      compact ? 10 : 12,
+                      compact ? 8 : 10,
+                      compact ? 10 : 12,
+                      compact ? 8 : 10,
+                    ),
+                    child: Opacity(
+                      opacity: dim,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Text(
+                            stremioEpisodeTitle(item, video),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              color: primaryText,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          StremioEpisodeMeta(
+                            video: video,
+                            watched: watched,
+                            upcoming: upcoming,
+                            released: released,
+                            now: now,
+                            secondaryColor: secondaryText,
+                            useContainerForeground: useContainerForeground,
+                          ),
+                          if (overview != null &&
+                              overview.isNotEmpty) ...<Widget>[
+                            const SizedBox(height: 4),
+                            Expanded(
+                              child: Text(
+                                overview,
+                                maxLines: compact ? 1 : 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: secondaryText,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Self-contained episode list/grid view wired to [StremioPrefsStore] using the
+/// exact production layout rules of [StremioMediaDetailPage].
+///
+/// Exposed for widget tests so they exercise the real breakpoints, toggle,
+/// persistence, and movie suppression without mocking the native client.
+@visibleForTesting
+class StremioEpisodesLayoutView extends StatefulWidget {
+  const StremioEpisodesLayoutView({
+    super.key,
+    required this.item,
+    required this.videos,
+    required this.now,
+    this.scopeTitle = StremioText.episodes,
+    this.prefs,
+    this.watchedVideoIds = const <String>{},
+    this.activeResumeVideoId,
+    this.progressFractionFor,
+    this.onTapEpisode,
+    this.onOpenEpisodeMenu,
+    this.onOpenSeasonMenu,
+  });
+
+  final MediaItem item;
+  final List<StremioVideo> videos;
+  final DateTime now;
+  final String scopeTitle;
+  final StremioPrefsStore? prefs;
+  final Set<String> watchedVideoIds;
+  final String? activeResumeVideoId;
+  final double? Function(String videoId)? progressFractionFor;
+  final void Function(StremioVideo video)? onTapEpisode;
+  final void Function(
+    BuildContext cardContext,
+    StremioVideo video, {
+    Offset? globalPosition,
+  })?
+  onOpenEpisodeMenu;
+  final void Function(BuildContext btnContext)? onOpenSeasonMenu;
+
+  @override
+  State<StremioEpisodesLayoutView> createState() =>
+      _StremioEpisodesLayoutViewState();
+}
+
+class _StremioEpisodesLayoutViewState extends State<StremioEpisodesLayoutView> {
+  StremioEpisodeLayoutMode? _localPortrait;
+  StremioEpisodeLayoutMode? _localLandscape;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.prefs?.addListener(_onPrefsChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant StremioEpisodesLayoutView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.prefs, widget.prefs)) {
+      oldWidget.prefs?.removeListener(_onPrefsChanged);
+      widget.prefs?.addListener(_onPrefsChanged);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.prefs?.removeListener(_onPrefsChanged);
+    super.dispose();
+  }
+
+  void _onPrefsChanged() {
+    if (mounted) setState(() {});
+  }
+
+  StremioEpisodeLayoutMode _layoutFor({required bool isLandscape}) {
+    final StremioPrefsStore? prefs = widget.prefs;
+    if (prefs != null) return prefs.episodeLayoutFor(isLandscape: isLandscape);
+    final StremioEpisodeLayoutMode? local = isLandscape
+        ? _localLandscape
+        : _localPortrait;
+    if (local != null) return local;
+    return isLandscape
+        ? kStremioEpisodeLayoutLandscapeDefault
+        : kStremioEpisodeLayoutPortraitDefault;
+  }
+
+  void _toggleLayout({required bool isLandscape}) {
+    final StremioEpisodeLayoutMode current = _layoutFor(
+      isLandscape: isLandscape,
+    );
+    final StremioEpisodeLayoutMode next =
+        current == StremioEpisodeLayoutMode.grid
+        ? StremioEpisodeLayoutMode.list
+        : StremioEpisodeLayoutMode.grid;
+    final StremioPrefsStore? prefs = widget.prefs;
+    if (prefs != null) {
+      unawaited(prefs.setEpisodeLayout(isLandscape: isLandscape, mode: next));
+      return;
+    }
+    setState(() {
+      if (isLandscape) {
+        _localLandscape = next;
+      } else {
+        _localPortrait = next;
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final List<StremioVideo> videos = widget.videos;
+    final bool isMultiVideo = videos.length > 1;
+    int releasedTotal = 0;
+    int watchedInScope = 0;
+    for (final StremioVideo v in videos) {
+      final bool upcoming = isStremioEpisodeUpcoming(
+        parseStremioReleaseDate(v.released),
+        now: widget.now,
+      );
+      if (!upcoming) releasedTotal++;
+      if (widget.watchedVideoIds.contains(v.id)) watchedInScope++;
+    }
+    final int denominator = releasedTotal > 0 ? releasedTotal : videos.length;
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        final bool isLandscapeBucket = isStremioEpisodeWideLayout(
+          constraints.maxWidth,
+        );
+        final StremioEpisodeLayoutMode layoutMode = _layoutFor(
+          isLandscape: isLandscapeBucket,
+        );
+        final StremioEpisodeGridMetrics metrics =
+            computeStremioEpisodeGridMetrics(
+              context,
+              maxWidth: constraints.maxWidth,
+              layoutMode: layoutMode,
+            );
+        return CustomScrollView(
+          slivers: <Widget>[
+            if (isMultiVideo)
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                sliver: SliverToBoxAdapter(
+                  child: StremioSeasonSummaryBar(
+                    scopeTitle: widget.scopeTitle,
+                    watchedCount: watchedInScope,
+                    totalCount: denominator,
+                    batchBusy: false,
+                    layoutMode: layoutMode,
+                    onToggleLayout: () =>
+                        _toggleLayout(isLandscape: isLandscapeBucket),
+                    onOpenMenu: (BuildContext btnContext) =>
+                        widget.onOpenSeasonMenu?.call(btnContext),
+                  ),
+                ),
+              ),
+            if (isMultiVideo)
+              buildStremioEpisodesSliver(
+                context,
+                item: widget.item,
+                videos: videos,
+                metrics: metrics,
+                now: widget.now,
+                isWideList: isLandscapeBucket,
+                watchedVideoIds: widget.watchedVideoIds,
+                watchedBusyIds: const <String>{},
+                batchBusy: false,
+                picking: false,
+                activeResumeVideoId: widget.activeResumeVideoId,
+                progressFractionFor: (String videoId) =>
+                    widget.progressFractionFor?.call(videoId),
+                onTapEpisode: (StremioVideo video) =>
+                    widget.onTapEpisode?.call(video),
+                onOpenMenu:
+                    (
+                      BuildContext cardContext,
+                      StremioVideo video, {
+                      Offset? globalPosition,
+                    }) => widget.onOpenEpisodeMenu?.call(
+                      cardContext,
+                      video,
+                      globalPosition: globalPosition,
+                    ),
+              ),
+          ],
+        );
+      },
     );
   }
 }

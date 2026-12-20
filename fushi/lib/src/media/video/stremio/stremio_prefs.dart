@@ -32,8 +32,23 @@ const String kStremioAutoPickKey = 'stremio.auto_pick_last_provider.v1';
 /// `bool`, default [kStremioAutoSyncDefault].
 const String kStremioAutoSyncKey = 'stremio.auto_sync.v1';
 
+/// How episodes are arranged on a series detail page.
+enum StremioEpisodeLayoutMode { list, grid }
+
+/// `String` (`"list"` / `"grid"`), default [kStremioEpisodeLayoutPortraitDefault].
+const String kStremioEpisodeLayoutPortraitKey =
+    'stremio.episode_layout_portrait.v1';
+
+/// `String` (`"list"` / `"grid"`), default [kStremioEpisodeLayoutLandscapeDefault].
+const String kStremioEpisodeLayoutLandscapeKey =
+    'stremio.episode_layout_landscape.v1';
+
 const bool kStremioAutoPickDefault = true;
 const bool kStremioAutoSyncDefault = true;
+const StremioEpisodeLayoutMode kStremioEpisodeLayoutPortraitDefault =
+    StremioEpisodeLayoutMode.list;
+const StremioEpisodeLayoutMode kStremioEpisodeLayoutLandscapeDefault =
+    StremioEpisodeLayoutMode.grid;
 
 /// The Home section can never be hidden: it is the way back.
 const String kStremioHomeSectionId = 'home';
@@ -61,6 +76,8 @@ const List<String> kStremioPrefKeys = <String>[
   kStremioHiddenSectionsKey,
   kStremioAutoPickKey,
   kStremioAutoSyncKey,
+  kStremioEpisodeLayoutPortraitKey,
+  kStremioEpisodeLayoutLandscapeKey,
 ];
 
 /// A snapshot of every Stremio preference.
@@ -71,6 +88,8 @@ final class StremioPrefsData {
     this.hiddenSections = const <String>{},
     this.autoPickLastProvider = kStremioAutoPickDefault,
     this.autoSync = kStremioAutoSyncDefault,
+    this.episodeLayoutPortrait = kStremioEpisodeLayoutPortraitDefault,
+    this.episodeLayoutLandscape = kStremioEpisodeLayoutLandscapeDefault,
   });
 
   final Set<String> disabledAddons;
@@ -78,6 +97,8 @@ final class StremioPrefsData {
   final Set<String> hiddenSections;
   final bool autoPickLastProvider;
   final bool autoSync;
+  final StremioEpisodeLayoutMode episodeLayoutPortrait;
+  final StremioEpisodeLayoutMode episodeLayoutLandscape;
 }
 
 /// Decodes a stored identifier set. Tolerant: anything that is not a JSON list
@@ -140,6 +161,30 @@ bool decodeStremioBool(String? raw, {required bool fallback}) {
 
 String encodeStremioBool(bool value) => jsonEncode(value);
 
+/// Decodes a stored [StremioEpisodeLayoutMode]; [fallback] for missing or
+/// unreadable values.
+StremioEpisodeLayoutMode decodeStremioEpisodeLayoutMode(
+  String? raw, {
+  required StremioEpisodeLayoutMode fallback,
+}) {
+  if (raw == null || raw.isEmpty) return fallback;
+  try {
+    final Object? decoded = jsonDecode(raw);
+    if (decoded == StremioEpisodeLayoutMode.list.name) {
+      return StremioEpisodeLayoutMode.list;
+    }
+    if (decoded == StremioEpisodeLayoutMode.grid.name) {
+      return StremioEpisodeLayoutMode.grid;
+    }
+    return fallback;
+  } on FormatException {
+    return fallback;
+  }
+}
+
+String encodeStremioEpisodeLayoutMode(StremioEpisodeLayoutMode mode) =>
+    jsonEncode(mode.name);
+
 /// Decodes every preference from [raw] (key -> stored string, or null/absent).
 StremioPrefsData decodeStremioPrefs(Map<String, String?> raw) =>
     StremioPrefsData(
@@ -156,6 +201,14 @@ StremioPrefsData decodeStremioPrefs(Map<String, String?> raw) =>
         raw[kStremioAutoSyncKey],
         fallback: kStremioAutoSyncDefault,
       ),
+      episodeLayoutPortrait: decodeStremioEpisodeLayoutMode(
+        raw[kStremioEpisodeLayoutPortraitKey],
+        fallback: kStremioEpisodeLayoutPortraitDefault,
+      ),
+      episodeLayoutLandscape: decodeStremioEpisodeLayoutMode(
+        raw[kStremioEpisodeLayoutLandscapeKey],
+        fallback: kStremioEpisodeLayoutLandscapeDefault,
+      ),
     );
 
 /// Encodes [data] as key -> stored string, for every key in [kStremioPrefKeys].
@@ -168,6 +221,12 @@ Map<String, String> encodeStremioPrefs(StremioPrefsData data) =>
       ),
       kStremioAutoPickKey: encodeStremioBool(data.autoPickLastProvider),
       kStremioAutoSyncKey: encodeStremioBool(data.autoSync),
+      kStremioEpisodeLayoutPortraitKey: encodeStremioEpisodeLayoutMode(
+        data.episodeLayoutPortrait,
+      ),
+      kStremioEpisodeLayoutLandscapeKey: encodeStremioEpisodeLayoutMode(
+        data.episodeLayoutLandscape,
+      ),
     };
 
 /// Reads one stored preference (null when absent).
@@ -215,6 +274,14 @@ class StremioPrefsStore extends ChangeNotifier {
   Set<String> get hiddenSections => _data.hiddenSections;
   bool get autoPickLastProvider => _data.autoPickLastProvider;
   bool get autoSync => _data.autoSync;
+  StremioEpisodeLayoutMode get episodeLayoutPortrait =>
+      _data.episodeLayoutPortrait;
+  StremioEpisodeLayoutMode get episodeLayoutLandscape =>
+      _data.episodeLayoutLandscape;
+
+  /// Returns the preferred episode layout for the given orientation bucket.
+  StremioEpisodeLayoutMode episodeLayoutFor({required bool isLandscape}) =>
+      isLandscape ? _data.episodeLayoutLandscape : _data.episodeLayoutPortrait;
 
   /// Reads every preference. Unreadable storage keeps the defaults.
   Future<void> load() async {
@@ -291,18 +358,48 @@ class StremioPrefsStore extends ChangeNotifier {
     return _changed(kStremioAutoSyncKey, encodeStremioBool(value));
   }
 
+  Future<void> setEpisodeLayoutPortrait(StremioEpisodeLayoutMode mode) {
+    if (mode == _data.episodeLayoutPortrait) return Future<void>.value();
+    _data = _copy(episodeLayoutPortrait: mode);
+    return _changed(
+      kStremioEpisodeLayoutPortraitKey,
+      encodeStremioEpisodeLayoutMode(mode),
+    );
+  }
+
+  Future<void> setEpisodeLayoutLandscape(StremioEpisodeLayoutMode mode) {
+    if (mode == _data.episodeLayoutLandscape) return Future<void>.value();
+    _data = _copy(episodeLayoutLandscape: mode);
+    return _changed(
+      kStremioEpisodeLayoutLandscapeKey,
+      encodeStremioEpisodeLayoutMode(mode),
+    );
+  }
+
+  Future<void> setEpisodeLayout({
+    required bool isLandscape,
+    required StremioEpisodeLayoutMode mode,
+  }) => isLandscape
+      ? setEpisodeLayoutLandscape(mode)
+      : setEpisodeLayoutPortrait(mode);
+
   StremioPrefsData _copy({
     Set<String>? disabledAddons,
     Set<String>? hiddenCatalogs,
     Set<String>? hiddenSections,
     bool? autoPickLastProvider,
     bool? autoSync,
+    StremioEpisodeLayoutMode? episodeLayoutPortrait,
+    StremioEpisodeLayoutMode? episodeLayoutLandscape,
   }) => StremioPrefsData(
     disabledAddons: disabledAddons ?? _data.disabledAddons,
     hiddenCatalogs: hiddenCatalogs ?? _data.hiddenCatalogs,
     hiddenSections: hiddenSections ?? _data.hiddenSections,
     autoPickLastProvider: autoPickLastProvider ?? _data.autoPickLastProvider,
     autoSync: autoSync ?? _data.autoSync,
+    episodeLayoutPortrait: episodeLayoutPortrait ?? _data.episodeLayoutPortrait,
+    episodeLayoutLandscape:
+        episodeLayoutLandscape ?? _data.episodeLayoutLandscape,
   );
 
   Future<void> _setSet(

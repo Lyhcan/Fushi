@@ -737,6 +737,36 @@ final class StremioClient {
     return watchedSet;
   });
 
+  Future<Set<String>> markWatchedBatch(
+    MediaItem item, {
+    required List<String> videoIds,
+    required bool watched,
+  }) => _schedule('mark_watched', () async {
+    final response =
+        await _bridge.invoke({
+              'op': 'mark_watched',
+              'item': item._preview,
+              'videoIds': videoIds,
+              'watched': watched,
+              if (item.videos.isNotEmpty)
+                'videos': [for (final v in item.videos) v._summaryJson],
+            })
+            as _Json;
+    _sorted = null;
+    _entries[item.id] = LibraryEntry._(response['entry'] as _Json);
+    _pending = response['pending'] as List? ?? const [];
+    _pendingOps = response['pendingOps'] as List? ?? const [];
+    final watchedSet = Set<String>.unmodifiable(
+      (response['watchedVideos'] as List? ?? const []).whereType<String>(),
+    );
+    if (pendingSync) await _save();
+    if (_pending.isNotEmpty) {
+      _lastPush = DateTime.now();
+      await _updateLibrary('flush');
+    }
+    return watchedSet;
+  });
+
   Future<void> favorite(MediaItem item, bool enabled) =>
       _change(item, {'favorite': enabled}, true);
   Future<void> progress(

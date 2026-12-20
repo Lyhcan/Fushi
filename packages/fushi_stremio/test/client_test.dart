@@ -79,6 +79,8 @@ void main() {
           'title': 'Chapter',
           'thumbnail': 'https://img.example/ep7.jpg',
           'released': '2025-02-01T00:00:00Z',
+          'overview': 'Episode summary.',
+          'runtime': '51m',
         },
       ],
     });
@@ -87,6 +89,8 @@ void main() {
     expect(item.videos.single.episode, 7);
     expect(item.videos.single.thumbnail, 'https://img.example/ep7.jpg');
     expect(item.videos.single.released, '2025-02-01T00:00:00Z');
+    expect(item.videos.single.overview, 'Episode summary.');
+    expect(item.videos.single.runtime, '51m');
   });
   test('stream result and provider status hold diagnostics safely', () {
     const status = StremioProviderStatus(
@@ -319,6 +323,18 @@ void main() {
         watched: true,
       );
       expect(remark, {'demo_series:1:2'});
+      final batchMarked = await client.markWatchedBatch(
+        seriesItem,
+        videoIds: const ['demo_series:1:1', 'demo_series:1:2'],
+        watched: true,
+      );
+      expect(batchMarked, {'demo_series:1:1', 'demo_series:1:2'});
+      final batchUnmarked = await client.markWatchedBatch(
+        seriesItem,
+        videoIds: const ['demo_series:1:1', 'demo_series:1:2'],
+        watched: false,
+      );
+      expect(batchUnmarked, isEmpty);
       expect(v.record, isNull);
       final lookup = client.search('cancel-before-dispatch');
       client.cancel();

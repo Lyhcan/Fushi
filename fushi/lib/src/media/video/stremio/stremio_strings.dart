@@ -132,8 +132,44 @@ abstract final class StremioText {
   static const String unfavorite = 'Remove favorite';
   static const String noEpisodes = 'No episodes listed.';
   static const String watched = 'Watched';
+  static const String upcoming = 'Upcoming';
+  static const String today = 'Today';
+  static const String tomorrow = 'Tomorrow';
+  static String inDays(int days) => days == 1 ? tomorrow : 'In $days days';
+  static const String moreActions = 'More actions';
+  static const String switchToListView = 'Switch to list view';
+  static const String switchToGridView = 'Switch to grid view';
   static const String markWatched = 'Mark as watched';
   static const String markUnwatched = 'Mark as unwatched';
+  static const String markWatchedUpToHere = 'Mark watched up to here';
+  static String markSeasonWatched(String label) => 'Mark $label as watched';
+  static String markSeasonUnwatched(String label) => 'Mark $label as unwatched';
+  static const String markAllWatched = 'Mark all as watched';
+  static const String markAllUnwatched = 'Mark all as unwatched';
+  static String watchedProgress(int watched, int total) =>
+      '$watched / $total watched';
+  static const String confirmBatchWatchedTitle = 'Mark episodes as watched?';
+  static const String confirmBatchUnwatchedTitle =
+      'Mark episodes as unwatched?';
+  static const String confirmBatchConfirm = 'Confirm';
+  static String confirmBatchMessage(
+    int count, {
+    required bool watched,
+    int skippedUpcoming = 0,
+  }) {
+    final String action = watched ? 'watched' : 'unwatched';
+    final String noun = count == 1 ? 'episode' : 'episodes';
+    if (skippedUpcoming > 0) {
+      final String skippedNoun = skippedUpcoming == 1
+          ? 'unreleased episode'
+          : 'unreleased episodes';
+      return 'Mark $count $noun as $action? $skippedUpcoming $skippedNoun will be skipped.';
+    }
+    return 'Mark $count $noun as $action?';
+  }
+
+  static const String noReleasedEpisodesToMark =
+      'No released episodes to mark.';
   static const String detailsLoading = 'Loading details…';
   static const String detailsFailed = 'Could not load the details.';
   static const String season = 'Season';
