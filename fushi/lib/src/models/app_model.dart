@@ -8148,6 +8148,12 @@ class AppModel
   Future<void> setVideoRespectAssStyle(bool value) =>
       prefsRepo.setVideoRespectAssStyle(value);
 
+  /// 控制条显隐时字幕避让位置是否平滑过渡（默认 false = 立即切换）。
+  bool get videoSubtitleDodgeAnimated => prefsRepo.videoSubtitleDodgeAnimated;
+
+  Future<void> setVideoSubtitleDodgeAnimated(bool value) =>
+      prefsRepo.setVideoSubtitleDodgeAnimated(value);
+
   /// 视频 mpv 配置（JSON；见 VideoMpvConfig）。
   String get videoMpvConfig => prefsRepo.videoMpvConfig;
 

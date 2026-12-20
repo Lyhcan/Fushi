@@ -14646,6 +14646,8 @@
   "video_setting_subtitle_backfill_hint": "Ketika scrape selesai, video yang masih belum memiliki subtitle mendapat satu dari sumber online Anda yang dikonfigurasi. Tidak pernah mengganti subtitle yang sudah ada.",
   "video_setting_subtitle_bg_color": "Warna latar belakang",
   "video_setting_subtitle_bg_opacity": "Opasitas latar",
+  "video_setting_subtitle_dodge_animated": "Animate subtitle lift on controls",
+  "video_setting_subtitle_dodge_animated_hint": "Smoothly animate subtitles moving above the progress bar instead of snapping instantly",
   "video_setting_subtitle_drag_adjust": "Seret untuk menyesuaikan posisi",
   "video_setting_subtitle_font_hint": "Font untuk subtitel, dengan pratinjau Jepang langsung",
   "video_setting_subtitle_font_size": "Ukuran font",

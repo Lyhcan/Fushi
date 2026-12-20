@@ -14646,6 +14646,8 @@
   "video_setting_subtitle_backfill_hint": "스크랩이 완료되면, 아직 자막이 없는 동영상이 설정된 온라인 소스에서 자막을 가져옵니다. 기존 자막을 교체하지 않습니다.",
   "video_setting_subtitle_bg_color": "배경 색상",
   "video_setting_subtitle_bg_opacity": "배경 불투명도",
+  "video_setting_subtitle_dodge_animated": "Animate subtitle lift on controls",
+  "video_setting_subtitle_dodge_animated_hint": "Smoothly animate subtitles moving above the progress bar instead of snapping instantly",
   "video_setting_subtitle_drag_adjust": "드래그하여 위치 조정",
   "video_setting_subtitle_font_hint": "일본어 실시간 미리보기와 함께 자막용 글꼴을 설정합니다",
   "video_setting_subtitle_font_size": "글자 크기",

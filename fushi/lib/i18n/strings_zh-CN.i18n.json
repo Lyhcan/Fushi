@@ -14646,6 +14646,8 @@
   "video_setting_subtitle_backfill_hint": "刮削完成后，仍然没有字幕的视频会自动从已配置的在线字幕来源取一条。绝不覆盖已有字幕。",
   "video_setting_subtitle_bg_color": "背景颜色",
   "video_setting_subtitle_bg_opacity": "背景不透明度",
+  "video_setting_subtitle_dodge_animated": "控制条出现时平滑过渡字幕位置",
+  "video_setting_subtitle_dodge_animated_hint": "进度条显隐时字幕平滑滑动避让；关闭时立即切换位置",
   "video_setting_subtitle_drag_adjust": "拖拽调整位置",
   "video_setting_subtitle_font_hint": "字幕使用的字体，可实时预览日文效果",
   "video_setting_subtitle_font_size": "字号",

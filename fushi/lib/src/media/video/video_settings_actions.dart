@@ -409,6 +409,18 @@ Future<void> setVideoRespectAssStyleDual(
   }
 }
 
+Future<void> setVideoSubtitleDodgeAnimatedDual(
+  SettingsContext context,
+  bool value,
+) async {
+  final VideoQuickSettingsHost? host = videoQuickSettingsHostOf(context);
+  if (host?.onSubtitleDodgeAnimatedChanged != null) {
+    await host!.onSubtitleDodgeAnimatedChanged!(value);
+  } else {
+    await context.appModel.setVideoSubtitleDodgeAnimated(value);
+  }
+}
+
 Future<void> setYoutubeQualityTargetHeightDual(
   SettingsContext context,
   int height,

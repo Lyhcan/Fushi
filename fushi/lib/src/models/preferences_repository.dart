@@ -3538,6 +3538,15 @@ class PreferencesRepository extends ChangeNotifier
     notifyListeners();
   }
 
+  /// 控制条显隐时字幕避让位置是否平滑过渡（默认 false = 立即切换）。
+  bool get videoSubtitleDodgeAnimated =>
+      getPref('video_subtitle_dodge_animated', defaultValue: false) as bool;
+
+  Future<void> setVideoSubtitleDodgeAnimated(bool value) async {
+    await setPref('video_subtitle_dodge_animated', value);
+    notifyListeners();
+  }
+
   /// 主 / 副字幕轨默认语言偏好原文（反馈 Fz9HXThdSW）。空串 = 不表态（旧行为）。
   String get videoSubtitlePreferredLanguages =>
       getPref('video_subtitle_preferred_languages', defaultValue: '') as String;

@@ -144,6 +144,7 @@ class Video extends StatefulWidget {
 class VideoState extends State<Video> with WidgetsBindingObserver {
   late final _contextNotifier = DisposeSafeNotifier<BuildContext?>(null);
   late ValueNotifier<VideoViewParameters> videoViewParametersNotifier;
+  ValueNotifier<VideoViewParameters>? _ownedVideoViewParametersNotifier;
   late bool _disposeNotifiers;
   final _subtitleViewKey = GlobalKey<SubtitleViewState>();
   final _wakelock = Wakelock();
@@ -209,29 +210,44 @@ class VideoState extends State<Video> with WidgetsBindingObserver {
 
   @override
   void didChangeDependencies() {
-    videoViewParametersNotifier =
-        media_kit_video_controls.VideoStateInheritedWidget.maybeOf(
-              context,
-            )?.videoViewParametersNotifier ??
-            ValueNotifier<VideoViewParameters>(
-              VideoViewParameters(
-                width: widget.width,
-                height: widget.height,
-                fit: widget.fit,
-                fill: widget.fill,
-                alignment: widget.alignment,
-                aspectRatio: widget.aspectRatio,
-                filterQuality: widget.filterQuality,
-                controls: widget.controls,
-                subtitleViewConfiguration: widget.subtitleViewConfiguration,
-                focusNode: widget.focusNode,
-              ),
-            );
-    _disposeNotifiers =
-        media_kit_video_controls.VideoStateInheritedWidget.maybeOf(
-              context,
-            )?.disposeNotifiers ??
-            true;
+    final inherited = media_kit_video_controls.VideoStateInheritedWidget.maybeOf(
+      context,
+    );
+    if (inherited != null) {
+      final owned = _ownedVideoViewParametersNotifier;
+      if (owned != null && !identical(owned, inherited.videoViewParametersNotifier)) {
+        owned.dispose();
+        _ownedVideoViewParametersNotifier = null;
+      }
+      videoViewParametersNotifier = inherited.videoViewParametersNotifier;
+      _disposeNotifiers = inherited.disposeNotifiers;
+    } else {
+      final existing = _ownedVideoViewParametersNotifier;
+      if (existing != null) {
+        if (existing.value.fit != widget.fit) {
+          existing.value = existing.value.copyWith(fit: widget.fit);
+        }
+        videoViewParametersNotifier = existing;
+      } else {
+        final created = ValueNotifier<VideoViewParameters>(
+          VideoViewParameters(
+            width: widget.width,
+            height: widget.height,
+            fit: widget.fit,
+            fill: widget.fill,
+            alignment: widget.alignment,
+            aspectRatio: widget.aspectRatio,
+            filterQuality: widget.filterQuality,
+            controls: widget.controls,
+            subtitleViewConfiguration: widget.subtitleViewConfiguration,
+            focusNode: widget.focusNode,
+          ),
+        );
+        _ownedVideoViewParametersNotifier = created;
+        videoViewParametersNotifier = created;
+      }
+      _disposeNotifiers = true;
+    }
     super.didChangeDependencies();
   }
 
@@ -271,6 +287,7 @@ class VideoState extends State<Video> with WidgetsBindingObserver {
 
     if (newParams != currentParams) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
         videoViewParametersNotifier.value = newParams;
       });
     }
@@ -358,9 +375,18 @@ class VideoState extends State<Video> with WidgetsBindingObserver {
       subscription.cancel();
     }
     if (_disposeNotifiers) {
+      final owned = _ownedVideoViewParametersNotifier;
+      if (identical(owned, videoViewParametersNotifier)) {
+        _ownedVideoViewParametersNotifier = null;
+      }
       videoViewParametersNotifier.dispose();
       _contextNotifier.dispose();
       VideoStateInheritedWidgetContextNotifierState.fallback.remove(this);
+    }
+    final remainingOwned = _ownedVideoViewParametersNotifier;
+    if (remainingOwned != null) {
+      remainingOwned.dispose();
+      _ownedVideoViewParametersNotifier = null;
     }
 
     super.dispose();

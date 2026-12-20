@@ -28,6 +28,8 @@ import 'package:fushi/src/media/video/video_subtitle_obscure_mode.dart';
 import 'package:fushi/src/media/video/video_subtitle_style.dart';
 import 'package:fushi/src/media/video/video_simultaneous_cues.dart'
     show subtitleAuthoredVerticalFraction;
+import 'package:fushi/src/utils/components/fushi_motion_tokens.dart'
+    show fushiMotionEnabled;
 import 'package:fushi/src/utils/components/glass/fushi_icon.dart';
 import 'package:fushi_audio/fushi_audio.dart';
 import 'package:fushi/src/lookup/hover_lookup_modifier.dart';
@@ -617,6 +619,7 @@ class VideoSubtitleOverlay extends StatefulWidget {
     this.controlsVisible,
     this.controlsBottomReserve = kVideoControlsBottomReserve,
     this.controlsTopReserve = kVideoControlsTopReserve,
+    this.controlsReserveAnimationDuration = Duration.zero,
     this.fontFamily,
     this.contentLanguage,
     this.respectAssStyle = false,
@@ -847,6 +850,10 @@ class VideoSubtitleOverlay extends StatefulWidget {
   /// [kVideoControlsTopReserve]=56（桌面顶栏贴 y=0、约一个按钮行高），视频页显式传入按平台
   /// 真实几何加总 + 随界面缩放的值（`videoSubtitleControlsTopReserve`）。
   final double controlsTopReserve;
+
+  /// 控制条显隐时字幕避让位置过渡时长；默认 [Duration.zero]（立即切换，不播动画）。
+  /// 传入正时长（且系统/应用动效开启）时用 [AnimatedPadding] 平滑滑动。
+  final Duration controlsReserveAnimationDuration;
 
   /// 字幕字体。传 null 时走平台默认；视频页传 app-wide reader custom font。
   final String? fontFamily;
@@ -4040,20 +4047,28 @@ class _VideoSubtitleOverlayState extends State<VideoSubtitleOverlay>
     }
     return ValueListenableBuilder<bool>(
       valueListenable: visible,
-      builder: (BuildContext _, bool controlsVisible, Widget? padded) {
+      builder: (BuildContext context, bool controlsVisible, Widget? padded) {
+        final EdgeInsets padding = _paddingFor(
+          anchor,
+          controlsVisible,
+          scaledMarginV,
+          scaledMarginL,
+          scaledMarginR,
+          isSecondary: isSecondary,
+          rawMarginV: rawMarginV,
+        );
+        final Duration effectiveDuration =
+            widget.controlsReserveAnimationDuration > Duration.zero &&
+                fushiMotionEnabled(context)
+            ? widget.controlsReserveAnimationDuration
+            : Duration.zero;
+        if (effectiveDuration == Duration.zero) {
+          return Padding(padding: padding, child: padded);
+        }
         return AnimatedPadding(
-          // 与 media_kit 控制条淡入淡出同量级（~200ms），字幕上顶/落回跟随控制条显隐。
-          duration: const Duration(milliseconds: 200),
+          duration: effectiveDuration,
           curve: Curves.easeOut,
-          padding: _paddingFor(
-            anchor,
-            controlsVisible,
-            scaledMarginV,
-            scaledMarginL,
-            scaledMarginR,
-            isSecondary: isSecondary,
-            rawMarginV: rawMarginV,
-          ),
+          padding: padding,
           child: padded,
         );
       },

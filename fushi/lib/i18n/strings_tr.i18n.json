@@ -14646,6 +14646,8 @@
   "video_setting_subtitle_backfill_hint": "Tarama bittiğinde, hâlâ altyazısı olmayan videolar yapılandırılmış çevrimiçi kaynaklarınızdan altyazı alır. Mevcut altyazıları asla değiştirmez.",
   "video_setting_subtitle_bg_color": "Arka plan rengi",
   "video_setting_subtitle_bg_opacity": "Arka plan matlığı",
+  "video_setting_subtitle_dodge_animated": "Animate subtitle lift on controls",
+  "video_setting_subtitle_dodge_animated_hint": "Smoothly animate subtitles moving above the progress bar instead of snapping instantly",
   "video_setting_subtitle_drag_adjust": "Sürükleyerek konumu ayarla",
   "video_setting_subtitle_font_hint": "Altyazılar için yazı tipi, canlı Japonca önizlemeyle",
   "video_setting_subtitle_font_size": "Yazı boyutu",

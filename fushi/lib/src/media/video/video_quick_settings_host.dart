@@ -63,6 +63,7 @@ class VideoQuickSettingsHost extends VideoSettingsHost {
     this.onSubtitleObscureRevealChanged,
     this.onSecondarySubtitleObscureRevealChanged,
     this.onRespectAssStyleChanged,
+    this.onSubtitleDodgeAnimatedChanged,
     required this.onAsbConfigChanged,
     required this.onMpvConfigChanged,
     this.onLuaScriptsChanged,
@@ -187,6 +188,7 @@ class VideoQuickSettingsHost extends VideoSettingsHost {
   final Future<void> Function(bool value)?
   onSecondarySubtitleObscureRevealChanged;
   final Future<void> Function(bool value)? onRespectAssStyleChanged;
+  final Future<void> Function(bool value)? onSubtitleDodgeAnimatedChanged;
 
   // ── 手势/播放行为 JSON pref（页面持久化 + 即时生效）──────────────────────
   final Future<void> Function(VideoAsbplayerConfig config) onAsbConfigChanged;

@@ -1401,6 +1401,8 @@ const Set<String> kKnownPreferenceKeys = <String>{
   'video_subtitle_auto_upload_to_host',
   'video_subtitle_backfill_after_scrape',
   'video_subtitle_blur',
+  // bool（默认 false）：控制条显隐时字幕避让位置是否做 200ms 平滑过渡；关 = 立即切换。
+  'video_subtitle_dodge_animated',
   'video_subtitle_list_auto_scroll',
   // string（默认 all）：字幕列表上次打开的页签（VideoSubtitleListFilter.name，
   // all / favorites），下次打开恢复（反馈 xlzGuK5YmD）。

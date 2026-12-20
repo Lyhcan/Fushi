@@ -14646,6 +14646,8 @@
   "video_setting_subtitle_backfill_hint": "Wanneer een scrape klaar is, krijgen video's die nog geen ondertitel hebben er een van je geconfigureerde online bronnen. Vervangt nooit een bestaande ondertitel.",
   "video_setting_subtitle_bg_color": "Achtergrondkleur",
   "video_setting_subtitle_bg_opacity": "Dekking achtergrond",
+  "video_setting_subtitle_dodge_animated": "Animate subtitle lift on controls",
+  "video_setting_subtitle_dodge_animated_hint": "Smoothly animate subtitles moving above the progress bar instead of snapping instantly",
   "video_setting_subtitle_drag_adjust": "Sleep om positie aan te passen",
   "video_setting_subtitle_font_hint": "Lettertype voor ondertitels, met een live Japans voorbeeld",
   "video_setting_subtitle_font_size": "Tekengrootte",

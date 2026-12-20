@@ -139,10 +139,7 @@ void main() {
     }
   });
 
-  test('视频页显式传入按平台真实几何 + 随缩放的 reserve（BUG-238，不回退裸常量 56）', () {
-    // 根因守卫：overlay 默认 controlsBottomReserve = 常量 56，既不随缩放、又 < 默认基线
-    // 75，移动端 max(75,56)=75 把字幕留在被抬高的进度条下面被遮（用户报「只动一点点」）。
-    // 视频页必须显式传入按真实控制条几何加总的 reserve（移动 ≈140×缩放 > 75）才真正抬升。
+  test('视频页显式传入按平台真实绘制上缘 + 随缩放的 reserve（不退回裸常量 56 或 40dp 透明热区）', () {
     expect(
       RegExp(
         r'controlsBottomReserve:\s*_subtitleControlsBottomReserve\(\)',
@@ -150,7 +147,6 @@ void main() {
       isTrue,
       reason: 'overlay 必须接上视频页计算的真实几何 reserve，否则回退裸常量 56 被遮',
     );
-    // 计算函数由真实控制条 getter 加总（均已 ×_videoUiScale），故随界面缩放。
     final int fn = src.indexOf('double _subtitleControlsBottomReserve()');
     expect(
       fn,
@@ -164,29 +160,35 @@ void main() {
       contains('videoSubtitleControlsReserve('),
       reason: 'reserve 应经纯函数 videoSubtitleControlsReserve 按几何加总（页面/测试同源）',
     );
-    for (final String getter in <String>[
+    for (final String token in <String>[
+      '_controlsDensity.showBottomButtonBar',
+      '_controlsDensity.showSeekBar',
+      '_appleInlineSeekLane',
       '_videoButtonBarHeight',
-      '_videoSeekBarButtonGap',
-      // BUG-901：移动 reserve 抬到「进度条**触摸热区**上缘 + 呼吸间距」——热区含可见轨道
-      // 上方那段透明可点 seek 区，字幕命中区要整体清出它才不与 seek 重叠误触。
-      // BUG-1224：必须取**当前平台 theme 真实生效**的热区高（桌面 36 不随缩放 / 移动
-      // 40×缩放），退回裸 `_videoSeekBarContainerHeight` 会在桌面用移动端的值算热区上缘。
-      '_activeSeekBarContainerHeight',
-      // BUG-1224：桌面进度条被下压骑按钮行上沿，热区上缘 = 按钮行高 − 下压量 + 热区高；
-      // 漏掉这项就退回「只让一个按钮行高」、字幕重新压住热区上缘 20px 带。
-      '_activeSeekBarButtonBarOverlap',
-      '_videoSubtitleSeekBarBreathingGap',
-      // Apple 底栏胶囊抬升后，移动端离底基线经 _videoGeometryBottomBaseline
-      // （= _videoBottomChromeBaseline + 抬升，见下方断言）。
       '_videoGeometryBottomBaseline',
       '_videoBottomSystemInset()',
+      '_videoSeekBarTrackCenter',
+      'videoM3eSeekTrackVisualExtentAboveCenter',
+      '_videoAppleSeekBarActiveHeightBase',
+      '_videoSeekBarTrackHeight',
+      '_videoSubtitleSeekBarBreathingGap',
     ]) {
       expect(
         body,
-        contains(getter),
-        reason: 'reserve 必须由真实控制条几何项 $getter 加总（随缩放、盖过移动进度条）',
+        contains(token),
+        reason: 'reserve 必须由真实绘制上缘几何项 $token 构成（含 M3E 竖直手柄/密度刻度/章节刻度）',
       );
     }
+    expect(
+      body,
+      isNot(contains('_activeSeekBarContainerHeight')),
+      reason: 'reserve 不得再把进度条上方 40dp 透明触摸热区算进来（否则把字幕顶到画面中部）',
+    );
+    expect(
+      body,
+      isNot(contains('_videoSeekBarContainerHeight')),
+      reason: 'reserve 不得再使用透明热区容器高 _videoSeekBarContainerHeight',
+    );
     expect(
       RegExp(
         r'double get _videoGeometryBottomBaseline =>\s*'
@@ -198,19 +200,36 @@ void main() {
     expect(
       body,
       contains('_isDesktopVideoControls'),
-      reason: 'reserve 应按平台分桌面/移动几何（桌面只让一个按钮行，移动让进度条热区上缘）',
-    );
-    // BUG-901 防回退：reserve 计算不应再只用**可见轨道高**（那会让字幕落进轨道上方那段
-    // 透明 seek 命中区、与进度条在同一竞技场误触）。撤回成
-    // `seekBarTrackHeight: _videoSeekBarTrackHeight` → 本条红。
-    expect(
-      body,
-      isNot(contains('_videoSeekBarTrackHeight')),
-      reason:
-          'reserve 不应再只用可见轨道高 _videoSeekBarTrackHeight'
-          '（字幕落进进度条透明热区、点击挨太近误触，BUG-901 改用触摸热区全高）',
+      reason: 'reserve 应按平台分桌面/移动底栏顶缘几何',
     );
   });
+
+  test(
+    '字幕避让默认立即切换（Duration.zero），可由 videoSubtitleDodgeAnimated 开启 200ms 动画',
+    () {
+      expect(
+        src,
+        contains('controlsReserveAnimationDuration:'),
+        reason:
+            '视频页必须将动画开关接到 VideoSubtitleOverlay.controlsReserveAnimationDuration',
+      );
+      expect(
+        src,
+        contains('appModel.videoSubtitleDodgeAnimated'),
+        reason: '避让动画时长必须由偏好 appModel.videoSubtitleDodgeAnimated 驱动',
+      );
+      expect(
+        overlaySrc,
+        contains('this.controlsReserveAnimationDuration = Duration.zero'),
+        reason: 'VideoSubtitleOverlay 默认应为 Duration.zero（立即切换位置）',
+      );
+      expect(
+        overlaySrc,
+        contains('fushiMotionEnabled(context)'),
+        reason: '开启平滑过渡时仍须尊重系统/应用减少动态效果设置',
+      );
+    },
+  );
 
   test('BUG-1224：桌面 theme 与字幕避让读同一份进度条几何，fork 下压量不再是写死常量', () {
     // 根因：桌面 seek bar 的透明触摸热区高 seekBarContainerHeight（36），又被

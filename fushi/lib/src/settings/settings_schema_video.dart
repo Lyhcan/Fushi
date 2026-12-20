@@ -2669,6 +2669,21 @@ SettingsDestination buildVideoSubtitleDestination() {
               )?.onEnterSubtitleDragAdjust?.call();
             },
           ),
+          SettingsSwitchItem(
+            id: 'video.subtitle.dodge_animated',
+            title: t.video_setting_subtitle_dodge_animated,
+            subtitle: t.video_setting_subtitle_dodge_animated_hint,
+            icon: Icons.animation_outlined,
+            video: VideoPlacement(
+              group: VideoGroup.subtitle,
+              order: 149,
+              section: t.video_setting_subtitle_appearance,
+            ),
+            value: (SettingsContext settingsContext) =>
+                settingsContext.appModel.videoSubtitleDodgeAnimated,
+            onChanged: setVideoSubtitleDodgeAnimatedDual,
+            defaultValue: false,
+          ),
         ],
       ),
       SettingsSection(

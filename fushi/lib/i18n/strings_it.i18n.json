@@ -14646,6 +14646,8 @@
   "video_setting_subtitle_backfill_hint": "Quando uno scrape finisce, i video che non hanno ancora sottotitoli ne ricevono uno dalle fonti online configurate. Non sostituisce mai un sottotitolo esistente.",
   "video_setting_subtitle_bg_color": "Colore sfondo",
   "video_setting_subtitle_bg_opacity": "Opacità sfondo",
+  "video_setting_subtitle_dodge_animated": "Animate subtitle lift on controls",
+  "video_setting_subtitle_dodge_animated_hint": "Smoothly animate subtitles moving above the progress bar instead of snapping instantly",
   "video_setting_subtitle_drag_adjust": "Trascina per regolare la posizione",
   "video_setting_subtitle_font_hint": "Font per i sottotitoli, con anteprima giapponese in tempo reale",
   "video_setting_subtitle_font_size": "Dimensione carattere",

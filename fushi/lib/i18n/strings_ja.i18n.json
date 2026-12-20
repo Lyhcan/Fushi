@@ -14646,6 +14646,8 @@
   "video_setting_subtitle_backfill_hint": "スクレイプ完了時に字幕がまだない動画は、設定済みのオンラインソースから字幕を取得します。既存の字幕は置き換えません。",
   "video_setting_subtitle_bg_color": "背景色",
   "video_setting_subtitle_bg_opacity": "背景の不透明度",
+  "video_setting_subtitle_dodge_animated": "Animate subtitle lift on controls",
+  "video_setting_subtitle_dodge_animated_hint": "Smoothly animate subtitles moving above the progress bar instead of snapping instantly",
   "video_setting_subtitle_drag_adjust": "ドラッグで位置を調整",
   "video_setting_subtitle_font_hint": "字幕用のフォント。日本語のライブプレビュー付き",
   "video_setting_subtitle_font_size": "文字サイズ",

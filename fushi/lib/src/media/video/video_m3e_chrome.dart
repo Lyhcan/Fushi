@@ -1019,6 +1019,20 @@ double videoM3eSeekTrackCenterFromBottom({
   return containerHeight - containerHeight * (alignment.y + 1) / 2;
 }
 
+/// Maximum painted extent above [centerY] in [VideoM3eSeekTrack] (single source
+/// of truth shared with subtitle reserve calculation):
+/// - wavy track peak (playing, `a=0, amp=1`): `1.5*s + 3*s = 4.5*s`
+/// - floating lane pill (`a=1`): `8*s`
+/// - vertical white handle (`a=1`, active): `11*s`
+/// - subtitle density vertical ticks above the wave including `StrokeCap.round`
+///   (`1.5*s + 3*s + 3*s + 3.5*s + max(1.0, 1.2*s)/2 = 11.0*s + max(0.5, 0.6*s)`).
+///
+/// `max(12.0 * scale, 11.0 * scale + 0.5)` cleanly covers every painted pixel
+/// above the track center at all scales, without adding the invisible 40dp
+/// touch-container height.
+double videoM3eSeekTrackVisualExtentAboveCenter(double scale) =>
+    math.max(12.0 * scale, 11.0 * scale + 0.5);
+
 /// MD3 Expressive 进度条轨道（fork `seekBarTrackBuilder` 的产物，填满进度条热区）。
 ///
 /// - 已播段：播放中是流动的正弦波（振幅 3、波长 32，随界面缩放），暂停 / 拖动时

@@ -815,6 +815,10 @@ extension _VideoLayout on _VideoFushiPageState {
                                       // 右上角菜单），整体下移到顶栏下方 → UI 赢重叠、不被字幕盖住。
                                       controlsTopReserve:
                                           _subtitleControlsTopReserve(),
+                                      controlsReserveAnimationDuration:
+                                          appModel.videoSubtitleDodgeAnimated
+                                          ? const Duration(milliseconds: 200)
+                                          : Duration.zero,
                                       fontFamily: appModel.subtitleFontFamily,
                                       // TODO-1105：尊重 .ass 自带样式（字体/主色/描边/阴影）。开关默认开；
                                       // 关时 overlay 全走上面的统一样式，外观与历史像素级一致。

@@ -37,80 +37,41 @@ const double kVideoControlsBottomReserve = _kButtonBarHeight;
 /// 一个按钮行高（桌面顶栏贴 y=0、无系统 inset），移动端由页面按真实几何加总覆盖。
 const double kVideoControlsTopReserve = _kButtonBarHeight;
 
-/// 控制条可见时字幕要让出的「进度条上缘距视频底边的高度」（逻辑像素），由真实控制条
-/// 几何加总而成，并随界面缩放（`uiScale`）放大（BUG-238）。
+/// 控制条可见时字幕要让出的「进度条**真实可见上缘**距视频底边的高度」（逻辑像素），
+/// 由真实绘制几何计算并随界面缩放与密度档同步。
 ///
-/// 背景（BUG-226/228 的失效区间）：避让用 `max(bottomPadding, reserve)`（取下限，
-/// 非加法——加法会把高位字幕顶飞，BUG-226），但旧 reserve 是**常量** 56：
-/// - 不随界面缩放（放大界面后控制条变高、reserve 不变 → 盖不住）；
-/// - 桌面进度条骑按钮行上沿（约一个按钮行高）56 够用，但**移动端**进度条被抬到
-///   `底部留白 + 按钮行 + 间距 + 进度条热区` 之上，上缘 ≈ 140px，远高于默认基线 75，
-///   `max(75, 56)=75` 把字幕留在进度条**下面**被遮（用户报「只动了一点点」=实际 0）。
+/// 与旧版区别：
+/// - 旧版（BUG-901 / BUG-1224）把进度条上方 ~30dp 的**透明**可点热区容器全高也算进避让，
+///   导致控制条打开时字幕被过度顶到画面中部（角色脸上）、与进度条之间出现一大段空白。
+/// - 现在只让出控制条**真正画出来的上缘**：底部按钮行顶缘（[bottomBarTop]）与进度条
+///   可见上缘（[seekBarTrackCenter] + [seekBarVisualExtentAboveCenter]，涵盖波浪线、
+///   竖直手柄、字幕密度小竖线、章节刻度）二者取最大值，再加上呼吸间距
+///   [subtitleBreathingGap]。
+/// - mini 档既无底栏也无进度条时返回 0；内嵌进度条（[seekBarInlineInButtonBar]，如
+///   Apple 桌面方案 C）只让出底栏高度 + 呼吸间距。
 ///
-/// 故 reserve 必须 = 进度条上缘真实高度（按平台几何加总）×缩放，且 > 默认基线 75 才能
-/// 让取下限真正抬升字幕盖过进度条。本函数把这套几何收敛成纯函数（页面与测试同源调用）：
-/// - 桌面：进度条骑按钮行上沿（再被下压 [seekBarBottomButtonBarOverlap]）→ reserve =
-///   `[buttonBarHeight] − overlap + [seekBarContainerHeight] + [subtitleBreathingGap]`
-///   （= 触摸热区上缘 + 呼吸，BUG-1224；旧版只让一个按钮行高 = 压住热区上半截误触）。
-///   仍守 BUG-228「不抬过整条按钮行 + 离底 margin（旧 98）」：scale=1.0 时为 84 < 98；
-/// - 移动：进度条整体被抬到按钮行上方 → reserve = [bottomChromeBaseline] + 系统底部
-///   inset + [buttonBarHeight] + [seekBarButtonGap] + **进度条触摸热区全高**
-///   [seekBarContainerHeight] + 字幕呼吸间距 [subtitleBreathingGap]（= 进度条**触摸热区
-///   上缘** + 一点点呼吸距离，字幕命中区整体骑在进度条整段可点区上方）。
+/// 叠加语义仍在 [VideoSubtitleOverlay._paddingFor] 里保持 `max(bottomBase, reserve)`：
+/// 用户字幕本来就高于本值时**零位移**；`\pos` / `\move` 绝对定位字幕不参与避让。
 ///
-/// BUG-901（字幕点击与进度条点击挨太近 / 误触）——推翻 TODO-568 的取舍：TODO-568 当初为
-/// 消「字幕顶飞」把移动 reserve 从触摸热区全高改成**可见轨道高** [seekBarTrackHeight] +
-/// 呼吸，让字幕底缘骑在可见进度条上方一点点。但 media_kit `MaterialSeekBar` 把可见轨道放在
-/// 触摸热区容器底缘（`Alignment.bottomCenter`），容器上方 ~35×缩放 全是**透明但可点**的
-/// seek 命中区。字幕只避让可见轨道 → 字幕命中区（含逐字符兜底扩边）落进那段透明热区里，与
-/// 进度条 seek 命中区在同一手势竞技场重叠，手指差几像素就把字幕点误判成 seek、seek 误判成
-/// 字幕（用户报「点字幕/点进度条太容易点错」）。
-///
-/// 修正：移动 reserve 改回用**触摸热区全高** [seekBarContainerHeight]（进度条真正的可点
-/// 目标，非只可见轨道）+ 呼吸间距，让字幕命中区整体清出进度条整段 seek 命中区、两者不再
-/// 重叠。代价是控制条可见时字幕比可见轨道高出约一个热区高（用户明确要求「让他们远一点」，
-/// 这段离底距离正是要的分隔；控制条会自动隐藏、字幕随即落回用户基线）。若真机上此分隔过大，
-/// 收窄 `_videoSeekBarContainerHeight`（进度条可点热区）或 [subtitleBreathingGap] 即可，
-/// 但不能退回只让可见轨道高——那会重新让两命中区重叠（本 bug 根因）。
-///
-/// BUG-1224（桌面同源缺口）：BUG-901 只修了移动分支，桌面分支仍 `return buttonBarHeight`
-/// ——那是**可见轨道**所在高度，不是进度条**可点热区**的上缘。桌面 seek bar 的透明命中容器
-/// 高 `seekBarContainerHeight`（fork 默认 36），且被 `Transform.translate` 向下压
-/// [seekBarBottomButtonBarOverlap]（默认 16）骑到按钮行上沿，于是热区实际占
-/// `[buttonBarHeight - overlap, buttonBarHeight - overlap + containerHeight]`——**上缘比
-/// 按钮行高再高 20px**。字幕底缘停在 `buttonBarHeight` 就恰好压住这段热区的上半截，而字幕层
-/// 在 Stack 上层且对 glyph 命中主动吸收指针（`_GlyphPriorityHitTest`，BUG-838），指针根本
-/// 到不了 seek 的裸 `Listener` → 用户点进度条上缘那条带 = 弹查词、seek 被吞（悬停缩略图
-/// 预览却照常出现，因为 hover 走 non-opaque MouseRegion 不被吸收，「看得见能点、点下去
-/// 却是查词」）。故桌面分支与移动分支同一口径：让出**热区上缘** + 呼吸间距。
-///
-/// 几何项均来自 `video_fushi_page.dart` 的同名控制条 getter（已 ×uiScale）；本函数不再
-/// 二次乘 uiScale，由调用方传入已缩放值，避免双重缩放。[bottomChromeBaseline] 是不随
-/// 缩放的离底基线常量（与页面 `_videoBottomChromeBaseline` 一致），故在此显式加上而非
-/// 乘缩放。[seekBarContainerHeight] / [seekBarBottomButtonBarOverlap] 必须传**当前平台
-/// 控制主题真实生效**的值（两套 theme 取值不同，见页面 `_activeSeekBarContainerHeight`）。
+/// 所有入参均为**最终生效值**（已 ×uiScale ×densityScale），本函数不二次缩放。
 double videoSubtitleControlsReserve({
-  required bool isDesktop,
-  required double buttonBarHeight,
-  required double seekBarButtonGap,
-  required double seekBarContainerHeight,
-  required double seekBarBottomButtonBarOverlap,
+  required bool showBottomButtonBar,
+  required bool showSeekBar,
+  required bool seekBarInlineInButtonBar,
+  required double bottomBarTop,
+  required double seekBarTrackCenter,
+  required double seekBarVisualExtentAboveCenter,
   required double subtitleBreathingGap,
-  required double bottomChromeBaseline,
-  required double bottomSystemInset,
 }) {
-  // 进度条**触摸热区下缘**离视频底边的高度：桌面 seek bar 直接骑按钮行上沿（再下压
-  // overlap），移动端被 `seekBarMargin.bottom` 整体抬到按钮行上方。这是两平台唯一真正的
-  // 布局差异；差异之上的安全不变量（字幕必须清出整段热区）无分支、两平台同一条。
-  final double hotzoneBottom = isDesktop
-      ? buttonBarHeight - seekBarBottomButtonBarOverlap
-      : bottomChromeBaseline +
-            bottomSystemInset +
-            buttonBarHeight +
-            seekBarButtonGap;
-  // 热区上缘 + 呼吸间距：字幕命中区整体骑在进度条整段可点区上方，不与 seek 命中区重叠
-  // （BUG-901 移动 / BUG-1224 桌面）。
-  return hotzoneBottom + seekBarContainerHeight + subtitleBreathingGap;
+  if (!showBottomButtonBar && !showSeekBar) return 0;
+  double visualTop = showBottomButtonBar ? bottomBarTop : 0;
+  if (showSeekBar && !seekBarInlineInButtonBar) {
+    visualTop = math.max(
+      visualTop,
+      seekBarTrackCenter + seekBarVisualExtentAboveCenter,
+    );
+  }
+  return visualTop + subtitleBreathingGap;
 }
 
 /// 控制条可见时**顶部锚字幕**要让出的「顶栏下缘距视频顶边的高度」（逻辑像素），与

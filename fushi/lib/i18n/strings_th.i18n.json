@@ -14646,6 +14646,8 @@
   "video_setting_subtitle_backfill_hint": "เมื่อการสแกนเสร็จสิ้น วิดีโอที่ยังไม่มีคำบรรยายจะได้รับคำบรรยายจากแหล่งออนไลน์ที่คุณตั้งค่าไว้ ไม่แทนที่คำบรรยายที่มีอยู่",
   "video_setting_subtitle_bg_color": "สีพื้นหลัง",
   "video_setting_subtitle_bg_opacity": "ความทึบของพื้นหลัง",
+  "video_setting_subtitle_dodge_animated": "Animate subtitle lift on controls",
+  "video_setting_subtitle_dodge_animated_hint": "Smoothly animate subtitles moving above the progress bar instead of snapping instantly",
   "video_setting_subtitle_drag_adjust": "ลากเพื่อปรับตำแหน่ง",
   "video_setting_subtitle_font_hint": "ฟอนต์สำหรับคำบรรยาย พร้อมตัวอย่างภาษาญี่ปุ่นสด",
   "video_setting_subtitle_font_size": "ขนาดตัวอักษร",

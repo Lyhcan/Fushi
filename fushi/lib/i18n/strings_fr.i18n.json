@@ -14646,6 +14646,8 @@
   "video_setting_subtitle_backfill_hint": "Quand une récupération se termine, les vidéos sans sous-titre en obtiennent un depuis vos sources en ligne configurées. Ne remplace jamais un sous-titre existant.",
   "video_setting_subtitle_bg_color": "Couleur d'arrière-plan",
   "video_setting_subtitle_bg_opacity": "Opacité du fond",
+  "video_setting_subtitle_dodge_animated": "Animate subtitle lift on controls",
+  "video_setting_subtitle_dodge_animated_hint": "Smoothly animate subtitles moving above the progress bar instead of snapping instantly",
   "video_setting_subtitle_drag_adjust": "Glisser pour ajuster la position",
   "video_setting_subtitle_font_hint": "Police des sous-titres, avec aperçu japonais en direct",
   "video_setting_subtitle_font_size": "Taille de police",

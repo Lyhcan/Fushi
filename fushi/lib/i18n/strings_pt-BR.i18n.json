@@ -14646,6 +14646,8 @@
   "video_setting_subtitle_backfill_hint": "Quando uma busca de metadados termina, vídeos que ainda não têm legenda recebem uma das suas fontes online configuradas. Nunca substitui uma legenda existente.",
   "video_setting_subtitle_bg_color": "Cor de fundo",
   "video_setting_subtitle_bg_opacity": "Opacidade do fundo",
+  "video_setting_subtitle_dodge_animated": "Animar elevação da legenda com controles",
+  "video_setting_subtitle_dodge_animated_hint": "Anima suavemente a legenda subindo acima da barra de progresso em vez de mudar instantaneamente",
   "video_setting_subtitle_drag_adjust": "Arrastar para ajustar posição",
   "video_setting_subtitle_font_hint": "Fonte das legendas, com pré-visualização em japonês ao vivo",
   "video_setting_subtitle_font_size": "Tamanho da fonte",

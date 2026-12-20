@@ -960,4 +960,90 @@ void main() {
       },
     );
   });
+
+  group('Etapa 1.3: subtitle dodge instant default vs animated 200ms', () {
+    const double kBoxPadBottom = 6;
+    double gapFromBottom(WidgetTester tester) {
+      final Rect overlayRect = tester.getRect(
+        find.byType(VideoSubtitleOverlay),
+      );
+      final Rect charRect = tester.getRect(find.text('A').first);
+      return overlayRect.bottom - charRect.bottom;
+    }
+
+    testWidgets('already above reserve -> 0 dp vertical movement', (
+      tester,
+    ) async {
+      final ValueNotifier<bool> visible = ValueNotifier<bool>(false);
+      addTearDown(visible.dispose);
+      final VideoPlayerController c = _controllerWithCue('A');
+      await _pump(
+        tester,
+        VideoSubtitleOverlay(
+          controller: c,
+          bottomPadding: 150,
+          controlsBottomReserve: 110,
+          controlsVisible: visible,
+        ),
+      );
+      await tester.pump();
+      final double hiddenGap = gapFromBottom(tester);
+      visible.value = true;
+      await tester.pump();
+      final double visibleGap = gapFromBottom(tester);
+      expect(visibleGap, closeTo(hiddenGap, 0.001));
+    });
+
+    testWidgets(
+      'default Duration.zero snaps immediately without AnimatedPadding',
+      (tester) async {
+        final ValueNotifier<bool> visible = ValueNotifier<bool>(false);
+        addTearDown(visible.dispose);
+        final VideoPlayerController c = _controllerWithCue('A');
+        await _pump(
+          tester,
+          VideoSubtitleOverlay(
+            controller: c,
+            bottomPadding: 40,
+            controlsBottomReserve: 110,
+            controlsVisible: visible,
+          ),
+        );
+        await tester.pump();
+        expect(find.byType(AnimatedPadding), findsNothing);
+        visible.value = true;
+        await tester.pump();
+        expect(gapFromBottom(tester), closeTo(110 + kBoxPadBottom, 0.5));
+      },
+    );
+
+    testWidgets(
+      '200ms duration uses AnimatedPadding and transitions smoothly',
+      (tester) async {
+        final ValueNotifier<bool> visible = ValueNotifier<bool>(false);
+        addTearDown(visible.dispose);
+        final VideoPlayerController c = _controllerWithCue('A');
+        await _pump(
+          tester,
+          VideoSubtitleOverlay(
+            controller: c,
+            bottomPadding: 40,
+            controlsBottomReserve: 110,
+            controlsReserveAnimationDuration: const Duration(milliseconds: 200),
+            controlsVisible: visible,
+          ),
+        );
+        await tester.pump();
+        expect(find.byType(AnimatedPadding), findsOneWidget);
+        visible.value = true;
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final double midGap = gapFromBottom(tester);
+        expect(midGap, greaterThan(40 + kBoxPadBottom));
+        expect(midGap, lessThan(110 + kBoxPadBottom));
+        await tester.pumpAndSettle();
+        expect(gapFromBottom(tester), closeTo(110 + kBoxPadBottom, 0.5));
+      },
+    );
+  });
 }

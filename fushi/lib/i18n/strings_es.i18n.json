@@ -14646,6 +14646,8 @@
   "video_setting_subtitle_backfill_hint": "Cuando la obtención de metadatos termina, los vídeos que aún no tienen subtítulo obtienen uno de sus fuentes en línea configuradas. Nunca reemplaza un subtítulo existente.",
   "video_setting_subtitle_bg_color": "Color de fondo",
   "video_setting_subtitle_bg_opacity": "Opacidad del fondo",
+  "video_setting_subtitle_dodge_animated": "Animate subtitle lift on controls",
+  "video_setting_subtitle_dodge_animated_hint": "Smoothly animate subtitles moving above the progress bar instead of snapping instantly",
   "video_setting_subtitle_drag_adjust": "Arrastrar para ajustar posición",
   "video_setting_subtitle_font_hint": "Fuente de los subtítulos, con vista previa en japonés en tiempo real",
   "video_setting_subtitle_font_size": "Tamaño de fuente",

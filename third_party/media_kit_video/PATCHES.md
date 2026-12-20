@@ -1091,3 +1091,26 @@ by leaf, and the fork fades its own leaves (scrims, seek bar) through
 
 Guard: `fushi/test/utils/components/glass/fushi_glass_presence_test.dart`
 (the Fushi-side fade); the fork default path is unchanged.
+
+## Etapa 1.3: preserve `VideoViewParameters` notifier & ignore transient `<= 1` Android resizes
+
+`lib/src/video/video_texture.dart` and
+`lib/src/video_controller/android_video_controller/real.dart`.
+
+- `VideoState.didChangeDependencies()` previously allocated a brand-new
+  `ValueNotifier<VideoViewParameters>` on every dependency change / reparenting
+  when no `VideoStateInheritedWidget` was present, leaking the old notifier and
+  racing with `didUpdateWidget`'s post-frame callback. Fork tracks
+  `_ownedVideoViewParametersNotifier`, reuses it across dependency changes and
+  `GlobalKey` reparenting while keeping `fit` synchronized with `widget.fit`,
+  guards `didUpdateWidget`'s post-frame write with `if (!mounted) return;`, and
+  cleanly disposes the owned notifier in `dispose()` (and when switching to an
+  inherited notifier) without ever disposing a shared/inherited notifier.
+- `AndroidVideoController` `'VideoOutput.Resize'` handler routes through
+  `resolveAndroidVideoResizeRect(currentRect, incomingRect)` so transient
+  degenerate (`<= 1`) sizes emitted during Android surface recreation on
+  minimize/resume cannot overwrite an already-valid video rect, while real
+  resolution/aspect-ratio changes (e.g. `1920x1080` -> `1920x800`) continue to
+  apply normally.
+
+Guard: `fushi/test/media/video/video_texture_reparent_and_resize_test.dart`.

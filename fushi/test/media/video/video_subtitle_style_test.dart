@@ -1,5 +1,7 @@
+import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fushi/src/media/video/video_m3e_chrome.dart';
 import 'package:fushi/src/media/video/video_subtitle_style.dart';
 
 void main() {
@@ -263,169 +265,133 @@ void main() {
     });
   });
 
-  group('videoSubtitleControlsReserve 按平台真实几何 + 随缩放（BUG-238 / BUG-901）', () {
-    // 视频页控制条几何基线（×1.0）：与 video_fushi_page.dart 同名常量保持一致。
+  group('videoSubtitleControlsReserve 按真实绘制上缘 + 随缩放（含手柄/密度刻度/章节刻度）', () {
     const double buttonBarBase = 56;
     const double seekGapBase = 8;
-    // BUG-901：移动 reserve 抬到「进度条**触摸热区**上缘 + 呼吸间距」——热区含可见轨道
-    // 上方那段透明可点 seek 区，字幕命中区要整体清出它才不与 seek 重叠误触（推翻 TODO-568
-    // 只让可见轨道高 5 的取舍）。
-    const double seekContainerBase =
-        40; // 触摸热区全高（_videoSeekBarContainerHeightBase，TODO-971 收窄到 40）。
-    const double breathingBase =
-        8; // 字幕呼吸间距（_videoSubtitleSeekBarBreathingBase）。
-    const double chromeBaseline = 24; // 不随缩放的离底基线常量。
-    // BUG-1224：桌面控制条的进度条几何与移动端不同——热区高恒 36（fork 默认，不随缩放，
-    // 页面 _videoDesktopSeekBarContainerHeight），且被 Transform.translate 下压 16 骑到
-    // 按钮行上沿（_videoDesktopSeekBarButtonBarOverlap / fork 主题字段
-    // seekBarBottomButtonBarOverlap）。
-    const double desktopSeekContainer = 36;
-    const double desktopSeekOverlap = 16;
+    const double breathingBase = 8;
+    const double mobileFloatingBaseline = 16; // baseline 8 + floatingLift 8
+    const double oldTouchContainerBase = 40;
 
-    double mobileReserve(double scale) => videoSubtitleControlsReserve(
-      isDesktop: false,
-      buttonBarHeight: buttonBarBase * scale,
-      seekBarButtonGap: seekGapBase * scale,
-      seekBarContainerHeight: seekContainerBase * scale,
-      // 移动端进度条被整体抬到按钮行上方、不下压，故无重叠量。
-      seekBarBottomButtonBarOverlap: 0,
-      subtitleBreathingGap: breathingBase * scale,
-      bottomChromeBaseline: chromeBaseline,
-      bottomSystemInset: 0,
-    );
-    double desktopReserve(double scale) => videoSubtitleControlsReserve(
-      isDesktop: true,
-      buttonBarHeight: buttonBarBase * scale,
-      seekBarButtonGap: seekGapBase * scale,
-      seekBarContainerHeight: desktopSeekContainer,
-      seekBarBottomButtonBarOverlap: desktopSeekOverlap,
-      subtitleBreathingGap: breathingBase * scale,
-      bottomChromeBaseline: chromeBaseline,
-      bottomSystemInset: 0,
-    );
+    double m3eMobileTrackCenter(double scale, {double inset = 0}) =>
+        mobileFloatingBaseline +
+        inset +
+        (buttonBarBase + seekGapBase) * scale +
+        videoM3eSeekTrackCenterFromBottom(
+          containerHeight: oldTouchContainerBase * scale,
+          scale: scale,
+          alignment: Alignment.bottomCenter,
+        );
 
-    // 移动端进度条触摸热区**上缘**离底高（= reserve 减去呼吸间距）：字幕命中区必须清出它
-    // 才不与 seek 命中区重叠。scale=1.0：24 + 56 + 8 + 40 = 128。
-    double seekHotzoneTop(double scale) =>
-        chromeBaseline +
-        (buttonBarBase + seekGapBase + seekContainerBase) * scale;
-
-    // 桌面进度条触摸热区**上缘**离底高（BUG-1224）：热区下缘 = 按钮行高 − 下压量，
-    // 上缘再加热区全高。scale=1.0：56 − 16 + 36 = 76（比按钮行高 56 还高出 20）。
-    double desktopSeekHotzoneTop(double scale) =>
-        buttonBarBase * scale - desktopSeekOverlap + desktopSeekContainer;
-
-    test('移动端 reserve = 进度条触摸热区上缘 + 呼吸间距，字幕命中区整体清出 seek 命中区（BUG-901）', () {
-      // 根因守卫：只让**可见轨道高** 5 的旧取舍（TODO-568）让 reserve 只抬到可见轨道上缘，
-      // 字幕命中区落进轨道上方那段透明但可点的 seek 热区里，两命中区在同一手势竞技场重叠、
-      // 手指差几像素就误触。改用**触摸热区全高** 40：字幕底缘骑在整段可点区上方一点点。
-      // scale=1.0：24 + 56 + 8 + 40 + 8 = 136。
-      expect(mobileReserve(1.0), closeTo(136, 0.001));
-      // 核心不变量：reserve 必须 ≥ 进度条触摸热区上缘（清出整段 seek 命中区），差值 = 呼吸。
-      expect(
-        mobileReserve(1.0),
-        greaterThanOrEqualTo(seekHotzoneTop(1.0)),
-        reason: '字幕底缘必须骑在进度条触摸热区上缘之上，否则命中区与 seek 重叠误触（BUG-901）',
+    double m3eMobileReserve(double scale, {double inset = 0}) {
+      final double bottomBarTop =
+          mobileFloatingBaseline + inset + buttonBarBase * scale;
+      final double trackCenter = m3eMobileTrackCenter(scale, inset: inset);
+      final double chapterTickHalf = (5 + 8) * scale / 2;
+      final double extent = math.max(
+        videoM3eSeekTrackVisualExtentAboveCenter(scale),
+        chapterTickHalf,
       );
-      expect(
-        mobileReserve(1.0) - seekHotzoneTop(1.0),
-        closeTo(breathingBase, 0.001),
-        reason: 'reserve 应恰为热区上缘 + 一个呼吸间距',
+      return videoSubtitleControlsReserve(
+        showBottomButtonBar: true,
+        showSeekBar: true,
+        seekBarInlineInButtonBar: false,
+        bottomBarTop: bottomBarTop,
+        seekBarTrackCenter: trackCenter,
+        seekBarVisualExtentAboveCenter: extent,
+        subtitleBreathingGap: breathingBase * scale,
       );
+    }
+
+    test('M3E 移动端 reserve 恰好高于真实绘制上缘（波浪/手柄/密度刻度/章节刻度）+ 呼吸间距', () {
+      for (final double s in <double>[0.75, 1.0, 1.25, 2.0]) {
+        final double center = m3eMobileTrackCenter(s);
+        final double wavePeak = center + 4.5 * s;
+        final double activeHandleTop = center + 11.0 * s;
+        final double cueTickTop =
+            center + 11.0 * s + math.max(1.0, 1.2 * s) / 2;
+        final double chapterTickTop = center + (5 + 8) * s / 2;
+        final double paintedTop = <double>[
+          wavePeak,
+          activeHandleTop,
+          cueTickTop,
+          chapterTickTop,
+        ].reduce(math.max);
+        final double reserve = m3eMobileReserve(s);
+        final double oldHotzoneReserve =
+            mobileFloatingBaseline +
+            (buttonBarBase +
+                    seekGapBase +
+                    oldTouchContainerBase +
+                    breathingBase) *
+                s;
+
+        expect(
+          reserve,
+          greaterThanOrEqualTo(paintedTop + breathingBase * s),
+          reason: 'scale=$s 时字幕必须清出波浪/白手柄/密度竖线/章节刻度真实上缘再加呼吸间距',
+        );
+        expect(
+          reserve,
+          lessThan(oldHotzoneReserve),
+          reason: 'scale=$s 时不得再叠加 40dp 透明热区（避免把字幕顶到画面中部）',
+        );
+      }
+      // scale=1.0 精确值：16 + 56 + 8 + 10 = 90（中线），90 + 12 + 8 = 110（旧值 128）。
+      expect(m3eMobileReserve(1.0), closeTo(110, 0.001));
+    });
+
+    test('系统底部 inset 计入移动端 reserve', () {
       expect(
-        mobileReserve(1.0),
-        greaterThan(VideoSubtitleStyle.defaults.bottomPadding),
-        reason: '移动 reserve 必须 > 默认基线 75，否则 max 不抬升、字幕被进度条遮',
-      );
-      // BUG-901 防回退：撤回成只让**可见轨道高** 5（= 24+56+8+5+8 = 101，落进热区）→ 本条红。
-      const double trackOnlyReserve = 24 + 56 + 8 + 5 + 8; // 101，旧 TODO-568 值。
-      expect(
-        mobileReserve(1.0),
-        greaterThan(trackOnlyReserve),
-        reason: '不应退回只让可见轨道高（101）——那让字幕命中区落进进度条透明热区、误触（BUG-901）',
+        m3eMobileReserve(1.0, inset: 48),
+        closeTo(m3eMobileReserve(1.0) + 48, 0.001),
       );
     });
 
-    test('系统底部 inset 计入移动 reserve（导航条唤回时进度条随之上移）', () {
-      // 唤回手势导航条时进度条整体上移，字幕避让也要跟着抬高。
-      expect(mobileReserve(1.0) + 48, closeTo(136 + 48, 0.001));
-      final double withInset = videoSubtitleControlsReserve(
-        isDesktop: false,
-        buttonBarHeight: buttonBarBase,
-        seekBarButtonGap: seekGapBase,
-        seekBarContainerHeight: seekContainerBase,
-        seekBarBottomButtonBarOverlap: 0,
-        subtitleBreathingGap: breathingBase,
-        bottomChromeBaseline: chromeBaseline,
-        bottomSystemInset: 48,
+    test('M3E 桌面端、Apple 内嵌进度条、仅底栏、mini 档几何正确', () {
+      final double desktopReserve = videoSubtitleControlsReserve(
+        showBottomButtonBar: true,
+        showSeekBar: true,
+        seekBarInlineInButtonBar: false,
+        bottomBarTop: 16 + 56,
+        seekBarTrackCenter: 16 + 56 + 10,
+        seekBarVisualExtentAboveCenter:
+            videoM3eSeekTrackVisualExtentAboveCenter(1.0),
+        subtitleBreathingGap: 8,
       );
-      expect(withInset, closeTo(136 + 48, 0.001));
-    });
+      expect(desktopReserve, closeTo(102, 0.001));
 
-    test('reserve 随界面缩放放大（缩放敏感几何项 ×scale）', () {
-      // 旧常量 56 恒定不随缩放，放大界面后控制条变高、reserve 不变 → 盖不住（根因之二）。
-      // 缩放敏感项（按钮行/间距/热区/呼吸）随 scale 放大；离底基线常量不随缩放。
-      expect(
-        mobileReserve(2.0),
-        greaterThan(mobileReserve(1.0)),
-        reason: 'reserve 必须随界面缩放变大，否则放大界面后盖不住进度条',
+      final double appleInline = videoSubtitleControlsReserve(
+        showBottomButtonBar: true,
+        showSeekBar: true,
+        seekBarInlineInButtonBar: true,
+        bottomBarTop: 72,
+        seekBarTrackCenter: 44,
+        seekBarVisualExtentAboveCenter: 12,
+        subtitleBreathingGap: 8,
       );
-      // scale=2.0：24 + (56+8+40+8)*2 = 24 + 224 = 248。
-      expect(mobileReserve(2.0), closeTo(248, 0.001));
-      // 缩放后仍清出热区上缘（差值 = 呼吸 ×scale）。
-      expect(
-        mobileReserve(2.0),
-        greaterThanOrEqualTo(seekHotzoneTop(2.0)),
-        reason: '任意缩放下字幕命中区都要清出进度条触摸热区（BUG-901）',
-      );
-      // 桌面也随缩放：按钮行高 ×scale（热区高 / 下压量是 fork 常量，不随缩放）。
-      expect(desktopReserve(2.0), greaterThan(desktopReserve(1.0)));
-      // scale=2.0：112 − 16 + 36 + 8*2 = 148。
-      expect(desktopReserve(2.0), closeTo(148, 0.001));
-      expect(
-        desktopReserve(2.0),
-        greaterThanOrEqualTo(desktopSeekHotzoneTop(2.0)),
-        reason: '任意缩放下桌面字幕也要清出进度条触摸热区（BUG-1224）',
-      );
-    });
+      expect(appleInline, closeTo(80, 0.001));
 
-    test('桌面 reserve = 进度条触摸热区上缘 + 呼吸间距，点进度条不再被字幕吸走（BUG-1224）', () {
-      // 根因守卫：旧实现桌面分支直接 `return buttonBarHeight`（56），那只是**可见轨道**
-      // 所在高度。桌面 seek bar 的透明触摸热区高 36、被下压 16 骑按钮行上沿，热区上缘其实
-      // 在 56 − 16 + 36 = 76 —— 比 56 高出 20px。字幕底缘停在 56（或默认基线 75）就压住这
-      // 条带，而字幕层在 Stack 上层且对 glyph 命中主动吸收指针（_GlyphPriorityHitTest，
-      // BUG-838）→ 用户点进度条上缘 = 弹查词、seek 收不到指针（悬停缩略图却照常出现，
-      // 因为 hover 走 non-opaque MouseRegion 不被吸收）。
-      // scale=1.0：56 − 16 + 36 + 8 = 84。
-      expect(desktopReserve(1.0), closeTo(84, 0.001));
-      // 核心不变量（与移动端同一条，无平台特例）：reserve ≥ 进度条触摸热区上缘。
-      expect(
-        desktopReserve(1.0),
-        greaterThanOrEqualTo(desktopSeekHotzoneTop(1.0)),
-        reason: '桌面字幕底缘必须骑在进度条触摸热区上缘之上，否则点进度条被字幕吸走成查词（BUG-1224）',
+      final double barOnly = videoSubtitleControlsReserve(
+        showBottomButtonBar: true,
+        showSeekBar: false,
+        seekBarInlineInButtonBar: false,
+        bottomBarTop: 72,
+        seekBarTrackCenter: 120,
+        seekBarVisualExtentAboveCenter: 12,
+        subtitleBreathingGap: 8,
       );
-      expect(
-        desktopReserve(1.0) - desktopSeekHotzoneTop(1.0),
-        closeTo(breathingBase, 0.001),
-        reason: 'reserve 应恰为热区上缘 + 一个呼吸间距',
+      expect(barOnly, closeTo(80, 0.001));
+
+      final double mini = videoSubtitleControlsReserve(
+        showBottomButtonBar: false,
+        showSeekBar: false,
+        seekBarInlineInButtonBar: false,
+        bottomBarTop: 72,
+        seekBarTrackCenter: 120,
+        seekBarVisualExtentAboveCenter: 12,
+        subtitleBreathingGap: 8,
       );
-      // BUG-1224 防回退：退回「只让一个按钮行高」(56) → 本条红。
-      expect(
-        desktopReserve(1.0),
-        greaterThan(buttonBarBase),
-        reason: '不应退回只让一个按钮行高——那让字幕压住进度条热区上缘 20px 带（BUG-1224）',
-      );
-      // BUG-228 不回归：仍必须小于旧的「整条按钮行 + 离底 margin」98，字幕不被顶飞。
-      expect(
-        desktopReserve(1.0),
-        lessThan(98),
-        reason: '桌面避让仍不得抬过旧的 98（BUG-228 用户报「字幕被顶太高很怪」）',
-      );
-      expect(
-        desktopReserve(1.0),
-        lessThan(mobileReserve(1.0)),
-        reason: '桌面 reserve 应小于移动（桌面进度条没被整体抬到按钮行上方）',
-      );
+      expect(mini, 0);
     });
   });
 

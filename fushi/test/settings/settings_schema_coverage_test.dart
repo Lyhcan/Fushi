@@ -833,6 +833,10 @@ const Map<String, String> kCoveredElsewhere = <String, String>{
   // 测试咬住「关 = 不画、模糊 / 纯色按外观出层、位置按画面内容区（含黑边）映射」。
   'video/Subtitle mask':
       'test/media/video/video_subtitle_mask_test.dart（关闭不画 / 开启按内容区落位）',
+  'video/Animate subtitle lift on controls':
+      'test/media/video/video_subtitle_overlay_test.dart + '
+      'test/pages/video_subtitle_push_up_guard_test.dart'
+      '（默认 Duration.zero 立即切换，开启后 200ms AnimatedPadding）',
   'video/Mask look':
       'test/media/video/video_subtitle_mask_test.dart（模糊 / 纯色两种外观各出各的层）',
   // 遮布定位方式（手动 / 智能）：同样写 video_subtitle_mask JSON 偏好（mode 字段），

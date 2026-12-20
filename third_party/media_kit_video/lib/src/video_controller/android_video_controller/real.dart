@@ -15,6 +15,24 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/src/utils/query_decoders.dart';
 import 'package:media_kit_video/src/video_controller/platform_video_controller.dart';
 
+/// Resolves the next Android video texture [Rect] on `VideoOutput.Resize`.
+///
+/// Ignores transient degenerate (`<= 1`) dimensions once a valid frame rect
+/// has already been established (e.g. during Android surface recreation on
+/// minimize/resume), while still accepting the initial placeholder rect, the
+/// first real frame, and any real resolution or aspect-ratio change.
+@visibleForTesting
+Rect resolveAndroidVideoResizeRect(Rect? currentRect, Rect incomingRect) {
+  final hasValidCurrent =
+      currentRect != null && currentRect.width > 1.0 && currentRect.height > 1.0;
+  final isDegenerateIncoming =
+      incomingRect.width <= 1.0 || incomingRect.height <= 1.0;
+  if (hasValidCurrent && isDegenerateIncoming) {
+    return currentRect;
+  }
+  return incomingRect;
+}
+
 /// {@template android_video_controller}
 ///
 /// AndroidVideoController
@@ -267,9 +285,15 @@ class AndroidVideoController extends PlatformVideoController {
                     );
                     final int id = call.arguments['id'];
                     final int wid = call.arguments['wid'];
-                    _controllers[handle]?.rect.value = rect;
-                    _controllers[handle]?.id.value = id;
-                    _controllers[handle]?.wid.value = wid;
+                    final controller = _controllers[handle];
+                    if (controller != null) {
+                      controller.rect.value = resolveAndroidVideoResizeRect(
+                        controller.rect.value,
+                        rect,
+                      );
+                      controller.id.value = id;
+                      controller.wid.value = wid;
+                    }
                     break;
                   }
                 case 'VideoOutput.WaitUntilFirstFrameRenderedNotify':

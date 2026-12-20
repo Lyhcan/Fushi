@@ -14646,6 +14646,8 @@
   "video_setting_subtitle_backfill_hint": "عند اكتمال الكشط، تحصل مقاطع الفيديو التي لا تزال بدون ترجمة على واحدة من مصادرك المُعدّة عبر الإنترنت. لا يستبدل ترجمة موجودة أبداً.",
   "video_setting_subtitle_bg_color": "لون الخلفية",
   "video_setting_subtitle_bg_opacity": "تعتيم الخلفية",
+  "video_setting_subtitle_dodge_animated": "Animate subtitle lift on controls",
+  "video_setting_subtitle_dodge_animated_hint": "Smoothly animate subtitles moving above the progress bar instead of snapping instantly",
   "video_setting_subtitle_drag_adjust": "اسحب لضبط الموضع",
   "video_setting_subtitle_font_hint": "خط الترجمة، مع معاينة يابانية مباشرة",
   "video_setting_subtitle_font_size": "حجم الخط",

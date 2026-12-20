@@ -1787,15 +1787,6 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
   static const double _videoM3eFloatingSideInset =
       kFushiFloatingToolbarEdgeMargin;
 
-  /// 进度条几何推导里桌面「按钮行高」要叠加的抬升（见 [_floatingChromeBottomLift]）。
-  ///
-  /// M3E 桌面另加 [_videoM3eDesktopTrackRaise]：细轨被抬到底栏小胶囊上方（轨道中线
-  /// 比按钮行上沿高这么多），章节刻度 / 缩略图预览 / 自动连播卡 / 字幕避让跟着同一
-  /// 个量走，不另开几何。
-  double get _videoGeometryButtonBarLift => _isDesktopVideoControls
-      ? _floatingChromeBottomLift + _videoM3eDesktopTrackRaise
-      : 0;
-
   /// M3E 桌面细轨中线高出按钮行上沿的量（Apple / 墨水屏外的 M3E 才有）。
   double get _videoM3eDesktopTrackRaise => _m3eChrome && _isDesktopVideoControls
       ? 10 * _videoUiScale * _controlsDensityScale
@@ -1882,8 +1873,9 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
 
   /// M3E 控件显示时的底部暗角高度（[VideoM3eBottomScrim]，只为压住高亮画面让白字
   /// 不发虚）：到进度条轨道上方 16 × 缩放为止，不超过进度条热区上缘——字幕避让
-  /// （[_subtitleControlsBottomReserve]）按热区上缘 + 呼吸间距算，暗角因此恒在避让
-  /// 线以下、绝不压字幕。Apple / mini 档返回 0（不画）。
+  /// （[_subtitleControlsBottomReserve]）按真实绘制上缘（12×缩放）+ 呼吸间距（8×缩放）
+  /// = 轨道中线 + 20×缩放算，暗角（+16×缩放）恒在避让线以下、绝不压字幕。
+  /// Apple / mini 档返回 0（不画）。
   double _m3eBottomScrimHeight() {
     if (_appleChrome || !_controlsDensity.showBottomButtonBar) return 0;
     final double d = _controlsDensityScale;
@@ -1979,12 +1971,6 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
   double get _activeSeekBarContainerHeight => _isDesktopVideoControls
       ? _videoDesktopSeekBarContainerHeight
       : _videoSeekBarContainerHeight;
-
-  /// 当前平台进度条骑按钮行上沿的重叠量（BUG-1224）：桌面 =
-  /// [_videoDesktopSeekBarButtonBarOverlap]；移动端进度条被 `seekBarMargin.bottom` 整体
-  /// 抬到按钮行**上方**、不下压，故为 0。
-  double get _activeSeekBarButtonBarOverlap =>
-      _isDesktopVideoControls ? _videoDesktopSeekBarButtonBarOverlap : 0;
 
   /// 进度条拖动滑块尺寸，随界面大小缩放（TODO-157）。Apple 下没有滑块（iOS 26
   /// 的 scrubber 靠按住时加粗轨道反馈，见 [_videoAppleSeekBarActiveHeightBase]）。
@@ -5448,6 +5434,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
   /// 流式原盘会话：没有本机库行，用一条只作身份的伪行走原盘会话的同一条加载路径
   /// （BD-J 运行时检查、开盘、会话外壳），设备串交给 libmpv。
   Future<void> _initRemoteDisc() async {
+    _videoFitMode = appModel.videoFitMode;
     final RemoteDiscMenuSource source = widget.remoteDisc!;
     _bookRow = VideoBookRow(
       bookUid: widget.bookUid,
@@ -8578,6 +8565,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
       _popupOverlayEntry = null;
     }
     _popup.clear();
+    _popup.dispose();
     _volumeDisplay.dispose();
     // 离开那一刻的完成判定会经远端客户端取追番身份（媒体服务器入库条目，
     // [_remoteTrackingCompletion]）：登记进 [_remoteTeardown]，本页自建的客户端等它用完
@@ -12994,50 +12982,36 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     desktopCaptionInset: FushiDesktopTitleBar.immersiveCaptionInset,
   );
 
-  /// 字幕动态避让的「进度条上缘」高度（BUG-238 / BUG-901）：控制条可见时字幕底缘对它取
-  /// 下限（`max(bottomPadding, reserve)`，见 [VideoSubtitleOverlay]）。由当前平台真实控制条
-  /// 几何加总（同名 getter 已 ×[_videoUiScale]），故随界面缩放一起变大——旧默认常量 56
-  /// 既不随缩放、又低于默认基线 75，移动端 `max(75,56)=75` 把字幕留在被抬高的进度条
-  /// 下面被遮。桌面进度条骑按钮行上沿 → 只让一个按钮行高（保 BUG-228 观感）；移动端
-  /// 进度条整体被 [_mobileControlsTheme] 抬到按钮行上方 → 让出其**触摸热区上缘**（含轨道
-  /// 上方那段透明可点区），字幕命中区整体清出 seek 命中区、不再挨太近误触（BUG-901）。
+  /// 字幕动态避让的「进度条**真实可见上缘**」高度：控制条可见时字幕底缘对它取
+  /// 下限（`max(bottomPadding, reserve)`，见 [VideoSubtitleOverlay]）。不再把
+  /// 进度条上方透明触摸热区算进避让，避免把字幕过度顶到画面中部。
   double _subtitleControlsBottomReserve() {
-    // 密度档（小窗 / 窄窗）把控制条整体缩小时，字幕避让必须按**缩小后**的几何算，
-    // 否则字幕会停在一条已经不存在那么高的控制条上方、凭空浮起一截。控制条 theme
-    // 与本处乘的是同一个 [_controlsDensityScale]，两边永远同一口径。
     final double densityScale = _controlsDensityScale;
+    final double visualScale = _videoUiScale * densityScale;
+    final double bottomBarTop =
+        (_isDesktopVideoControls
+            ? _floatingChromeBottomLift
+            : _videoGeometryBottomBaseline + _videoBottomSystemInset()) +
+        _videoButtonBarHeight * densityScale;
+    final double chapterTickHalf =
+        (_videoSeekBarTrackHeight + 8.0 * _videoUiScale) * densityScale / 2;
+    final double seekBarVisualExtentAboveCenter = _appleChrome
+        ? math.max(
+            _videoAppleSeekBarActiveHeightBase * visualScale / 2,
+            chapterTickHalf,
+          )
+        : math.max(
+            videoM3eSeekTrackVisualExtentAboveCenter(visualScale),
+            chapterTickHalf,
+          );
     return videoSubtitleControlsReserve(
-      isDesktop: _isDesktopVideoControls,
-      // mini 档整行底部按钮被 theme 收掉（`bottomButtonBar` 传空，那档改用居中大三键），
-      // 与下面 seek bar 两项同理必须按 0 算：否则小窗里控制条一「可见」（media_kit 仍
-      // 会因 hover 翻 visible，尽管它在这一档一个像素都画不出来），字幕就为一条根本
-      // 不存在的按钮行凭空上移一格——画面越小这一格越扎眼。
-      // Apple：底栏玻璃胶囊把整组控件抬离底边（[_floatingChromeBottomLift]）——桌面几何以
-      // 按钮行高为基准、移动端以离底基线为基准，抬升分别叠在这两项上。
-      buttonBarHeight: _controlsDensity.showBottomButtonBar
-          ? _videoButtonBarHeight * densityScale + _videoGeometryButtonBarLift
-          : 0,
-      seekBarButtonGap: _videoSeekBarButtonGap * densityScale,
-      // BUG-901：用**触摸热区全高**（进度条真正可点目标，含可见轨道上方那段透明 seek
-      // 命中区）+ 呼吸间距，让字幕命中区整体骑在进度条整段可点区上方，与 seek 不重叠。
-      // 只让可见轨道高（旧 TODO-568）会让字幕落进那段透明热区、两命中区在同一竞技场误触。
-      // BUG-1224：必须取**当前平台 theme 真实生效**的热区高（桌面 36 不随缩放 / 移动
-      // 40×缩放），并减去桌面把进度条下压骑按钮行上沿的重叠量，才是真的热区上缘。
-      // mini 档整条进度条被 theme 关掉（`displaySeekBar: false`，进度改由视频最下方
-      // 那条细线承担），此时热区高必须按 0 算——否则字幕会为一条根本没画出来的
-      // 进度条让出三四十像素，小窗里那是画面高度的一大截。
-      // Apple 桌面（方案 C）：进度条在底部单行条里，热区不高出按钮行，只让按钮行。
-      seekBarContainerHeight:
-          _controlsDensity.showSeekBar && !_appleInlineSeekLane
-          ? _activeSeekBarContainerHeight * densityScale
-          : 0,
-      seekBarBottomButtonBarOverlap:
-          _controlsDensity.showSeekBar && !_appleInlineSeekLane
-          ? _activeSeekBarButtonBarOverlap * densityScale
-          : 0,
+      showBottomButtonBar: _controlsDensity.showBottomButtonBar,
+      showSeekBar: _controlsDensity.showSeekBar,
+      seekBarInlineInButtonBar: _appleInlineSeekLane,
+      bottomBarTop: bottomBarTop,
+      seekBarTrackCenter: _videoSeekBarTrackCenter,
+      seekBarVisualExtentAboveCenter: seekBarVisualExtentAboveCenter,
       subtitleBreathingGap: _videoSubtitleSeekBarBreathingGap * densityScale,
-      bottomChromeBaseline: _videoGeometryBottomBaseline,
-      bottomSystemInset: _videoBottomSystemInset(),
     );
   }
 
@@ -13472,6 +13446,12 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
 
   Future<void> _setVideoRespectAssStyle(bool value) async {
     await appModel.setVideoRespectAssStyle(value);
+    if (!mounted) return;
+    _rebuild(() {});
+  }
+
+  Future<void> _setVideoSubtitleDodgeAnimated(bool value) async {
+    await appModel.setVideoSubtitleDodgeAnimated(value);
     if (!mounted) return;
     _rebuild(() {});
   }
@@ -14012,6 +13992,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
       onSecondarySubtitleObscureRevealChanged:
           _setVideoSecondarySubtitleObscureReveal,
       onRespectAssStyleChanged: _setVideoRespectAssStyle,
+      onSubtitleDodgeAnimatedChanged: _setVideoSubtitleDodgeAnimated,
       // 着色器/mpv 配置面板内嵌（不弹独立对话框）：着色器勾选 → 持久化启用集 +
       // 解析绝对路径 + 实时应用；mpv 配置即改即生效。
       onApplyShaders: (List<String> enabledNames) async {

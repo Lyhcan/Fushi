@@ -189,6 +189,12 @@ const NUMERIC_TAG = /^\d+$/;
 const POS_TAGS = new Set(['n', 'adj-i', 'adj-na', 'adj-no', 'v1', 'vk', 'vs', 'vs-i', 'vs-s', 'vz', 'vi', 'vt']);
 const audioUrls = {};
 
+function resetAudioUrlCache() {
+    for (const key of Object.keys(audioUrls)) {
+        delete audioUrls[key];
+    }
+}
+
 // matched（查词命中原文）也进键：同一下标上同一词头换了命中原文时，TTS 兜底念的字
 // 不同（见 fetchAudioUrl），不能复用上一条。
 function audioCacheKey(expression, reading, matched) {
@@ -201,11 +207,14 @@ async function resolveCachedAudioUrl(expression, reading, entryIndex, matched) {
     if (cached?.key === key) {
         return cached.url;
     }
+    const gen = window._renderGeneration;
     const url = await fetchAudioUrl(expression, reading, matched);
-    if (url) {
-        audioUrls[entryIndex] = { key, url };
-    } else {
-        delete audioUrls[entryIndex];
+    if (gen === window._renderGeneration) {
+        if (url) {
+            audioUrls[entryIndex] = { key, url };
+        } else {
+            delete audioUrls[entryIndex];
+        }
     }
     return url;
 }
@@ -3092,10 +3101,13 @@ async function buildMinePayload(expression, reading, frequencies, pitches, rules
         // resolve here (re-signing a new token) and decouple it from the playback
         // cache. If the fresh resolve fails (host has no audio for this word),
         // fall back to whatever the cache holds rather than regressing to empty.
+        const gen = window._renderGeneration;
         const fresh = await fetchAudioUrl(expression, audioReading, matched);
         if (fresh) {
             audio = fresh;
-            audioUrls[idx] = { key: audioCacheKey(expression, audioReading, matched), url: fresh };
+            if (gen === window._renderGeneration) {
+                audioUrls[idx] = { key: audioCacheKey(expression, audioReading, matched), url: fresh };
+            }
         } else {
             const cached = audioUrls[idx];
             if (cached?.key === audioCacheKey(expression, audioReading, matched)) {
@@ -10617,6 +10629,7 @@ window.renderPopup = function() {
     // returned before advancing this generation, so an old multi-entry timer
     // could append stale cards into the freshly-rendered empty state.
     const gen = ++window._renderGeneration;
+    resetAudioUrlCache();
     if (__fushiLazyHeightTimer && typeof clearTimeout === 'function') {
         clearTimeout(__fushiLazyHeightTimer);
         __fushiLazyHeightTimer = 0;
