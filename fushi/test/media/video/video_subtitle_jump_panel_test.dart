@@ -2461,5 +2461,68 @@ void main() {
       // 文本列应是行内最大的单列（宽于时间戳与动作列）。
       expect(textBox.size.width, greaterThan(tsWidth * 1.5));
     });
+
+    testWidgets(
+      'highlight clears in silence, re-activates on replay, and updates on cues reload',
+      (WidgetTester tester) async {
+        final VideoPlayerController controller = VideoPlayerController();
+        addTearDown(controller.dispose);
+        controller.setCues(<AudioCue>[
+          _cue(0, 1000, 3000, 'First line'),
+          _cue(1, 8000, 10000, 'Second line'),
+        ]);
+
+        await tester.pumpWidget(
+          _wrap(
+            VideoSubtitleJumpPanel(
+              layout: VideoSubtitleListLayout.classic,
+              controller: controller,
+              onTapCue: (_) {},
+              onClose: () {},
+              onCopyCue: (_) => true,
+              onFavoriteCue: (_) async {},
+              isCueFavorited: (_) => false,
+              colorScheme: const ColorScheme.dark(),
+              title: 'Subtitle list',
+              emptyHint: 'empty',
+              width: 320,
+              initialAutoScroll: true,
+            ),
+          ),
+        );
+
+        FontWeight? weightOf(String text) =>
+            tester.widget<Text>(find.text(text)).style?.fontWeight;
+
+        // Cue 0 active.
+        controller.debugUpdateCueForPosition(1500);
+        await tester.pump();
+        expect(weightOf('First line'), FontWeight.w600);
+
+        // Silence gap after cue 0 (currentCueIndex == -1, follow stays 0):
+        // highlight MUST clear immediately.
+        controller.debugUpdateCueForPosition(5000);
+        await tester.pump();
+        expect(weightOf('First line'), isNot(FontWeight.w600));
+
+        // Seek back / replay cue 0 (-1 -> 0, follow still 0):
+        // highlight MUST light back up.
+        controller.debugUpdateCueForPosition(1800);
+        await tester.pump();
+        expect(weightOf('First line'), FontWeight.w600);
+
+        // Swap external subtitles (Stremio track reload): new cues appear cleanly.
+        controller.setCues(<AudioCue>[
+          _cue(0, 1000, 3000, 'Reloaded line'),
+          _cue(1, 8000, 10000, 'Reloaded second'),
+        ]);
+        await tester.pump();
+        expect(find.text('Reloaded line'), findsOneWidget);
+        // Position tick after subtitle reload highlights the matching cue.
+        controller.debugUpdateCueForPosition(1800);
+        await tester.pump();
+        expect(weightOf('Reloaded line'), FontWeight.w600);
+      },
+    );
   });
 }

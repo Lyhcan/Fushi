@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fushi/src/media/video/online/anime_source_video_client.dart'
     show AnimeSourceTorrentVideoException;
+import 'package:fushi/src/media/video/stremio/stremio_source_memory.dart';
 import 'package:fushi/src/media/video/stremio/stremio_stream_resolver.dart';
 import 'package:fushi/src/media/video/stremio/stremio_stream_safety.dart'
     show StremioRejection;
@@ -35,8 +36,27 @@ class _FakePlayback implements StremioPlayback {
   /// `streams` / `subtitles`, in the order the core was asked.
   final List<String> calls = <String>[];
 
+  List<LibraryEntry> libraryEntries = const <LibraryEntry>[];
+  final Set<String> watchedSet = <String>{};
+
   @override
-  List<LibraryEntry> get library => const <LibraryEntry>[];
+  List<LibraryEntry> get library => libraryEntries;
+
+  @override
+  Future<Set<String>> markWatched(
+    MediaItem item, {
+    String? videoId,
+    required bool watched,
+  }) async {
+    if (videoId != null) {
+      if (watched) {
+        watchedSet.add(videoId);
+      } else {
+        watchedSet.remove(videoId);
+      }
+    }
+    return Set<String>.unmodifiable(watchedSet);
+  }
 
   @override
   Future<StremioStreamResult> resolveStreams(
@@ -761,5 +781,196 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(core.progressCalls, hasLength(2));
     });
+  });
+
+  group('Etapa 1.2: seasons, thumbnails, watched & sentinel', () {
+    test(
+      'explicit sectionKey, Specials/unseasoned last, thumbnail priority',
+      () {
+        const MediaItem multi = MediaItem(
+          id: 'bg',
+          type: 'series',
+          name: 'Beast Games',
+          background: 'https://img.example/bg.jpg',
+          poster: 'https://img.example/poster.jpg',
+          videos: <StremioVideo>[
+            StremioVideo(id: 'bg:null', title: 'Part 2 Bonus'),
+            StremioVideo(id: 'bg:0:1', title: 'Special', season: 0, episode: 1),
+            StremioVideo(
+              id: 'bg:2:1',
+              title: 'Season 10 Trap',
+              season: 2,
+              episode: 1,
+            ),
+            StremioVideo(
+              id: 'bg:1:1',
+              title: 'Pilot',
+              season: 1,
+              episode: 1,
+              thumbnail: 'https://img.example/e1.jpg',
+            ),
+          ],
+        );
+        core.libraryEntries = <LibraryEntry>[
+          LibraryEntry.fromJson(<String, dynamic>{
+            'id': 'bg',
+            'type': 'series',
+            'name': 'Beast Games',
+            'video': 'bg:2:1',
+            'position': 1, // official next-episode sentinel
+            'duration': 60000,
+            'updated': 123456,
+            'continue': true,
+          }),
+        ];
+        final StremioVideoClient c = StremioVideoClient(
+          stremio: core,
+          item: multi,
+          httpClient: _noNetwork(),
+          initialWatchedVideoIds: const <String>{'bg:1:1'},
+        );
+        addTearDown(c.close);
+
+        final List<RemoteVideoInfo> list = c.remoteVideos;
+        expect(list.map((RemoteVideoInfo e) => e.id).toList(), <String>[
+          'stremio:series:bg:1:1',
+          'stremio:series:bg:2:1',
+          'stremio:series:bg:0:1',
+          'stremio:series:bg:null',
+        ]);
+        expect(list[0].sectionKey, 's1');
+        expect(list[1].sectionKey, 's2');
+        expect(list[2].sectionKey, 'extras');
+        expect(list[3].sectionKey, 'extras');
+        expect(list[0].coverUrl, 'https://img.example/e1.jpg');
+        expect(list[1].coverUrl, 'https://img.example/bg.jpg');
+        expect(list[0].completedAt, isNotNull);
+        expect(list[1].completedAt, isNull);
+        // 1 ms sentinel must normalize to 0 so playback starts cleanly at 00:00.
+        expect(list[1].positionMs, 0);
+        expect(list[1].positionUpdatedAtMs, 0);
+      },
+    );
+
+    test('setRemoteVideoPlayed toggles watched badge', () async {
+      final String id = idOf('tt1:1:1');
+      await client.setRemoteVideoPlayed(id, played: true);
+      expect(
+        client.remoteVideos.firstWhere((e) => e.id == id).completedAt,
+        isNotNull,
+      );
+      await client.setRemoteVideoPlayed(id, played: false);
+      expect(
+        client.remoteVideos.firstWhere((e) => e.id == id).completedAt,
+        isNull,
+      );
+    });
+
+    test(
+      'single-video movie falls back to library entry with null videoId',
+      () {
+        const MediaItem movie = MediaItem(
+          id: 'mv1',
+          type: 'movie',
+          name: 'Movie One',
+        );
+        core.libraryEntries = <LibraryEntry>[
+          LibraryEntry.fromJson(<String, dynamic>{
+            'id': 'mv1',
+            'type': 'movie',
+            'name': 'Movie One',
+            'position': 25000,
+            'duration': 100000,
+            'updated': 55555,
+            'watched': true,
+          }),
+        ];
+        final StremioVideoClient c = StremioVideoClient(
+          stremio: core,
+          item: movie,
+          httpClient: _noNetwork(),
+        );
+        addTearDown(c.close);
+        final RemoteVideoInfo info = c.remoteVideos.single;
+        expect(info.completedAt, 55555);
+        expect(info.positionMs, 25000);
+      },
+    );
+
+    test(
+      'RemoteCoverFetcher namespaces cache, fetches HTTPS, rejects loopback',
+      () async {
+        final List<int> payload = <int>[137, 80, 78, 71];
+        final MockClient mockHttp = MockClient(
+          (http.Request req) async => http.Response.bytes(payload, 200),
+        );
+        final StremioVideoClient c = StremioVideoClient(
+          stremio: core,
+          item: series,
+          httpClient: mockHttp,
+        );
+        addTearDown(c.close);
+        expect(c.coverCacheNamespace, 'stremio');
+        final List<int> fetched = await c.fetchRemoteCover(
+          'https://img.example/thumb.png',
+        );
+        expect(fetched, payload);
+        await expectLater(
+          c.fetchRemoteCover('http://127.0.0.1/secret.png'),
+          throwsA(isA<ArgumentError>()),
+        );
+      },
+    );
+
+    test(
+      'autoPickEnabled remembers and matches bingeGroup on next episode',
+      () async {
+        final Map<String, String> prefs = <String, String>{};
+        final StremioSourceMemory memory = StremioSourceMemory(
+          read: (String key) async => prefs[key],
+          write: (String key, String value) async => prefs[key] = value,
+        );
+        final StremioClassifiedStream preferred = classifyStremioStream(
+          const StremioStream(
+            name: 'Beta 4K',
+            addonId: 'org.beta',
+            addonName: 'Beta',
+            url: 'https://cdn.example/ep1_beta.mkv',
+            bingeGroup: 'group-beta-4k',
+          ),
+        );
+        await memory.record(series.id, preferred, season: 1);
+
+        core.streamList = const <StremioStream>[
+          StremioStream(
+            name: 'Alpha 1080p',
+            addonId: 'org.alpha',
+            addonName: 'Alpha',
+            url: 'https://cdn.example/ep2_alpha.mkv',
+            bingeGroup: 'group-alpha-1080p',
+          ),
+          StremioStream(
+            name: 'Beta 4K',
+            addonId: 'org.beta',
+            addonName: 'Beta',
+            url: 'https://cdn.example/ep2_beta.mkv',
+            bingeGroup: 'group-beta-4k',
+          ),
+        ];
+        final StremioVideoClient c = StremioVideoClient(
+          stremio: core,
+          item: series,
+          httpClient: _noNetwork(),
+          sourceMemory: memory,
+          autoPickEnabled: true,
+        );
+        addTearDown(c.close);
+
+        final RemoteVideoStreamUrls urls = await c.remoteVideoStreamUrls(
+          idOf('tt1:1:2'),
+        );
+        expect(urls.streamUrl, 'https://cdn.example/ep2_beta.mkv');
+      },
+    );
   });
 }

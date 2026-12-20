@@ -859,6 +859,14 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
   /// BUG-1484）。gap 里裸下标恒为 -1，用它做变化检测会把「从一段静默 seek 到另一段静默」
   /// 判成没变、列表不跟随；跟目标行比才是真的「要滚的行变了吗」。
   int _lastControllerCueIndex = -1;
+
+  /// Track the active highlight row (`_representativeRaw(currentCueIndex)`) and
+  /// cue list identity separately from the follow target so silence transitions
+  /// (`N -> -1`), replay/seek-back (`-1 -> N`), and external subtitle reloads
+  /// always refresh the highlight without making Auto-Scroll jump in silences.
+  int _lastActiveCueRawIndex = -1;
+  List<AudioCue>? _lastControllerCues;
+  int _lastControllerCuesLength = -1;
   bool _lastSubtitleCuesLoading = false;
   int? _scrollTargetRawIndex;
   int _hoveredIndex = -1;
@@ -1277,6 +1285,11 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
   void initState() {
     super.initState();
     _lastControllerCueIndex = _followCueIndex();
+    _lastActiveCueRawIndex = _representativeRaw(
+      widget.controller.currentCueIndex,
+    );
+    _lastControllerCues = widget.controller.cues;
+    _lastControllerCuesLength = widget.controller.cues.length;
     _lastSubtitleCuesLoading = widget.controller.isSubtitleCuesLoading;
     // BUG-841：当前句可能落在被折叠的重复项上——追踪其**代表行** raw（列表渲染的唯一行），
     // 否则高亮 / 滚动定位不到（rowKey 按代表行 raw 挂）。
@@ -1397,6 +1410,11 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
       oldWidget.controller.removeListener(_onControllerChanged);
       widget.controller.addListener(_onControllerChanged);
       _lastControllerCueIndex = _followCueIndex();
+      _lastActiveCueRawIndex = _representativeRaw(
+        widget.controller.currentCueIndex,
+      );
+      _lastControllerCues = widget.controller.cues;
+      _lastControllerCuesLength = widget.controller.cues.length;
       _lastSubtitleCuesLoading = widget.controller.isSubtitleCuesLoading;
       _lastScrolledIndex = -1;
       final int currentRep = _representativeRaw(_lastControllerCueIndex);
@@ -1478,21 +1496,36 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
 
   void _onControllerChanged() {
     if (!mounted) return;
-    final int currentIndex = _followCueIndex();
+    final List<AudioCue> cues = widget.controller.cues;
+    final bool cuesChanged =
+        !identical(cues, _lastControllerCues) ||
+        cues.length != _lastControllerCuesLength;
+    if (cuesChanged) {
+      _clearCueCaches();
+      _lastScrolledIndex = -1;
+      _lastControllerCues = cues;
+      _lastControllerCuesLength = cues.length;
+    }
+    final int followIndex = _followCueIndex();
+    final int activeRaw = _representativeRaw(widget.controller.currentCueIndex);
     final bool cuesLoading = widget.controller.isSubtitleCuesLoading;
-    final bool cueChanged = currentIndex != _lastControllerCueIndex;
+    final bool followChanged = followIndex != _lastControllerCueIndex;
+    final bool activeChanged = activeRaw != _lastActiveCueRawIndex;
     final bool loadingChanged = cuesLoading != _lastSubtitleCuesLoading;
-    if (!cueChanged && !loadingChanged) return;
-    _lastControllerCueIndex = currentIndex;
+    if (!cuesChanged && !followChanged && !activeChanged && !loadingChanged) {
+      return;
+    }
+    _lastControllerCueIndex = followIndex;
+    _lastActiveCueRawIndex = activeRaw;
     _lastSubtitleCuesLoading = cuesLoading;
     setState(() {
       // BUG-841：追踪代表行 raw（当前句可能是被折叠的重复项）。
-      _scrollTargetRawIndex = currentIndex >= 0
-          ? _representativeRaw(currentIndex)
+      _scrollTargetRawIndex = followIndex >= 0
+          ? _representativeRaw(followIndex)
           : null;
       _retainRowKeyFor(_scrollTargetRawIndex);
     });
-    if (cueChanged) _scheduleScrollToCurrentCue();
+    if (followChanged || cuesChanged) _scheduleScrollToCurrentCue();
   }
 
   void _scheduleScrollToCurrentCue() {

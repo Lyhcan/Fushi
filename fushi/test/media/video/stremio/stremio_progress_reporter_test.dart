@@ -166,4 +166,40 @@ void main() {
       <(String, int, bool)>{('a', 100, true), ('b', 200, true)},
     );
   });
+
+  test(
+    'crossing 90% flushes immediately once and re-arms after rewind',
+    () async {
+      final StremioProgressReporter r = make();
+      r.noteDuration('v', 100000);
+      r.note('v', 50000);
+      await Future<void>.delayed(Duration.zero);
+      expect(sent, hasLength(1));
+      expect(sent.last.flush, isFalse);
+
+      // Inside throttle window: crossing 90% must flush immediately.
+      clock = clock.add(const Duration(seconds: 2));
+      r.note('v', 91000);
+      await Future<void>.delayed(Duration.zero);
+      expect(sent, hasLength(2));
+      expect(sent.last.flush, isTrue);
+      expect(sent.last.sample.positionMs, 91000);
+
+      // Further credits ticks stay throttled (no duplicate immediate flush).
+      clock = clock.add(const Duration(seconds: 2));
+      r.note('v', 94000);
+      await Future<void>.delayed(Duration.zero);
+      expect(sent, hasLength(2));
+
+      // Rewinding below 90% re-arms immediate flush on a subsequent crossing.
+      clock = clock.add(const Duration(seconds: 20));
+      r.note('v', 40000);
+      await Future<void>.delayed(Duration.zero);
+      expect(sent, hasLength(3));
+      r.note('v', 92000);
+      await Future<void>.delayed(Duration.zero);
+      expect(sent, hasLength(4));
+      expect(sent.last.flush, isTrue);
+    },
+  );
 }

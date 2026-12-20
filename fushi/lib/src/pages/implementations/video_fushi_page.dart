@@ -5556,6 +5556,10 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
                   _resolvedStreamStartIndex ??
                   0)
               .clamp(0, _remoteMembers.length - 1);
+      final RemoteVideoEpisodeNumber? epNumClient =
+          _effectiveRemoteClient is RemoteVideoEpisodeNumber
+          ? _effectiveRemoteClient as RemoteVideoEpisodeNumber
+          : null;
       _episodes = <_PlaylistEpisodeRef>[
         for (final RemoteVideoInfo m in _remoteMembers)
           // 远端合集成员自带封面（host 下发 coverUrl + 稳定 id 作缓存键）——
@@ -5573,6 +5577,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
                 : null,
             // 分栏与合集详情页同口径：host 下发的生效分栏（BUG-5084）。
             sectionKey: m.collectionGroupKey,
+            episodeNumber: epNumClient?.remoteVideoEpisodeNumber(m.id),
           ),
       ];
       _activeRemoteMember = _remoteMembers[startIndex];
@@ -6475,7 +6480,15 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
         // Sources that record progress as "position of duration" (Stremio)
         // learn the player's measured duration before each report.
         if (client is RemoteVideoDurationAware) {
-          client.noteRemoteVideoDuration(keyUid, _controller?.durationMs ?? 0);
+          final int durationMs = _controller?.durationMs ?? 0;
+          client.noteRemoteVideoDuration(keyUid, durationMs);
+          if (_isRemoteCollection && durationMs > 0) {
+            _syncRemoteCollectionEpisodeState(
+              keyUid,
+              positionMs: clamped,
+              durationMs: durationMs,
+            );
+          }
         }
         await _remoteReportGate.position(
           client,
@@ -6488,6 +6501,53 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     } catch (e) {
       debugPrint('[VideoFushiPage] remote position upload failed: $e');
     }
+  }
+
+  /// Live-updates the active episode badge/progress in the in-player `Episodes`
+  /// panel for duration-aware remote sources (Stremio) without touching
+  /// Jellyfin/Emby/local playback.
+  void _syncRemoteCollectionEpisodeState(
+    String memberId, {
+    required int positionMs,
+    required int durationMs,
+  }) {
+    final int idx = _remoteMembers.indexWhere(
+      (RemoteVideoInfo m) => m.id == memberId,
+    );
+    if (idx < 0 || idx >= _episodes.length) return;
+    final _PlaylistEpisodeRef prev = _episodes[idx];
+    final bool completed =
+        prev.completed || positionMs * 100 >= durationMs * 90;
+    final bool started = positionMs > 1000;
+    final double? progress = started
+        ? (positionMs / durationMs).clamp(0.0, 1.0)
+        : prev.progress;
+    final bool changed =
+        completed != prev.completed ||
+        started != prev.started ||
+        (progress != null &&
+            (prev.progress == null ||
+                (progress - prev.progress!).abs() >= 0.01));
+    if (!changed || !mounted) return;
+    final List<_PlaylistEpisodeRef> next = List<_PlaylistEpisodeRef>.of(
+      _episodes,
+    );
+    next[idx] = _PlaylistEpisodeRef(
+      title: prev.title,
+      bookUid: prev.bookUid,
+      displayTitle: prev.displayTitle,
+      path: prev.path,
+      coverPath: prev.coverPath,
+      coverUrl: prev.coverUrl,
+      coverCacheKey: prev.coverCacheKey,
+      sectionKey: prev.sectionKey,
+      completed: completed,
+      started: started,
+      progress: progress,
+      positionMs: positionMs,
+      episodeNumber: prev.episodeNumber,
+    );
+    setState(() => _episodes = next);
   }
 
   /// 暂停上报的基线：上一次告诉服务器的「正在播放」状态；null = 本次起播尚未上报

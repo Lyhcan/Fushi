@@ -54,8 +54,9 @@ final class StremioClient {
 
   String? _key;
   List<dynamic> _pending = const [];
+  List<dynamic> _pendingOps = const [];
   bool get authenticated => _key != null;
-  bool get pendingSync => _pending.isNotEmpty;
+  bool get pendingSync => _pending.isNotEmpty || _pendingOps.isNotEmpty;
   bool _ready = false, _closing = false;
   Future<void> _tail = Future.value();
   int _queued = 0;
@@ -121,7 +122,13 @@ final class StremioClient {
   Future<void> _save() async {
     try {
       await _vault.write(
-        _key == null ? null : jsonEncode({'key': _key, 'pending': _pending}),
+        _key == null
+            ? null
+            : jsonEncode({
+                'key': _key,
+                'pending': _pending,
+                if (_pendingOps.isNotEmpty) 'pendingOps': _pendingOps,
+              }),
       );
     } catch (_) {
       throw const StremioException('storage');
@@ -136,6 +143,7 @@ final class StremioClient {
       record = saved == null ? {} : jsonDecode(saved) as _Json;
       _key = record['key'] as String?;
       _pending = record['pending'] as List? ?? const [];
+      _pendingOps = record['pendingOps'] as List? ?? const [];
     } catch (_) {
       throw const StremioException('storage');
     }
@@ -146,6 +154,7 @@ final class StremioClient {
                 'op': 'restore',
                 'key': _key,
                 'pending': _pending,
+                if (_pendingOps.isNotEmpty) 'pendingOps': _pendingOps,
                 if (acceptLanguage != null) 'acceptLanguage': acceptLanguage,
               })
               as _Json;
@@ -157,6 +166,7 @@ final class StremioClient {
       _bridge = _Bridge(_bridge.path);
       _key = null;
       _pending = const [];
+      _pendingOps = const [];
       rethrow;
     }
     if (authenticated) await _sync();
@@ -174,6 +184,7 @@ final class StremioClient {
                 as _Json;
         _key = response['key'] as String;
         _pending = const [];
+        _pendingOps = const [];
         _entries.clear();
         _sorted = null;
         _apply({});
@@ -190,6 +201,7 @@ final class StremioClient {
     _lastPush = null;
     _key = null;
     _pending = const [];
+    _pendingOps = const [];
     _entries.clear();
     _sorted = null;
     _apply(await _bridge.invoke({'op': 'restore'}));
@@ -217,7 +229,10 @@ final class StremioClient {
     final response = await _bridge.invoke({'op': op}) as _Json;
     _mergeEntries(response);
     final hadPending = pendingSync;
-    _pending = response['pending'];
+    _pending = response['pending'] as List? ?? const [];
+    if (response.containsKey('pendingOps')) {
+      _pendingOps = response['pendingOps'] as List? ?? const [];
+    }
     if (authenticated && hadPending) await _save();
   }
 
@@ -678,6 +693,50 @@ final class StremioClient {
     ),
   );
 
+  Future<Set<String>> watchedVideoIds(MediaItem item) =>
+      _schedule('watched_videos', () async {
+        final response =
+            await _bridge.invoke({
+                  'op': 'watched_videos',
+                  'id': item.id,
+                  'videos': [for (final v in item.videos) v._summaryJson],
+                })
+                as _Json;
+        return Set<String>.unmodifiable(
+          (response['watched'] as List? ?? const []).whereType<String>(),
+        );
+      }, read: true);
+
+  Future<Set<String>> markWatched(
+    MediaItem item, {
+    String? videoId,
+    required bool watched,
+  }) => _schedule('mark_watched', () async {
+    final response =
+        await _bridge.invoke({
+              'op': 'mark_watched',
+              'item': item._preview,
+              if (videoId != null && videoId.isNotEmpty) 'video': videoId,
+              'watched': watched,
+              if (item.videos.isNotEmpty)
+                'videos': [for (final v in item.videos) v._summaryJson],
+            })
+            as _Json;
+    _sorted = null;
+    _entries[item.id] = LibraryEntry._(response['entry'] as _Json);
+    _pending = response['pending'] as List? ?? const [];
+    _pendingOps = response['pendingOps'] as List? ?? const [];
+    final watchedSet = Set<String>.unmodifiable(
+      (response['watchedVideos'] as List? ?? const []).whereType<String>(),
+    );
+    if (pendingSync) await _save();
+    if (_pending.isNotEmpty) {
+      _lastPush = DateTime.now();
+      await _updateLibrary('flush');
+    }
+    return watchedSet;
+  });
+
   Future<void> favorite(MediaItem item, bool enabled) =>
       _change(item, {'favorite': enabled}, true);
   Future<void> progress(
@@ -690,13 +749,17 @@ final class StremioClient {
     'video': videoId,
     'position': positionMs,
     'duration': durationMs,
+    if (item.videos.isNotEmpty)
+      'videos': [for (final v in item.videos) v._summaryJson],
   }, flush);
   DateTime? _lastPush;
   Future<void> _change(MediaItem item, _Json fields, bool flush) => _schedule(
     fields.containsKey('favorite') ? 'favorite' : 'progress',
     () async {
+      final isFavorite = fields.containsKey('favorite');
       final old = _entries[item.id];
       final same =
+          !isFavorite &&
           old != null &&
           old.videoId == fields['video'] &&
           old.positionMs == fields['position'] &&
@@ -710,13 +773,16 @@ final class StremioClient {
                 })
                 as _Json;
         _sorted = null;
-        _entries[item.id] = LibraryEntry._(response['entry']);
-        _pending = response['pending'];
+        _entries[item.id] = LibraryEntry._(response['entry'] as _Json);
+        _pending = response['pending'] as List? ?? const [];
+        if (response.containsKey('pendingOps')) {
+          _pendingOps = response['pendingOps'] as List? ?? const [];
+        }
       }
       // A storage failure leaves the in-memory change dirty. A retry with the
       // same position still has to persist the record before any network write.
       if (pendingSync) await _save();
-      if (pendingSync &&
+      if (_pending.isNotEmpty &&
           (flush ||
               _lastPush == null ||
               DateTime.now().difference(_lastPush!) >=
@@ -737,6 +803,7 @@ final class StremioClient {
     _lastPush = null;
     _key = null;
     _pending = const [];
+    _pendingOps = const [];
     _entries.clear();
     _sorted = null;
     _apply({});

@@ -72,12 +72,21 @@ void main() {
       'name': 'Example',
       'releaseInfo': '2024',
       'videos': [
-        {'id': 'custom:episode', 'season': 2, 'episode': 7, 'title': 'Chapter'},
+        {
+          'id': 'custom:episode',
+          'season': 2,
+          'episode': 7,
+          'title': 'Chapter',
+          'thumbnail': 'https://img.example/ep7.jpg',
+          'released': '2025-02-01T00:00:00Z',
+        },
       ],
     });
     expect(item.defaultVideoId, 'custom:episode');
     expect(item.releaseInfo, '2024');
     expect(item.videos.single.episode, 7);
+    expect(item.videos.single.thumbnail, 'https://img.example/ep7.jpg');
+    expect(item.videos.single.released, '2025-02-01T00:00:00Z');
   });
   test('stream result and provider status hold diagnostics safely', () {
     const status = StremioProviderStatus(
@@ -265,6 +274,51 @@ void main() {
       await client.progress(item, item.id, 100000, 100000, flush: true);
       expect(client.continueWatching, isEmpty);
       expect(client.history.single.watched, isTrue);
+
+      // Manual mark/unmark and watched bitfield queries over real FFI DLL.
+      const seriesItem = MediaItem(
+        id: 'demo_series',
+        type: 'series',
+        name: 'Series Demo',
+        videos: [
+          StremioVideo(
+            id: 'demo_series:1:1',
+            title: 'Ep 1',
+            season: 1,
+            episode: 1,
+            released: '2025-01-01T00:00:00Z',
+          ),
+          StremioVideo(
+            id: 'demo_series:1:2',
+            title: 'Ep 2',
+            season: 1,
+            episode: 2,
+            released: '2025-01-08T00:00:00Z',
+          ),
+        ],
+      );
+      await client.progress(seriesItem, 'demo_series:1:1', 91000, 100000);
+      final watched = await client.watchedVideoIds(seriesItem);
+      expect(watched, {'demo_series:1:1'});
+      final seriesEntry = client.library.firstWhere(
+        (e) => e.item.id == 'demo_series',
+      );
+      expect(seriesEntry.videoId, 'demo_series:1:2');
+      expect(seriesEntry.positionMs, 1);
+      expect(seriesEntry.continueWatching, isTrue);
+      expect(seriesEntry.watchedRaw, isNotNull);
+      final unmarked = await client.markWatched(
+        seriesItem,
+        videoId: 'demo_series:1:1',
+        watched: false,
+      );
+      expect(unmarked, isEmpty);
+      final remark = await client.markWatched(
+        seriesItem,
+        videoId: 'demo_series:1:2',
+        watched: true,
+      );
+      expect(remark, {'demo_series:1:2'});
       expect(v.record, isNull);
       final lookup = client.search('cancel-before-dispatch');
       client.cancel();

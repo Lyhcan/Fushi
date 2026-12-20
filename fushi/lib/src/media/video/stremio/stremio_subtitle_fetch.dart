@@ -41,12 +41,12 @@ final class StremioSubtitleException implements Exception {
   String toString() => 'StremioSubtitleException($code)';
 }
 
-/// Downloads [uri] into [dest]. [headersFor] is asked once per hop with that
-/// hop's URL, so same-site and cross-site hops get different headers.
-Future<void> fetchStremioSubtitle({
+/// Downloads [uri] with bounded size, manual redirect validation (every hop
+/// passes [assessStremioSubtitleUrl]) and a single deadline. Shared by addon
+/// subtitle files and episode thumbnails.
+Future<Uint8List> fetchStremioBytes({
   required http.Client client,
   required Uri uri,
-  required File dest,
   required Map<String, String> Function(Uri hop) headersFor,
   int maxBytes = kStremioSubtitleMaxBytes,
   Duration timeout = kStremioSubtitleTimeout,
@@ -107,10 +107,7 @@ Future<void> fetchStremioSubtitle({
             body.add(chunk);
           })
           .timeout(remaining());
-      final Uint8List bytes = body.takeBytes();
-      await dest.parent.create(recursive: true);
-      await dest.writeAsBytes(bytes);
-      return;
+      return body.takeBytes();
     } on TimeoutException {
       throw const StremioSubtitleException('timeout');
     } finally {
@@ -118,4 +115,27 @@ Future<void> fetchStremioSubtitle({
     }
   }
   throw const StremioSubtitleException('redirects');
+}
+
+/// Downloads [uri] into [dest]. [headersFor] is asked once per hop with that
+/// hop's URL, so same-site and cross-site hops get different headers.
+Future<void> fetchStremioSubtitle({
+  required http.Client client,
+  required Uri uri,
+  required File dest,
+  required Map<String, String> Function(Uri hop) headersFor,
+  int maxBytes = kStremioSubtitleMaxBytes,
+  Duration timeout = kStremioSubtitleTimeout,
+  int maxRedirects = 3,
+}) async {
+  final Uint8List bytes = await fetchStremioBytes(
+    client: client,
+    uri: uri,
+    headersFor: headersFor,
+    maxBytes: maxBytes,
+    timeout: timeout,
+    maxRedirects: maxRedirects,
+  );
+  await dest.parent.create(recursive: true);
+  await dest.writeAsBytes(bytes);
 }

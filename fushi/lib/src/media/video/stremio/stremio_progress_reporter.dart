@@ -64,11 +64,23 @@ class StremioProgressReporter {
     _track(id).durationMs = durationMs;
   }
 
-  /// Records a periodic position tick; sends when the throttle allows.
+  /// Records a periodic position tick; sends when the throttle allows, or
+  /// immediately on the first tick crossing the 90% watched threshold.
   void note(String id, int positionMs) {
     final _Track track = _track(id);
     track.positionMs = positionMs < 0 ? 0 : positionMs;
     if (track.durationMs <= 0) return;
+    final bool reachedWatched =
+        track.positionMs! * 100 >= track.durationMs * 90;
+    if (reachedWatched && !track.crossedWatchedThreshold) {
+      track.crossedWatchedThreshold = true;
+      unawaited(_dispatch(track, flush: true));
+      return;
+    }
+    if (!reachedWatched && track.crossedWatchedThreshold) {
+      // User rewound below 90%; allow a subsequent crossing to flush at once.
+      track.crossedWatchedThreshold = false;
+    }
     final DateTime? last = track.lastSentAt;
     if (last != null && _now().difference(last) < interval) return;
     unawaited(_dispatch(track, flush: false));
@@ -148,5 +160,6 @@ final class _Track {
   int durationMs = 0;
   int? positionMs;
   DateTime? lastSentAt;
+  bool crossedWatchedThreshold = false;
   Future<void>? inFlight;
 }

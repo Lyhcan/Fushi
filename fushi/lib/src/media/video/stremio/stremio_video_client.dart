@@ -17,15 +17,20 @@ library;
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:fushi/src/media/video/online/anime_source_video_client.dart'
     show AnimeSourceTorrentVideoException;
 import 'package:fushi/src/media/video/stremio/stremio_progress_reporter.dart';
+import 'package:fushi/src/media/video/stremio/stremio_source_memory.dart';
 import 'package:fushi/src/media/video/stremio/stremio_strings.dart';
 import 'package:fushi/src/media/video/stremio/stremio_stream_resolver.dart';
 import 'package:fushi/src/media/video/stremio/stremio_stream_safety.dart';
 import 'package:fushi/src/media/video/stremio/stremio_subtitle_fetch.dart';
+import 'package:fushi/src/sync/remote_cover_fetcher.dart';
 import 'package:fushi/src/sync/remote_video_client.dart';
+import 'package:fushi_engine/media/collections/collection_season_groups.dart'
+    show kCollectionExtrasGroupKey;
 import 'package:fushi_engine/sync/fushi_library_host_service.dart'
     show
         RemoteCollectionMembership,
@@ -44,6 +49,26 @@ const String kStremioVideoIdPrefix = 'stremio:';
 
 /// Most subtitle tracks offered for one video (addons can return hundreds).
 const int kStremioMaxSubtitleTracks = 48;
+
+/// Official `stremio-core` `advance_to_video` writes `time_offset = 1` (1 ms)
+/// as a Continue Watching sentinel pointing at the next episode. Positions at
+/// or below this threshold are displayed as unwatched/00:00 with no fake bar.
+const int kStremioResumeMinPositionMs = 1000;
+
+/// Normalizes a Stremio `time_offset` so the `advance_to_video` sentinel starts
+/// playback and UI progress cleanly at `0`.
+int stremioEffectivePositionMs(int positionMs) =>
+    positionMs > kStremioResumeMinPositionMs ? positionMs : 0;
+
+/// Returns the watched fraction (`(0, 1]`) for [entry] when it holds real
+/// playback progress beyond [kStremioResumeMinPositionMs] and a positive
+/// duration; returns `null` for absent entries, unknown duration, or the
+/// 1 ms Continue Watching sentinel (`<= kStremioResumeMinPositionMs`).
+double? stremioProgressFraction(LibraryEntry? entry) {
+  if (entry == null || entry.durationMs <= 0) return null;
+  if (entry.positionMs <= kStremioResumeMinPositionMs) return null;
+  return (entry.positionMs / entry.durationMs).clamp(0.0, 1.0).toDouble();
+}
 
 /// Builds the player-facing id of [videoId] of a title of [type].
 String stremioPlayerVideoId(String type, String videoId) =>
@@ -65,6 +90,13 @@ abstract interface class StremioPlayback {
     int positionMs,
     int durationMs, {
     bool flush = false,
+  });
+
+  /// Manually marks a movie or one series episode watched/unwatched.
+  Future<Set<String>> markWatched(
+    MediaItem item, {
+    String? videoId,
+    required bool watched,
   });
 
   /// The account library (resume points). Read-only snapshot.
@@ -99,6 +131,13 @@ final class StremioClientPlayback implements StremioPlayback {
   }) => _client.progress(item, videoId, positionMs, durationMs, flush: flush);
 
   @override
+  Future<Set<String>> markWatched(
+    MediaItem item, {
+    String? videoId,
+    required bool watched,
+  }) => _client.markWatched(item, videoId: videoId, watched: watched);
+
+  @override
   List<LibraryEntry> get library => _client.library;
 }
 
@@ -110,6 +149,8 @@ class StremioVideoClient
         RemoteVideoDurationAware,
         RemoteVideoEpisodeNumber,
         RemoteVideoCollectionIsWork,
+        RemoteVideoPlayedMark,
+        RemoteCoverFetcher,
         RemoteVideoClientConnections {
   StremioVideoClient({
     required StremioPlayback stremio,
@@ -119,11 +160,15 @@ class StremioVideoClient
     this.subtitleTimeout = kStremioSubtitleTimeout,
     this.preloadedStreams = const <String, List<StremioStream>>{},
     Map<String, String> initialPinnedStreamKeys = const <String, String>{},
+    Set<String> initialWatchedVideoIds = const <String>{},
+    this.sourceMemory,
+    this.autoPickEnabled = false,
   }) : _stremio = stremio,
        _ownsHttpClient = httpClient == null,
        _http = httpClient ?? createAppHttpIoClient() {
     _videos = orderedVideos(item);
     _pinnedKeyById.addAll(initialPinnedStreamKeys);
+    _watchedVideoIds.addAll(initialWatchedVideoIds);
     _reporter =
         reporter ??
         StremioProgressReporter(
@@ -138,6 +183,13 @@ class StremioVideoClient
   final bool _ownsHttpClient;
   late final StremioProgressReporter _reporter;
   late final List<StremioVideo> _videos;
+  final Set<String> _watchedVideoIds = <String>{};
+
+  /// Remembers the user's preferred addon / bingeGroup for next-episode switches.
+  final StremioSourceMemory? sourceMemory;
+
+  /// Whether next-episode switches apply [sourceMemory] automatically.
+  final bool autoPickEnabled;
 
   /// The title this client plays.
   final MediaItem item;
@@ -185,9 +237,14 @@ class StremioVideoClient
       for (final LibraryEntry entry in _stremio.library)
         if (entry.item.id == item.id) entry.videoId: entry,
     };
+    final bool isMovie = _videos.length == 1 && item.videos.isEmpty;
     return <RemoteVideoInfo>[
       for (int i = 0; i < _videos.length; i++)
-        _infoFor(_videos[i], i, entries[_videos[i].id]),
+        _infoFor(
+          _videos[i],
+          i,
+          entries[_videos[i].id] ?? (isMovie ? entries[null] : null),
+        ),
     ];
   }
 
@@ -198,20 +255,71 @@ class StremioVideoClient
   String playerIdOf(StremioVideo video) =>
       stremioPlayerVideoId(item.type, video.id);
 
+  @override
+  String get coverCacheNamespace => 'stremio';
+
+  @override
+  Future<Uint8List> fetchRemoteCover(String coverUrl) async {
+    final StremioAssessment assessment = assessStremioSubtitleUrl(coverUrl);
+    final Uri? uri = assessment.uri;
+    if (uri == null) {
+      throw ArgumentError.value(coverUrl, 'coverUrl', 'unsafe image URL');
+    }
+    return fetchStremioBytes(
+      client: _http,
+      uri: uri,
+      headersFor: (_) => const <String, String>{},
+      maxBytes: 8 * 1024 * 1024,
+      timeout: const Duration(seconds: 15),
+      maxRedirects: 3,
+    );
+  }
+
+  /// Whether [video] is currently considered watched in the player.
+  bool _isVideoWatched(StremioVideo video, LibraryEntry? entry) {
+    if (_watchedVideoIds.contains(video.id)) return true;
+    return _videos.length == 1 &&
+        item.videos.isEmpty &&
+        (entry?.watched ?? false);
+  }
+
+  String? _firstSafeUrl(List<String?> candidates) {
+    for (final String? url in candidates) {
+      if (url != null && assessStremioSubtitleUrl(url).accepted) return url;
+    }
+    return null;
+  }
+
   RemoteVideoInfo _infoFor(StremioVideo video, int index, LibraryEntry? entry) {
-    final String? poster = item.poster;
-    final bool posterOk =
-        poster != null && assessStremioSubtitleUrl(poster).accepted;
+    final String? coverUrl = _firstSafeUrl(<String?>[
+      video.thumbnail,
+      item.background,
+      item.poster,
+    ]);
+    final int? season = video.season;
+    final String? sectionKey = _videos.length > 1
+        ? (season != null && season > 0
+              ? 's$season'
+              : kCollectionExtrasGroupKey)
+        : null;
+    final int pos = entry != null
+        ? stremioEffectivePositionMs(entry.positionMs)
+        : 0;
+    final bool watched = _isVideoWatched(video, entry);
     return RemoteVideoInfo(
       id: playerIdOf(video),
       title: _videoTitle(video),
-      hasCover: posterOk,
-      coverUrl: posterOk ? poster : null,
-      positionMs: entry?.positionMs ?? 0,
-      positionUpdatedAtMs: entry?.updatedAtMs ?? 0,
+      hasCover: coverUrl != null,
+      coverUrl: coverUrl,
+      positionMs: pos,
+      positionUpdatedAtMs: pos > 0 ? (entry?.updatedAtMs ?? 0) : 0,
       durationMs: entry != null && entry.durationMs > 0
           ? entry.durationMs
           : null,
+      completedAt: watched
+          ? (entry != null && entry.updatedAtMs > 0 ? entry.updatedAtMs : 1)
+          : null,
+      sectionKey: sectionKey,
       collection: RemoteCollectionMembership(
         collectionName: item.name,
         collectionType: 'playlist',
@@ -235,10 +343,14 @@ class StremioVideoClient
   }
 
   LibraryEntry? _entryFor(StremioVideo video) {
+    final bool isMovie = _videos.length == 1 && item.videos.isEmpty;
+    LibraryEntry? fallback;
     for (final LibraryEntry entry in _stremio.library) {
-      if (entry.item.id == item.id && entry.videoId == video.id) return entry;
+      if (entry.item.id != item.id) continue;
+      if (entry.videoId == video.id) return entry;
+      if (isMovie && entry.videoId == null) fallback ??= entry;
     }
-    return null;
+    return fallback;
   }
 
   StremioVideo? _videoForPlayerId(String id) {
@@ -273,6 +385,13 @@ class StremioVideoClient
       for (int i = 0; i < unique.length; i++) (i, unique[i]),
     ];
     indexed.sort(((int, StremioVideo) a, (int, StremioVideo) b) {
+      int rank(StremioVideo v) => v.season != null && v.season! > 0
+          ? 0
+          : v.season == 0
+          ? 1
+          : 2;
+      final int r = rank(a.$2).compareTo(rank(b.$2));
+      if (r != 0) return r;
       final int season = (a.$2.season ?? 0).compareTo(b.$2.season ?? 0);
       if (season != 0) return season;
       final int episode = (a.$2.episode ?? 0).compareTo(b.$2.episode ?? 0);
@@ -339,7 +458,7 @@ class StremioVideoClient
       resolved = _resolve(id, video, streams, addonSubtitles, providers);
     }
 
-    final _Candidate? chosen = resolved.pick(_pinnedKeyById[id]);
+    final _Candidate? chosen = _pickCandidate(id, video, resolved);
     if (chosen == null) throw resolved.failure;
     _current = resolved;
     _chosenById[id] = chosen;
@@ -385,6 +504,7 @@ class StremioVideoClient
   ) {
     final List<_Candidate> secure = <_Candidate>[];
     final List<_Candidate> cleartext = <_Candidate>[];
+    final List<_Candidate> candidates = <_Candidate>[];
     String? magnet;
     bool externalSeen = false;
     StremioRejection? firstRejection;
@@ -395,6 +515,7 @@ class StremioVideoClient
           final Uri uri = classified.uri!;
           final _Candidate candidate = _Candidate(
             stream: stream,
+            classified: classified,
             uri: uri,
             headers: classified.headers,
             label: _streamLabel(classified, uri),
@@ -409,7 +530,7 @@ class StremioVideoClient
           firstRejection ??= classified.rejection;
       }
     }
-    final List<_Candidate> candidates = <_Candidate>[...secure, ...cleartext];
+    candidates.addAll(<_Candidate>[...secure, ...cleartext]);
     // What the addons said, as names and counts only.
     final String summary = describeStremioProviders(providers);
     String withSummary(String message) =>
@@ -493,13 +614,54 @@ class StremioVideoClient
     return current.candidates.indexOf(chosen);
   }
 
+  _Candidate? _pickCandidate(
+    String id,
+    StremioVideo video,
+    _Resolved resolved,
+  ) {
+    final String? pinned = _pinnedKeyById[id];
+    if (pinned != null) return resolved.pick(pinned);
+    final StremioSourceMemory? memory = sourceMemory;
+    if (autoPickEnabled && memory != null && resolved.candidates.isNotEmpty) {
+      final StremioRememberedSource? remembered = memory.lookup(
+        item.id,
+        season: video.season,
+      );
+      if (remembered != null) {
+        final StremioClassifiedStream? matched = matchRememberedStream(
+          <StremioClassifiedStream>[
+            for (final _Candidate c in resolved.candidates) c.classified,
+          ],
+          remembered,
+        );
+        if (matched != null) {
+          for (final _Candidate c in resolved.candidates) {
+            if (c.key == matched.key) {
+              unawaited(memory.record(item.id, matched, season: video.season));
+              return c;
+            }
+          }
+        }
+      }
+    }
+    return resolved.pick(null);
+  }
+
   @override
   set streamVariantIndex(int index) {
     final _Resolved? current = _current;
     if (current == null || index < 0 || index >= current.candidates.length) {
       return;
     }
-    _pinnedKeyById[current.id] = current.candidates[index].key;
+    final _Candidate chosen = current.candidates[index];
+    _pinnedKeyById[current.id] = chosen.key;
+    final StremioSourceMemory? memory = sourceMemory;
+    final StremioVideo? video = _videoForPlayerId(current.id);
+    if (memory != null && video != null) {
+      unawaited(
+        memory.record(item.id, chosen.classified, season: video.season),
+      );
+    }
     // The menu the user just picked from is the batch we hold: reuse it for the
     // reload instead of asking every addon again.
     _reuseCandidatesOnce = true;
@@ -567,6 +729,10 @@ class StremioVideoClient
   }) async {
     final StremioVideo? video = _videoForPlayerId(sample.id);
     if (video == null) return;
+    if (sample.durationMs > 0 &&
+        sample.positionMs * 100 >= sample.durationMs * 90) {
+      _watchedVideoIds.add(video.id);
+    }
     await _stremio.progress(
       item,
       video.id,
@@ -574,6 +740,28 @@ class StremioVideoClient
       sample.durationMs,
       flush: flush,
     );
+  }
+
+  @override
+  Future<void> setRemoteVideoPlayed(String id, {required bool played}) async {
+    final StremioVideo? video = _videoForPlayerId(id);
+    if (video == null) return;
+    final bool isMovie = _videos.length == 1 && item.videos.isEmpty;
+    final Set<String> updated = await _stremio.markWatched(
+      item,
+      videoId: isMovie ? null : video.id,
+      watched: played,
+    );
+    _watchedVideoIds
+      ..clear()
+      ..addAll(updated);
+    if (isMovie) {
+      if (played) {
+        _watchedVideoIds.add(video.id);
+      } else {
+        _watchedVideoIds.remove(video.id);
+      }
+    }
   }
 
   @override
@@ -596,9 +784,12 @@ class StremioVideoClient
   }) async {
     final StremioVideo? video = _videoForPlayerId(id);
     final LibraryEntry? entry = video == null ? null : _entryFor(video);
+    final int pos = entry != null
+        ? stremioEffectivePositionMs(entry.positionMs)
+        : 0;
     return (
-      positionMs: entry?.positionMs ?? 0,
-      updatedAtMs: entry?.updatedAtMs ?? 0,
+      positionMs: pos,
+      updatedAtMs: pos > 0 ? (entry?.updatedAtMs ?? 0) : 0,
     );
   }
 
@@ -653,6 +844,7 @@ class StremioVideoClient
 final class _Candidate {
   const _Candidate({
     required this.stream,
+    required this.classified,
     required this.uri,
     required this.headers,
     required this.label,
@@ -660,6 +852,7 @@ final class _Candidate {
   });
 
   final StremioStream stream;
+  final StremioClassifiedStream classified;
   final Uri uri;
   final Map<String, String> headers;
   final String label;

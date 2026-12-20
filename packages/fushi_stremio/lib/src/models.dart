@@ -135,16 +135,27 @@ final class StremioVideo {
     required this.title,
     this.season,
     this.episode,
+    this.thumbnail,
+    this.released,
     this.streams = const [],
   });
   final String id, title;
   final int? season, episode;
+  final String? thumbnail, released;
   final List<StremioStream> streams;
+  _Json get _summaryJson => {
+    'id': id,
+    if (season != null) 'season': season,
+    if (episode != null) 'episode': episode,
+    if (released != null) 'released': released,
+  };
   factory StremioVideo._(_Json v) => StremioVideo(
     id: v['id']?.toString() ?? '',
     title: v['title']?.toString() ?? '',
     season: v['season'] is int ? v['season'] as int : null,
     episode: v['episode'] is int ? v['episode'] as int : null,
+    thumbnail: v['thumbnail']?.toString(),
+    released: v['released']?.toString(),
     streams: List.unmodifiable(_rows(v['streams']).map(StremioStream.fromJson)),
   );
 }
@@ -365,9 +376,14 @@ final class LibraryEntry {
       updatedAtMs = (v['updated'] as num?)?.toInt() ?? 0,
       favorite = v['favorite'] == true,
       continueWatching = v['continue'] == true,
-      watched = v['watched'] == true;
+      watched = v['watched'] == true,
+      watchedRaw = v['watchedRaw']?.toString();
+
+  /// Creates a library entry from JSON for unit tests without native FFI.
+  factory LibraryEntry.fromJson(Map<String, dynamic> v) => LibraryEntry._(v);
+
   final MediaItem item;
-  final String? videoId;
+  final String? videoId, watchedRaw;
   final int positionMs, durationMs, updatedAtMs;
   final bool favorite, continueWatching, watched;
 }

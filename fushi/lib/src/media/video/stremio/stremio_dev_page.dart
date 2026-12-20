@@ -51,6 +51,8 @@ import 'package:fushi/src/media/video/stremio/stremio_session_hub.dart';
 import 'package:fushi/src/media/video/stremio/stremio_settings_page.dart'
     show StremioSettingsPage;
 import 'package:fushi/src/media/video/stremio/stremio_strings.dart';
+import 'package:fushi/src/media/video/stremio/stremio_video_client.dart'
+    show stremioProgressFraction;
 import 'package:fushi/src/models/app_model.dart';
 import 'package:fushi/src/utils/adaptive/adaptive_widgets.dart';
 import 'package:fushi/src/utils/components/fushi_floating_chrome.dart';
@@ -1510,6 +1512,8 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage>
     final LibraryEntry? entry = hero.entry;
     final String? videoId = entry?.videoId;
     final bool saved = _savedIds.contains(hero.item.id);
+    final double? fraction = stremioProgressFraction(entry);
+    final bool hasProgress = fraction != null;
     return _pad(
       SliverToBoxAdapter(
         child: Padding(
@@ -1519,12 +1523,10 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage>
               item: hero.item,
               width: contentWidth,
               height: height,
-              fraction: entry != null && entry.durationMs > 0
-                  ? entry.positionMs / entry.durationMs
-                  : null,
-              primaryLabel: entry == null
-                  ? StremioText.watch
-                  : StremioText.resume,
+              fraction: fraction,
+              primaryLabel: hasProgress
+                  ? StremioText.resume
+                  : StremioText.watch,
               saved: saved,
               onPrimary: () => unawaited(
                 _open(
@@ -1627,9 +1629,7 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage>
         return _PosterCard(
           title: e.item.name,
           posterUrl: e.item.poster,
-          fraction: e.durationMs > 0 && e.positionMs > 0
-              ? e.positionMs / e.durationMs
-              : null,
+          fraction: stremioProgressFraction(e),
           onTap: () => unawaited(_open(client, e.item)),
         );
       },

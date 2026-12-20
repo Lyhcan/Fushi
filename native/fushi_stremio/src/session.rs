@@ -5,9 +5,9 @@ use crate::{
         parse_manifest_url, sanitize_accept_language, spawn_with_env,
     },
 };
-use chrono::Utc;
+use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use futures::{StreamExt, stream};
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -25,7 +25,8 @@ use stremio_core::{
         },
         library::{LibraryBucket, LibraryItem},
         profile::{AuthKey, Profile},
-        resource::MetaItemPreview,
+        resource::{MetaItemPreview, SeriesInfo, Video},
+        watched_bitfield::WatchedBitField,
     },
 };
 use tokio::sync::mpsc;
@@ -61,6 +62,80 @@ impl Drop for ActiveJob {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct VideoSummary {
+    id: String,
+    #[serde(default)]
+    season: Option<i64>,
+    #[serde(default)]
+    episode: Option<i64>,
+    #[serde(default)]
+    released: Option<String>,
+}
+
+impl VideoSummary {
+    fn to_core_video(&self) -> Video {
+        let series_info = match (self.season, self.episode) {
+            (Some(s), Some(e)) if s >= 0 && e >= 0 => {
+                match (u32::try_from(s), u32::try_from(e)) {
+                    (Ok(season), Ok(episode)) => Some(SeriesInfo { season, episode }),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        Video {
+            id: self.id.clone(),
+            title: String::new(),
+            released: self.released.as_deref().and_then(parse_released_datetime),
+            overview: None,
+            thumbnail: None,
+            streams: Vec::new(),
+            series_info,
+            epg_info: None,
+            trailer_streams: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum PendingLibraryOp {
+    Favorite {
+        item: MetaItemPreview,
+        favorite: bool,
+        at_ms: i64,
+    },
+    Progress {
+        item: MetaItemPreview,
+        video: String,
+        position: u64,
+        duration: u64,
+        #[serde(default)]
+        videos: Vec<VideoSummary>,
+        at_ms: i64,
+    },
+    MarkWatched {
+        item: MetaItemPreview,
+        #[serde(default)]
+        video: Option<String>,
+        watched: bool,
+        #[serde(default)]
+        videos: Vec<VideoSummary>,
+        at_ms: i64,
+    },
+}
+
+impl PendingLibraryOp {
+    fn item_id(&self) -> &str {
+        match self {
+            Self::Favorite { item, .. }
+            | Self::Progress { item, .. }
+            | Self::MarkWatched { item, .. } => &item.id,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Session {
     key: Option<AuthKey>,
@@ -68,7 +143,9 @@ pub struct Session {
     disabled_addons: HashSet<String>,
     library: LibraryBucket,
     library_loaded: bool,
+    hydrated_ids: HashSet<String>,
     dirty: HashMap<String, LibraryItem>,
+    pending_ops: Vec<PendingLibraryOp>,
     revision: u64,
     accept_language: Option<String>,
     jobs: HashMap<u64, ActiveJob>,
@@ -147,12 +224,19 @@ impl Session {
                 } else {
                     vec![]
                 };
+                let pending_ops = if key.is_some() && !req["pendingOps"].is_null() {
+                    serde_json::from_value::<Vec<PendingLibraryOp>>(req["pendingOps"].clone())
+                        .map_err(|_| "storage")?
+                } else {
+                    vec![]
+                };
                 *self = Self {
                     key,
                     disabled_addons,
                     revision: self.revision + 1,
                     accept_language,
                     next_job: self.next_job,
+                    pending_ops,
                     ..Default::default()
                 };
                 for item in pending {
@@ -232,13 +316,19 @@ impl Session {
                     // for conflict checks and never interpret malformed rows as deletion.
                     let meta: Vec<LibraryItemModified> =
                         datastore(&key, DatastoreCommand::Meta).await?;
+                    let pending_op_ids: HashSet<String> = self
+                        .pending_ops
+                        .iter()
+                        .map(|op| op.item_id().to_owned())
+                        .collect();
                     let ids: Vec<_> = meta
                         .into_iter()
                         .filter_map(|LibraryItemModified(id, mtime)| {
                             let known = self.library.items.get(&id);
                             (known.is_none_or(|i| {
                                 i.mtime.timestamp_millis() < mtime.timestamp_millis()
-                            }) || self.dirty.contains_key(&id))
+                            }) || self.dirty.contains_key(&id)
+                                || pending_op_ids.contains(&id))
                             .then_some(id)
                         })
                         .collect();
@@ -254,15 +344,23 @@ impl Session {
                         self.reconcile(rows);
                     }
                     self.library_loaded = true;
+                    self.hydrated_ids.clear();
+                    self.replay_pending_ops();
                     self.flush(&key).await?;
                 }
                 Ok(self.library_view())
             }
-            "change" => self.change(req),
+            "watched_videos" => self.watched_videos(req),
+            "mark_watched" => self.mark_watched(req).await,
+            "change" => self.change(req).await,
             "flush" => {
                 if let Some(key) = self.key.clone() {
-                    if !self.dirty.is_empty() {
-                        let ids: Vec<_> = self.dirty.keys().cloned().collect();
+                    if !self.dirty.is_empty() || !self.pending_ops.is_empty() {
+                        let mut id_set: HashSet<String> = self.dirty.keys().cloned().collect();
+                        for op in &self.pending_ops {
+                            id_set.insert(op.item_id().to_owned());
+                        }
+                        let ids: Vec<_> = id_set.into_iter().collect();
                         let LibraryItemsResponse(remote) = datastore(
                             &key,
                             DatastoreCommand::Get {
@@ -272,13 +370,14 @@ impl Session {
                         )
                         .await?;
                         self.reconcile(remote);
+                        self.replay_pending_ops();
                         self.flush(&key).await?;
                         let changes: Vec<_> = ids
                             .iter()
                             .filter_map(|id| self.library.items.get(id))
                             .map(entry)
                             .collect();
-                        return Ok(json!({"changes":changes,"pending":[]}));
+                        return Ok(json!({"changes":changes,"pending":[],"pendingOps":[]}));
                     }
                 }
                 Ok(self.library_view())
@@ -947,33 +1046,70 @@ impl Session {
                     }
                 }
             }
-            for url in origin_urls {
-                if let Ok(Ok(meta)) = tokio::time::timeout(
-                    std::time::Duration::from_secs(12),
-                    fetch_addon_json(&url, lang),
-                )
-                .await
-                {
-                    if let Ok(parsed) = parse_meta_response(&meta, ty) {
-                        return Ok(parsed);
-                    }
-                }
-            }
-            if other_urls.is_empty() {
+            let mut urls = origin_urls;
+            urls.extend(other_urls);
+            if urls.is_empty() {
                 return Err("unavailable");
             }
-            let mut requests = stream::iter(other_urls.into_iter().map(|url| async move {
-                match fetch_addon_json(&url, lang).await {
-                    Ok(val) => parse_meta_response(&val, ty),
-                    Err(code) => Err(code),
+            // Respect addon priority order without adding latency: dispatch in
+            // parallel and return as soon as the highest-priority addon (originAddonId
+            // first, then enabled addons in order) succeeds with valid metadata
+            // (and non-empty `videos` for series/anime).
+            // Never reject meta.id != requested_id or filter episodes by ID prefix:
+            // AIOMetadata + AIOStreams legitimately mix tmdb:/tvdb:/kitsu:/tt IDs.
+            let wants_videos =
+                ty.eq_ignore_ascii_case("series") || ty.eq_ignore_ascii_case("anime");
+            let total = urls.len();
+            let mut requests = stream::iter(urls.into_iter().enumerate().map(|(idx, url)| {
+                async move {
+                    let answer = match tokio::time::timeout(
+                        std::time::Duration::from_secs(12),
+                        fetch_addon_json(&url, lang),
+                    )
+                    .await
+                    {
+                        Ok(Ok(val)) => parse_meta_response(&val, ty),
+                        Ok(Err(code)) => Err(code),
+                        Err(_) => Err("network"),
+                    };
+                    (idx, answer)
                 }
             }))
             .buffer_unordered(4);
+            let mut slots: Vec<Option<Result<Value>>> = vec![None; total];
+            let mut next_priority = 0usize;
+            let mut best_nonempty: Option<(usize, Value)> = None;
+            let mut best_empty: Option<(usize, Value)> = None;
             let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
-            while let Ok(Some(answer)) = tokio::time::timeout_at(deadline, requests.next()).await {
-                if let Ok(parsed) = answer {
-                    return Ok(parsed);
+            while let Ok(Some((idx, answer))) =
+                tokio::time::timeout_at(deadline, requests.next()).await
+            {
+                if let Ok(ref parsed) = answer {
+                    let has_videos = meta_has_videos(parsed);
+                    if !wants_videos || has_videos {
+                        if best_nonempty.as_ref().is_none_or(|(best, _)| idx < *best) {
+                            best_nonempty = Some((idx, parsed.clone()));
+                        }
+                    } else if best_empty.as_ref().is_none_or(|(best, _)| idx < *best) {
+                        best_empty = Some((idx, parsed.clone()));
+                    }
                 }
+                slots[idx] = Some(answer);
+                while next_priority < total {
+                    match &slots[next_priority] {
+                        Some(Ok(parsed)) => {
+                            if !wants_videos || meta_has_videos(parsed) {
+                                return Ok(parsed.clone());
+                            }
+                            next_priority += 1;
+                        }
+                        Some(Err(_)) => next_priority += 1,
+                        None => break,
+                    }
+                }
+            }
+            if let Some((_, parsed)) = best_nonempty.or(best_empty) {
+                return Ok(parsed);
             }
             return Err("unavailable");
         }
@@ -1078,14 +1214,224 @@ impl Session {
         }
     }
 
-    fn change(&mut self, req: &Value) -> Result<Value> {
+    fn watched_videos(&self, req: &Value) -> Result<Value> {
+        let id = field(req, "id")?;
+        let videos = parse_video_summaries(&req["videos"]);
+        let core_videos = build_sorted_core_videos(&videos);
+        let item = self.library.items.get(id);
+        let watched = match item {
+            Some(i) => watched_ids_for(i, &core_videos),
+            None => Vec::new(),
+        };
+        let item_watched = item.is_some_and(LibraryItem::watched);
+        Ok(json!({"watched": watched, "itemWatched": item_watched}))
+    }
+
+    async fn ensure_item_hydrated(&mut self, item_id: &str) -> Result<bool> {
+        if self.key.is_none()
+            || self.library_loaded
+            || self.dirty.contains_key(item_id)
+            || self.hydrated_ids.contains(item_id)
+        {
+            return Ok(true);
+        }
+        let key = self.key.clone().expect("checked");
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(6),
+            datastore::<LibraryItemsResponse>(
+                &key,
+                DatastoreCommand::Get {
+                    ids: vec![item_id.to_owned()],
+                    all: false,
+                },
+            ),
+        )
+        .await
+        {
+            Ok(Ok(LibraryItemsResponse(rows))) => {
+                self.reconcile(rows);
+                self.hydrated_ids.insert(item_id.to_owned());
+                Ok(true)
+            }
+            Ok(Err("expired")) => Err("expired"),
+            Ok(Err(_)) | Err(_) => Ok(false),
+        }
+    }
+
+    fn queue_pending_op(&mut self, op: PendingLibraryOp) {
+        if let PendingLibraryOp::Progress {
+            item,
+            video,
+            duration,
+            position,
+            ..
+        } = &op
+        {
+            let new_reached = duration > &0 && position.saturating_mul(100) >= duration.saturating_mul(90);
+            if let Some(PendingLibraryOp::Progress {
+                item: prev_item,
+                video: prev_video,
+                duration: prev_duration,
+                position: prev_position,
+                ..
+            }) = self.pending_ops.last_mut()
+            {
+                let prev_reached =
+                    *prev_duration > 0 && prev_position.saturating_mul(100) >= prev_duration.saturating_mul(90);
+                if prev_item.id == item.id && prev_video == video && prev_reached == new_reached {
+                    self.pending_ops.pop();
+                }
+            }
+        }
+        if self.pending_ops.len() >= 200 {
+            self.pending_ops.remove(0);
+        }
+        self.pending_ops.push(op);
+    }
+
+    fn replay_pending_ops(&mut self) {
+        if self.pending_ops.is_empty() {
+            return;
+        }
+        let ops = std::mem::take(&mut self.pending_ops);
+        for op in ops {
+            match op {
+                PendingLibraryOp::Favorite {
+                    item: preview,
+                    favorite,
+                    at_ms,
+                } => {
+                    let now = DateTime::from_timestamp_millis(at_ms).unwrap_or_else(Utc::now);
+                    let mut item = self
+                        .library
+                        .items
+                        .get(&preview.id)
+                        .cloned()
+                        .unwrap_or_else(|| LibraryItem::from((&preview, PhantomData::<Host>)));
+                    apply_favorite(&mut item, favorite, now);
+                    if self.key.is_some() && item.should_sync::<Host>() {
+                        self.dirty.insert(item.id.clone(), item.clone());
+                    }
+                    self.library.items.insert(item.id.clone(), item);
+                }
+                PendingLibraryOp::Progress {
+                    item: preview,
+                    video,
+                    position,
+                    duration,
+                    videos,
+                    at_ms,
+                } => {
+                    if duration == 0 {
+                        continue;
+                    }
+                    let now = DateTime::from_timestamp_millis(at_ms).unwrap_or_else(Utc::now);
+                    let mut item = self
+                        .library
+                        .items
+                        .get(&preview.id)
+                        .cloned()
+                        .unwrap_or_else(|| LibraryItem::from((&preview, PhantomData::<Host>)));
+                    let core_videos = build_sorted_core_videos(&videos);
+                    if apply_progress(&mut item, &video, position, duration, &core_videos, now) {
+                        if self.key.is_some() && item.should_sync::<Host>() {
+                            self.dirty.insert(item.id.clone(), item.clone());
+                        }
+                        self.library.items.insert(item.id.clone(), item);
+                    }
+                }
+                PendingLibraryOp::MarkWatched {
+                    item: preview,
+                    video,
+                    watched,
+                    videos,
+                    at_ms,
+                } => {
+                    let now = DateTime::from_timestamp_millis(at_ms).unwrap_or_else(Utc::now);
+                    let mut item = self
+                        .library
+                        .items
+                        .get(&preview.id)
+                        .cloned()
+                        .unwrap_or_else(|| LibraryItem::from((&preview, PhantomData::<Host>)));
+                    let core_videos = build_sorted_core_videos(&videos);
+                    if apply_mark_watched(
+                        &mut item,
+                        video.as_deref(),
+                        watched,
+                        &core_videos,
+                        now,
+                    )
+                    .is_ok()
+                    {
+                        if self.key.is_some() && item.should_sync::<Host>() {
+                            self.dirty.insert(item.id.clone(), item.clone());
+                        }
+                        self.library.items.insert(item.id.clone(), item);
+                    }
+                }
+            }
+        }
+    }
+
+    async fn mark_watched(&mut self, req: &Value) -> Result<Value> {
         let preview: MetaItemPreview =
             serde_json::from_value(req["item"].clone()).map_err(|_| "invalid")?;
-        // The API replaces a complete LibraryItem. Until the first pull succeeds
-        // we can safely edit only records recovered from the secure queue.
-        if self.key.is_some() && !self.library_loaded && !self.dirty.contains_key(&preview.id) {
-            return Err("sync_required");
+        let watched = req["watched"].as_bool().ok_or("invalid")?;
+        let video = req["video"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let videos = parse_video_summaries(&req["videos"]);
+        let core_videos = build_sorted_core_videos(&videos);
+        if video.is_some() && core_videos.is_empty() {
+            // Never overwrite an existing WatchedBitField without the video list.
+            return Err("invalid");
         }
+        let hydrated = self.ensure_item_hydrated(&preview.id).await?;
+        let now = Utc::now();
+        let mut item = self
+            .library
+            .items
+            .get(&preview.id)
+            .cloned()
+            .unwrap_or_else(|| LibraryItem::from((&preview, PhantomData::<Host>)));
+        apply_mark_watched(&mut item, video.as_deref(), watched, &core_videos, now)?;
+        if hydrated {
+            if self.key.is_some() && item.should_sync::<Host>() {
+                self.dirty.insert(item.id.clone(), item.clone());
+            }
+        } else {
+            self.queue_pending_op(PendingLibraryOp::MarkWatched {
+                item: preview,
+                video,
+                watched,
+                videos,
+                at_ms: now.timestamp_millis(),
+            });
+        }
+        let watched_list = watched_ids_for(&item, &core_videos);
+        self.library.items.insert(item.id.clone(), item.clone());
+        Ok(json!({
+            "entry": entry(&item),
+            "watchedVideos": watched_list,
+            "pending": self.pending(),
+            "pendingOps": self.pending_ops,
+        }))
+    }
+
+    async fn change(&mut self, req: &Value) -> Result<Value> {
+        let preview: MetaItemPreview =
+            serde_json::from_value(req["item"].clone()).map_err(|_| "invalid")?;
+        let favorite = req["favorite"].as_bool();
+        let videos = if favorite.is_some() {
+            Vec::new()
+        } else {
+            parse_video_summaries(&req["videos"])
+        };
+        let core_videos = build_sorted_core_videos(&videos);
+        let hydrated = self.ensure_item_hydrated(&preview.id).await?;
         let mut item = self
             .library
             .items
@@ -1093,9 +1439,17 @@ impl Session {
             .cloned()
             .unwrap_or_else(|| LibraryItem::from((&preview, PhantomData::<Host>)));
         let now = Utc::now();
-        if let Some(fav) = req["favorite"].as_bool() {
-            item.removed = !fav;
-            item.temp = false;
+        let mut changed = true;
+        let mut pending_op = None;
+        if let Some(fav) = favorite {
+            apply_favorite(&mut item, fav, now);
+            if !hydrated {
+                pending_op = Some(PendingLibraryOp::Favorite {
+                    item: preview,
+                    favorite: fav,
+                    at_ms: now.timestamp_millis(),
+                });
+            }
         } else {
             let id = field(req, "video")?;
             let offset = req["position"].as_u64().ok_or("invalid")?;
@@ -1103,25 +1457,35 @@ impl Session {
                 .as_u64()
                 .filter(|v| *v > 0)
                 .ok_or("invalid")?;
-            let state = &mut item.state;
-            if state.video_id.as_deref() != Some(id) {
-                state.time_watched = 0;
-            }
-            state.video_id = Some(id.into());
-            state.duration = duration;
-            state.last_watched = Some(now);
-            state.time_offset = offset.min(duration);
-            item.temp = item.removed;
-            if offset >= duration {
-                item.mark_as_watched::<Host>(true);
+            changed = apply_progress(&mut item, id, offset, duration, &core_videos, now);
+            if changed && !hydrated {
+                pending_op = Some(PendingLibraryOp::Progress {
+                    item: preview,
+                    video: id.to_owned(),
+                    position: offset,
+                    duration,
+                    videos,
+                    at_ms: now.timestamp_millis(),
+                });
             }
         }
-        item.mtime = now;
-        if self.key.is_some() && item.should_sync::<Host>() {
-            self.dirty.insert(item.id.clone(), item.clone());
+        if changed {
+            if hydrated {
+                if self.key.is_some() && item.should_sync::<Host>() {
+                    self.dirty.insert(item.id.clone(), item.clone());
+                }
+            } else if let Some(op) = pending_op {
+                self.queue_pending_op(op);
+            }
+            self.library.items.insert(item.id.clone(), item.clone());
         }
-        self.library.items.insert(item.id.clone(), item.clone());
-        Ok(json!({"entry":entry(&item),"pending":self.pending()}))
+        let watched_list = watched_ids_for(&item, &core_videos);
+        Ok(json!({
+            "entry": entry(&item),
+            "watchedVideos": watched_list,
+            "pending": self.pending(),
+            "pendingOps": self.pending_ops,
+        }))
     }
     fn reconcile(&mut self, remote: Vec<LibraryItem>) {
         for item in &remote {
@@ -1158,8 +1522,279 @@ impl Session {
             .filter(|i| !i.removed || i.temp || i.watched() || i.state.time_offset > 0)
             .map(entry)
             .collect();
-        json!({"library":items,"pending":self.pending()})
+        json!({"library":items,"pending":self.pending(),"pendingOps":self.pending_ops})
     }
+}
+
+fn meta_has_videos(parsed: &Value) -> bool {
+    parsed
+        .get("videos")
+        .and_then(|v| v.as_array())
+        .is_some_and(|a| !a.is_empty())
+}
+
+fn parse_released_datetime(raw: &str) -> Option<DateTime<Utc>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+        return Some(dt.with_timezone(&Utc));
+    }
+    if let Some(date_part) = trimmed.get(..10) {
+        if let Ok(date) = NaiveDate::parse_from_str(date_part, "%Y-%m-%d") {
+            return date
+                .and_hms_opt(0, 0, 0)
+                .map(|naive| Utc.from_utc_datetime(&naive));
+        }
+    }
+    None
+}
+
+fn parse_video_summaries(value: &Value) -> Vec<VideoSummary> {
+    let Some(arr) = value.as_array() else {
+        return Vec::new();
+    };
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(arr.len());
+    for v in arr {
+        let Ok(summary) = serde_json::from_value::<VideoSummary>(v.clone()) else {
+            continue;
+        };
+        if summary.id.trim().is_empty() || !seen.insert(summary.id.clone()) {
+            continue;
+        }
+        out.push(summary);
+    }
+    out
+}
+
+/// Orders videos in play order: positive seasons ascending (by season, episode),
+/// then season 0 (Specials) and unseasoned videos at the end.
+fn build_sorted_core_videos(summaries: &[VideoSummary]) -> Vec<Video> {
+    let mut indexed: Vec<(usize, Video)> = summaries
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (i, s.to_core_video()))
+        .collect();
+    indexed.sort_by(|(ia, a), (ib, b)| {
+        let key = |v: &Video| -> (u8, u32, u32) {
+            match v.series_info.as_ref() {
+                Some(info) if info.season > 0 => (0, info.season, info.episode),
+                Some(info) => (1, 0, info.episode),
+                None => (2, 0, 0),
+            }
+        };
+        key(a).cmp(&key(b)).then_with(|| ia.cmp(ib))
+    });
+    indexed.into_iter().map(|(_, v)| v).collect()
+}
+
+fn watched_ids_for(item: &LibraryItem, videos: &[Video]) -> Vec<String> {
+    if videos.is_empty() {
+        return Vec::new();
+    }
+    let bf = item.state.watched_bitfield(videos);
+    videos
+        .iter()
+        .filter(|v| bf.get_video(&v.id))
+        .map(|v| v.id.clone())
+        .collect()
+}
+
+fn next_released_video_id(
+    videos: &[Video],
+    current_id: &str,
+    now: &DateTime<Utc>,
+    skip_watched: Option<&WatchedBitField>,
+) -> Option<String> {
+    let mut pos = videos.iter().position(|v| v.id == current_id)?;
+    loop {
+        let current = videos.get(pos)?;
+        let next = videos.get(pos + 1)?;
+        let cur_season = current.series_info.as_ref().map(|s| s.season).unwrap_or(0);
+        let next_season = next.series_info.as_ref().map(|s| s.season).unwrap_or(0);
+        // Do not cross from a regular season into season 0 Specials / unseasoned.
+        if cur_season > 0 && next_season == 0 {
+            return None;
+        }
+        let released = next.released.as_ref().is_none_or(|r| r <= now);
+        if !released {
+            return None;
+        }
+        if let Some(bf) = skip_watched {
+            if bf.get_video(&next.id) {
+                pos += 1;
+                continue;
+            }
+        }
+        return Some(next.id.clone());
+    }
+}
+
+fn apply_favorite(item: &mut LibraryItem, favorite: bool, now: DateTime<Utc>) {
+    item.removed = !favorite;
+    item.temp = false;
+    item.mtime = now;
+}
+
+/// Applies a progress sample using official `stremio-core` state semantics.
+/// Returns `false` when the sample is a credits-region no-op (prevents reverting
+/// `video_id` back to the just-completed episode or double-counting `times_watched`).
+fn apply_progress(
+    item: &mut LibraryItem,
+    video_id: &str,
+    offset: u64,
+    duration: u64,
+    core_videos: &[Video],
+    now: DateTime<Utc>,
+) -> bool {
+    let reached_watched = offset.saturating_mul(100) >= duration.saturating_mul(90);
+    let has_series_videos = !core_videos.is_empty();
+    let video_in_list = has_series_videos && core_videos.iter().any(|v| v.id == video_id);
+    let next_id = if video_in_list {
+        next_released_video_id(core_videos, video_id, &now, None)
+    } else {
+        None
+    };
+
+    if reached_watched {
+        let already_in_bitfield =
+            video_in_list && item.state.watched_bitfield(core_videos).get_video(video_id);
+        let already_advanced = next_id.is_some()
+            && item.state.video_id.as_deref() == next_id.as_deref()
+            && item.state.time_offset <= 1
+            && already_in_bitfield;
+        let already_flagged_same =
+            item.state.video_id.as_deref() == Some(video_id) && item.state.flagged_watched > 0;
+        let already_completed_movie = !has_series_videos
+            && item.state.video_id.as_deref() == Some(video_id)
+            && item.state.time_offset == 0
+            && item.state.times_watched > 0;
+        if already_advanced || already_flagged_same || already_completed_movie {
+            return false;
+        }
+
+        let clamped = offset.min(duration);
+        let delta = if item.state.video_id.as_deref() == Some(video_id) {
+            clamped.saturating_sub(item.state.time_offset)
+        } else {
+            0
+        };
+        item.state.overall_time_watched = item.state.overall_time_watched.saturating_add(delta);
+        item.state.time_watched = item.state.time_watched.saturating_add(delta);
+        item.state.duration = duration;
+        item.state.last_watched = Some(now);
+        item.state.flagged_watched = 1;
+        item.state.times_watched = item.state.times_watched.saturating_add(1);
+        // Anti-corruption invariant: only update state.watched when the full
+        // episode list containing this video is available.
+        if video_in_list {
+            let mut bf = item.state.watched_bitfield(core_videos);
+            bf.set_video(video_id, true);
+            item.state.watched = Some(bf.into());
+        }
+        item.temp = item.removed;
+        if let Some(next) = next_id {
+            // Zero time_watched before advance_to_video so overall_time_watched
+            // is not double-counted.
+            item.state.time_watched = 0;
+            item.advance_to_video(&next);
+        } else {
+            item.state.video_id = Some(video_id.to_owned());
+            item.state.time_offset = 0;
+            item.state.flagged_watched = 1;
+        }
+        item.mtime = now;
+        return true;
+    }
+
+    let clamped = offset.min(duration);
+    if item.state.video_id.as_deref() != Some(video_id) {
+        item.state.video_id = Some(video_id.to_owned());
+        item.state.overall_time_watched = item
+            .state
+            .overall_time_watched
+            .saturating_add(item.state.time_watched);
+        item.state.time_watched = 0;
+        item.state.flagged_watched = 0;
+    } else {
+        if clamped > item.state.time_offset {
+            let delta = clamped.saturating_sub(item.state.time_offset);
+            item.state.time_watched = item.state.time_watched.saturating_add(delta);
+            item.state.overall_time_watched =
+                item.state.overall_time_watched.saturating_add(delta);
+        }
+        if item.state.flagged_watched > 0 {
+            // Explicit rewind below 90%: allow re-crossing cleanly later.
+            item.state.flagged_watched = 0;
+        }
+    }
+    if !(clamped == 0 && item.state.time_offset == 1) {
+        item.state.time_offset = clamped;
+    }
+    item.state.duration = duration;
+    item.state.last_watched = Some(now);
+    item.temp = item.removed;
+    item.mtime = now;
+    true
+}
+
+fn apply_mark_watched(
+    item: &mut LibraryItem,
+    video_id: Option<&str>,
+    watched: bool,
+    core_videos: &[Video],
+    now: DateTime<Utc>,
+) -> Result<()> {
+    if let Some(vid) = video_id {
+        if core_videos.is_empty() {
+            return Err("invalid");
+        }
+        let target = core_videos
+            .iter()
+            .find(|v| v.id == vid)
+            .ok_or("invalid")?;
+        let bf = item.state.watched_bitfield(core_videos);
+        let was_watched = bf.get_video(vid);
+        item.mark_video_as_watched::<Host>(&bf, target, watched);
+        if watched {
+            if !was_watched {
+                item.state.times_watched = item.state.times_watched.saturating_add(1);
+            }
+            if item.state.video_id.as_deref() == Some(vid) {
+                let updated_bf = item.state.watched_bitfield(core_videos);
+                if let Some(next_id) =
+                    next_released_video_id(core_videos, vid, &now, Some(&updated_bf))
+                {
+                    item.advance_to_video(&next_id);
+                } else {
+                    item.state.time_offset = 0;
+                    item.state.flagged_watched = 1;
+                }
+            }
+        } else if item.state.video_id.as_deref() == Some(vid) && item.state.flagged_watched > 0 {
+            item.state.flagged_watched = 0;
+        }
+    } else {
+        // Anti-corruption invariant: never wipe a series bitfield via a whole-item toggle.
+        if item.state.watched.is_some() && core_videos.is_empty() {
+            return Err("invalid");
+        }
+        item.mark_as_watched::<Host>(watched);
+        item.state.flagged_watched = if watched { 1 } else { 0 };
+        if item.state.video_id.is_none() {
+            item.state.video_id = Some(
+                item.behavior_hints
+                    .default_video_id
+                    .clone()
+                    .unwrap_or_else(|| item.id.clone()),
+            );
+        }
+    }
+    item.temp = item.removed;
+    item.mtime = now;
+    Ok(())
 }
 fn fnv1a_64(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf29ce484222325;
@@ -1450,6 +2085,13 @@ fn parse_meta_response(val: &Value, fallback_type: &str) -> Result<Value> {
             if let Some(thumb) = vo.get("thumbnail").and_then(normalize_image_url) {
                 item.insert("thumbnail".into(), Value::String(thumb));
             }
+            if let Some(released) = vo
+                .get("released")
+                .and_then(as_stringish)
+                .or_else(|| vo.get("firstAired").and_then(as_stringish))
+            {
+                item.insert("released".into(), Value::String(released));
+            }
             if let Some(overview) = vo
                 .get("overview")
                 .and_then(as_stringish)
@@ -1600,9 +2242,16 @@ fn supports_resource(manifest: &Manifest, path: &ResourcePath) -> bool {
 }
 
 fn entry(i: &LibraryItem) -> Value {
+    let watched_raw = i
+        .state
+        .watched
+        .as_ref()
+        .and_then(|w| serde_json::to_value(w).ok())
+        .unwrap_or(Value::Null);
     json!({"id":i.id,"name":i.name,"type":i.r#type,"poster":i.poster,"video":i.state.video_id,
         "position":i.state.time_offset,"duration":i.state.duration,"updated":i.mtime.timestamp_millis(),
-        "favorite":!i.removed,"continue":i.is_in_continue_watching(),"watched":i.watched()})
+        "favorite":!i.removed,"continue":i.is_in_continue_watching(),"watched":i.watched(),
+        "watchedRaw":watched_raw})
 }
 async fn collection(key: &AuthKey) -> Result<Vec<Descriptor>> {
     let result: CollectionResponse = api(&APIRequest::AddonCollectionGet {
@@ -1629,16 +2278,15 @@ mod tests {
     use super::*;
     use crate::env::valid_url;
 
-    #[test]
-    fn pending_and_remote_changes_obey_core_timestamps() {
+    #[tokio::test]
+    async fn pending_and_remote_changes_obey_core_timestamps() {
         let mut s = Session {
             key: Some(AuthKey(String::new())),
+            library_loaded: true,
             ..Default::default()
         };
         let req = json!({"item":{"id":"ep","type":"series","name":"Example"},"video":"ep:2:3","duration":90000,"position":2000});
-        assert_eq!(s.change(&req), Err("sync_required"));
-        s.library_loaded = true;
-        let result = s.change(&req).unwrap();
+        let result = s.change(&req).await.unwrap();
         assert_eq!(result["entry"]["continue"], true);
         let mut remote = s.dirty["ep"].clone();
         remote.mtime -= chrono::Duration::seconds(2);
@@ -1650,6 +2298,189 @@ mod tests {
         s.reconcile(vec![remote]);
         assert_eq!(s.library.items["ep"].state.time_offset, 10);
         assert!(s.dirty.is_empty());
+    }
+
+    #[test]
+    fn progress_90_percent_credits_guard_and_rewind() {
+        let videos = vec![
+            VideoSummary {
+                id: "tt1:1:1".into(),
+                season: Some(1),
+                episode: Some(1),
+                released: Some("2025-01-01T00:00:00Z".into()),
+            },
+            VideoSummary {
+                id: "tt1:1:2".into(),
+                season: Some(1),
+                episode: Some(2),
+                released: Some("2025-01-08T00:00:00Z".into()),
+            },
+        ];
+        let core_videos = build_sorted_core_videos(&videos);
+        let preview: MetaItemPreview = serde_json::from_value(json!({
+            "id": "tt1",
+            "type": "series",
+            "name": "Show"
+        }))
+        .unwrap();
+        let mut item = LibraryItem::from((&preview, PhantomData::<Host>));
+        let now = Utc::now();
+
+        assert!(apply_progress(&mut item, "tt1:1:1", 50_000, 100_000, &core_videos, now));
+        assert_eq!(item.state.video_id.as_deref(), Some("tt1:1:1"));
+        assert_eq!(item.state.time_offset, 50_000);
+        assert_eq!(item.state.times_watched, 0);
+
+        // Cross 90%: marks E01 watched and advances Continue Watching to E02 (1 ms sentinel).
+        assert!(apply_progress(&mut item, "tt1:1:1", 91_000, 100_000, &core_videos, now));
+        assert_eq!(item.state.video_id.as_deref(), Some("tt1:1:2"));
+        assert_eq!(item.state.time_offset, 1);
+        assert!(item.is_in_continue_watching());
+        assert_eq!(item.state.times_watched, 1);
+        assert_eq!(watched_ids_for(&item, &core_videos), vec!["tt1:1:1"]);
+
+        // Subsequent credits ticks (93%, flush 95%) must be no-ops.
+        assert!(!apply_progress(&mut item, "tt1:1:1", 93_000, 100_000, &core_videos, now));
+        assert!(!apply_progress(&mut item, "tt1:1:1", 95_000, 100_000, &core_videos, now));
+        assert_eq!(item.state.video_id.as_deref(), Some("tt1:1:2"));
+        assert_eq!(item.state.time_offset, 1);
+        assert_eq!(item.state.times_watched, 1);
+        assert_eq!(watched_ids_for(&item, &core_videos), vec!["tt1:1:1"]);
+
+        // Explicit rewind below 90% moves back to E01 at 50%.
+        assert!(apply_progress(&mut item, "tt1:1:1", 50_000, 100_000, &core_videos, now));
+        assert_eq!(item.state.video_id.as_deref(), Some("tt1:1:1"));
+        assert_eq!(item.state.time_offset, 50_000);
+    }
+
+    #[test]
+    fn empty_videos_never_corrupts_existing_watched_bitfield() {
+        let videos = build_sorted_core_videos(&[
+            VideoSummary {
+                id: "s:1:1".into(),
+                season: Some(1),
+                episode: Some(1),
+                released: Some("2025-01-01".into()),
+            },
+            VideoSummary {
+                id: "s:1:2".into(),
+                season: Some(1),
+                episode: Some(2),
+                released: Some("2025-01-02".into()),
+            },
+        ]);
+        let preview: MetaItemPreview =
+            serde_json::from_value(json!({"id": "s", "type": "series", "name": "S"})).unwrap();
+        let mut item = LibraryItem::from((&preview, PhantomData::<Host>));
+        let mut bf = item.state.watched_bitfield(&videos);
+        bf.set_video("s:1:1", true);
+        bf.set_video("s:1:2", true);
+        item.state.watched = Some(bf.into());
+        let original = item.state.watched.clone();
+        let now = Utc::now();
+
+        apply_progress(&mut item, "s:1:2", 40_000, 100_000, &[], now);
+        assert_eq!(item.state.watched, original);
+        apply_progress(&mut item, "s:1:2", 95_000, 100_000, &[], now);
+        assert_eq!(item.state.watched, original);
+        assert_eq!(watched_ids_for(&item, &videos), vec!["s:1:1", "s:1:2"]);
+        assert_eq!(apply_mark_watched(&mut item, None, false, &[], now), Err("invalid"));
+        assert_eq!(item.state.watched, original);
+    }
+
+    #[test]
+    fn last_episode_unreleased_specials_and_movie_90_percent() {
+        let now = Utc::now();
+        let future = (now + chrono::Duration::days(30)).to_rfc3339();
+        let videos = build_sorted_core_videos(&[
+            VideoSummary {
+                id: "sh:0:1".into(),
+                season: Some(0),
+                episode: Some(1),
+                released: Some("2025-01-01".into()),
+            },
+            VideoSummary {
+                id: "sh:1:1".into(),
+                season: Some(1),
+                episode: Some(1),
+                released: Some("2025-01-01".into()),
+            },
+            VideoSummary {
+                id: "sh:1:2".into(),
+                season: Some(1),
+                episode: Some(2),
+                released: Some(future),
+            },
+        ]);
+        // Specials must sort after numbered seasons.
+        assert_eq!(videos[0].id, "sh:1:1");
+        assert_eq!(videos[2].id, "sh:0:1");
+
+        let preview: MetaItemPreview =
+            serde_json::from_value(json!({"id": "sh", "type": "series", "name": "Sh"})).unwrap();
+        let mut item = LibraryItem::from((&preview, PhantomData::<Host>));
+        assert!(apply_progress(&mut item, "sh:1:1", 90_000, 100_000, &videos, now));
+        assert_eq!(item.state.video_id.as_deref(), Some("sh:1:1"));
+        assert_eq!(item.state.time_offset, 0);
+        assert!(!item.is_in_continue_watching());
+        assert_eq!(item.state.times_watched, 1);
+        assert!(!apply_progress(&mut item, "sh:1:1", 98_000, 100_000, &videos, now));
+        assert_eq!(item.state.times_watched, 1);
+
+        // Movie at 90%: watched = true, time_offset = 0, credits no-op.
+        let movie_preview: MetaItemPreview =
+            serde_json::from_value(json!({"id": "mv", "type": "movie", "name": "Mv"})).unwrap();
+        let mut movie = LibraryItem::from((&movie_preview, PhantomData::<Host>));
+        assert!(apply_progress(&mut movie, "mv", 90_000, 100_000, &[], now));
+        assert!(movie.watched());
+        assert_eq!(movie.state.time_offset, 0);
+        assert_eq!(movie.state.times_watched, 1);
+        assert!(!apply_progress(&mut movie, "mv", 96_000, 100_000, &[], now));
+        assert_eq!(movie.state.times_watched, 1);
+    }
+
+    #[test]
+    fn manual_mark_watched_preserves_history_and_reconciles_continue_watching() {
+        let now = Utc::now();
+        let videos = build_sorted_core_videos(&[
+            VideoSummary {
+                id: "m:1:1".into(),
+                season: Some(1),
+                episode: Some(1),
+                released: Some("2025-01-01".into()),
+            },
+            VideoSummary {
+                id: "m:1:2".into(),
+                season: Some(1),
+                episode: Some(2),
+                released: Some("2025-01-02".into()),
+            },
+            VideoSummary {
+                id: "m:1:3".into(),
+                season: Some(1),
+                episode: Some(3),
+                released: Some("2025-01-03".into()),
+            },
+        ]);
+        let preview: MetaItemPreview =
+            serde_json::from_value(json!({"id": "m", "type": "series", "name": "M"})).unwrap();
+        let mut item = LibraryItem::from((&preview, PhantomData::<Host>));
+        item.state.video_id = Some("m:1:1".into());
+        item.state.time_offset = 15_000;
+
+        apply_mark_watched(&mut item, Some("m:1:2"), true, &videos, now).unwrap();
+        assert_eq!(watched_ids_for(&item, &videos), vec!["m:1:2"]);
+        assert_eq!(item.state.video_id.as_deref(), Some("m:1:1"));
+
+        // Marking current episode E01 watched skips already-watched E02 and advances to E03.
+        apply_mark_watched(&mut item, Some("m:1:1"), true, &videos, now).unwrap();
+        assert_eq!(watched_ids_for(&item, &videos), vec!["m:1:1", "m:1:2"]);
+        assert_eq!(item.state.video_id.as_deref(), Some("m:1:3"));
+        assert_eq!(item.state.time_offset, 1);
+
+        // Unmarking E01 leaves E02 intact.
+        apply_mark_watched(&mut item, Some("m:1:1"), false, &videos, now).unwrap();
+        assert_eq!(watched_ids_for(&item, &videos), vec!["m:1:2"]);
     }
     #[test]
     fn invalid_manifest_and_non_https_sources_are_rejected() {
@@ -1935,7 +2766,7 @@ mod protocol {
             assert_eq!(streams["providers"][0]["status"],"ok");
             assert_eq!(streams["providers"][0]["count"],1);
             assert_eq!(s.dispatch("subtitles",&video).await.unwrap()[0]["lang"],"eng");
-            let changed=s.change(&json!({"item":page[0],"video":"episode","position":12000,"duration":30000})).unwrap();
+            let changed=s.change(&json!({"item":page[0],"video":"episode","position":12000,"duration":30000})).await.unwrap();
             let mut restored=Session::default();
             let snapshot=restored.dispatch("restore",&json!({"key":auth["key"],"pending":changed["pending"]})).await.unwrap();
             assert_eq!(snapshot["library"][0]["position"],12000);
@@ -1946,6 +2777,225 @@ mod protocol {
             s.dispatch("logout",&Value::Null).await.unwrap();
             assert!(s.key.is_none()&&s.library.items.is_empty());
         }).await;
+    }
+
+    fn priority_meta_fixture(uri: &http::Uri, _body: Value) -> Value {
+        let stamp = "2026-01-01T00:00:00Z";
+        if uri.host() == Some("api.strem.io") {
+            let result = match uri.path() {
+                "/api/login" => json!({"authKey":"fixture","user":{
+                    "_id":"sample","email":"sample@example.org","lastModified":stamp,"dateRegistered":stamp,
+                    "gdpr_consent":{"tos":true,"privacy":true,"marketing":false}
+                }}),
+                "/api/addonCollectionGet" => json!({
+                    "addons": [
+                        {
+                            "manifest": {
+                                "id": "org.aio.first",
+                                "name": "AIO First",
+                                "version": "1.0.0",
+                                "types": ["series"],
+                                "resources": ["meta"],
+                                "catalogs": []
+                            },
+                            "transportUrl": "https://first-meta.example/manifest.json"
+                        },
+                        {
+                            "manifest": {
+                                "id": "org.second.meta",
+                                "name": "Second Meta",
+                                "version": "1.0.0",
+                                "types": ["series"],
+                                "resources": ["meta"],
+                                "catalogs": []
+                            },
+                            "transportUrl": "https://second-meta.example/manifest.json"
+                        }
+                    ],
+                    "lastModified": stamp
+                }),
+                "/api/datastoreGet" => {
+                    let preview: MetaItemPreview = serde_json::from_value(
+                        json!({"id":"tmdb:999","type":"series","name":"Cross Prefix Show"}),
+                    )
+                    .unwrap();
+                    let core_vids = build_sorted_core_videos(&[
+                        VideoSummary {
+                            id: "tt009:1:1".into(),
+                            season: Some(1),
+                            episode: Some(1),
+                            released: Some("2025-01-01T00:00:00Z".into()),
+                        },
+                        VideoSummary {
+                            id: "tt009:1:2".into(),
+                            season: Some(1),
+                            episode: Some(2),
+                            released: Some("2025-01-08".into()),
+                        },
+                    ]);
+                    let mut cloud = LibraryItem::from((&preview, PhantomData::<Host>));
+                    cloud.removed = false;
+                    cloud.temp = false;
+                    cloud.state.video_id = Some("tt009:1:2".into());
+                    cloud.state.time_offset = 1000;
+                    cloud.state.duration = 60000;
+                    cloud.state.times_watched = 1;
+                    let mut bf = cloud.state.watched_bitfield(&core_vids);
+                    bf.set_video("tt009:1:1", true);
+                    cloud.state.watched = Some(bf.into());
+                    json!([cloud])
+                }
+                "/api/datastoreMeta" => json!([["tmdb:999", 1767225600000_i64]]),
+                "/api/datastorePut" => json!({"success": true}),
+                _ => panic!("unexpected API route"),
+            };
+            return json!({"result": result});
+        }
+        match uri.host() {
+            Some("first-meta.example") => json!({
+                "meta": {
+                    "id": "tmdb:999",
+                    "type": "series",
+                    "name": "Priority Won",
+                    "videos": [
+                        {
+                            "id": "tt009:1:1",
+                            "title": "Ep 1",
+                            "season": 1,
+                            "episode": 1,
+                            "thumbnail": "https://img.example/e1.jpg",
+                            "released": "2025-01-01T00:00:00Z"
+                        },
+                        {
+                            "id": "tt009:1:2",
+                            "title": "Ep 2",
+                            "season": 1,
+                            "episode": 2,
+                            "firstAired": "2025-01-08"
+                        }
+                    ]
+                }
+            }),
+            Some("second-meta.example") => json!({
+                "meta": {
+                    "id": "tmdb:999",
+                    "type": "series",
+                    "name": "Lower Priority",
+                    "videos": [{"id": "tt009:1:1", "title": "Wrong", "season": 1, "episode": 1}]
+                }
+            }),
+            other => panic!("unexpected host {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn meta_priority_preserves_cross_prefix_and_hydrates_on_demand() {
+        FIXTURE.scope(priority_meta_fixture, async {
+            let mut s = Session::default();
+            let auth = s
+                .dispatch("login", &json!({"email":"sample@example.org","password":"fixture"}))
+                .await
+                .unwrap();
+            s.dispatch("restore", &auth).await.unwrap();
+            s.dispatch("addons", &Value::Null).await.unwrap();
+
+            let details = s
+                .dispatch("meta", &json!({"type": "series", "id": "tmdb:999"}))
+                .await
+                .unwrap();
+            assert_eq!(details["name"], "Priority Won");
+            assert_eq!(details["videos"].as_array().unwrap().len(), 2);
+            assert_eq!(details["videos"][0]["id"], "tt009:1:1");
+            assert_eq!(details["videos"][0]["thumbnail"], "https://img.example/e1.jpg");
+            assert_eq!(details["videos"][0]["released"], "2025-01-01T00:00:00Z");
+            assert_eq!(details["videos"][1]["released"], "2025-01-08");
+
+            // library_loaded is still false: on-demand hydration fetches cloud LibraryItem
+            // before mutating so cloud favorite/watched state is never lost.
+            assert!(!s.library_loaded);
+            let res = s
+                .dispatch(
+                    "change",
+                    &json!({
+                        "item": {"id": "tmdb:999", "type": "series", "name": "Cross Prefix Show"},
+                        "video": "tt009:1:2",
+                        "position": 95000,
+                        "duration": 100000,
+                        "videos": details["videos"]
+                    }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res["entry"]["favorite"], true);
+            assert_eq!(res["entry"]["watched"], true);
+            let watched = res["watchedVideos"].as_array().unwrap();
+            assert!(watched.contains(&json!("tt009:1:1")));
+            assert!(watched.contains(&json!("tt009:1:2")));
+            assert!(s.hydrated_ids.contains("tmdb:999"));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn offline_pending_ops_queue_and_merge_safely_on_sync() {
+        let mut s = Session {
+            key: Some(AuthKey("offline".into())),
+            library_loaded: false,
+            ..Default::default()
+        };
+        // Pre-seed hydrated_ids miss with offline failure path by calling queue_pending_op directly
+        // and verifying replay merges over cloud item with existing watched bitfield.
+        let videos = vec![
+            VideoSummary {
+                id: "off:1:1".into(),
+                season: Some(1),
+                episode: Some(1),
+                released: Some("2025-01-01".into()),
+            },
+            VideoSummary {
+                id: "off:1:2".into(),
+                season: Some(1),
+                episode: Some(2),
+                released: Some("2025-01-08".into()),
+            },
+        ];
+        let preview: MetaItemPreview =
+            serde_json::from_value(json!({"id": "off", "type": "series", "name": "Off"})).unwrap();
+        s.queue_pending_op(PendingLibraryOp::Progress {
+            item: preview.clone(),
+            video: "off:1:2".into(),
+            position: 25_000,
+            duration: 100_000,
+            videos: videos.clone(),
+            at_ms: Utc::now().timestamp_millis(),
+        });
+        assert_eq!(s.pending_ops.len(), 1);
+        // Simulate round-trip through vault JSON.
+        let saved = json!(s.pending_ops);
+        let mut restored = Session::default();
+        restored
+            .dispatch("restore", &json!({"key": "k", "pendingOps": saved}))
+            .await
+            .unwrap();
+        assert_eq!(restored.pending_ops.len(), 1);
+
+        // Cloud already has E01 watched and favorite=true.
+        let core_videos = build_sorted_core_videos(&videos);
+        let mut cloud = LibraryItem::from((&preview, PhantomData::<Host>));
+        cloud.removed = false;
+        cloud.temp = false;
+        let mut bf = cloud.state.watched_bitfield(&core_videos);
+        bf.set_video("off:1:1", true);
+        cloud.state.watched = Some(bf.into());
+        restored.library.items.insert(cloud.id.clone(), cloud);
+
+        restored.replay_pending_ops();
+        assert!(restored.pending_ops.is_empty());
+        let merged = &restored.library.items["off"];
+        assert!(!merged.removed);
+        assert_eq!(merged.state.video_id.as_deref(), Some("off:1:2"));
+        assert_eq!(merged.state.time_offset, 25_000);
+        assert_eq!(watched_ids_for(merged, &core_videos), vec!["off:1:1"]);
     }
 
     fn multi_fixture(uri: &http::Uri, _body: Value) -> Value {

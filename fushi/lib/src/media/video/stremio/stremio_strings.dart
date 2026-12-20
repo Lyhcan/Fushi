@@ -132,6 +132,8 @@ abstract final class StremioText {
   static const String unfavorite = 'Remove favorite';
   static const String noEpisodes = 'No episodes listed.';
   static const String watched = 'Watched';
+  static const String markWatched = 'Mark as watched';
+  static const String markUnwatched = 'Mark as unwatched';
   static const String detailsLoading = 'Loading details…';
   static const String detailsFailed = 'Could not load the details.';
   static const String season = 'Season';

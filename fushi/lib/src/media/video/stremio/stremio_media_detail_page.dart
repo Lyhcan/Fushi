@@ -48,6 +48,7 @@ import 'package:fushi/src/pages/implementations/manual_download_task_dialog.dart
 import 'package:fushi/src/pages/implementations/video_fushi_page.dart';
 import 'package:fushi/src/utils/adaptive/adaptive_widgets.dart';
 import 'package:fushi/src/utils/components/fushi_floating_chrome.dart';
+import 'package:fushi/src/utils/components/fushi_icon_button.dart';
 import 'package:fushi/src/utils/components/fushi_inline_notice.dart';
 import 'package:fushi/src/utils/components/fushi_material_components.dart';
 import 'package:fushi/src/utils/components/fushi_staggered_entrance.dart';
@@ -217,23 +218,25 @@ class StremioProgressBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (!fraction.isFinite || fraction <= 0) return const SizedBox.shrink();
     final ColorScheme colors = Theme.of(context).colorScheme;
-    final double f = fraction.isNaN ? 0 : fraction.clamp(0.0, 1.0).toDouble();
+    final double f = fraction.clamp(0.0, 1.0).toDouble();
     return SizedBox(
+      width: double.infinity,
       height: 3,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: onImage ? Colors.white30 : colors.surfaceContainerHigh,
-          borderRadius: BorderRadius.circular(2),
-        ),
-        child: Align(
-          alignment: Alignment.centerLeft,
-          child: FractionallySizedBox(
-            widthFactor: f,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: colors.primary,
-                borderRadius: BorderRadius.circular(2),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(2),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: onImage ? Colors.white30 : colors.surfaceContainerHigh,
+          ),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: FractionallySizedBox(
+              widthFactor: f,
+              heightFactor: 1,
+              child: DecoratedBox(
+                decoration: BoxDecoration(color: colors.primary),
               ),
             ),
           ),
@@ -292,14 +295,94 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
   String? _error;
   String? _notice;
   bool _favoriteBusy = false;
+  bool _itemWatchedBusy = false;
+  final Set<String> _watchedBusyIds = <String>{};
+  Set<String> _watchedVideoIds = const <String>{};
   bool _picking = false;
   bool _autoOpened = false;
   int? _season;
+  StreamSubscription<StremioEvent>? _clientEvents;
+  bool _playerOpen = false;
+  String? _lastEntryVideoId;
+  int _lastEntryPositionMs = 0;
+  int _lastEntryDurationMs = 0;
+  bool _lastEntryFavorite = false;
+  String? _lastEntryWatchedRaw;
 
   @override
   void initState() {
     super.initState();
+    _syncEntrySnapshot();
+    _clientEvents = widget.client.events.listen(_onClientEvent);
     unawaited(_loadDetails());
+  }
+
+  @override
+  void didUpdateWidget(covariant StremioMediaDetailPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.client, widget.client)) {
+      unawaited(_clientEvents?.cancel());
+      _clientEvents = widget.client.events.listen(_onClientEvent);
+      _syncEntrySnapshot();
+    }
+  }
+
+  @override
+  void dispose() {
+    unawaited(_clientEvents?.cancel());
+    _clientEvents = null;
+    super.dispose();
+  }
+
+  void _syncEntrySnapshot() {
+    _ensureDerived();
+    final LibraryEntry? entry = _itemEntryCache;
+    _lastEntryVideoId = entry?.videoId;
+    _lastEntryPositionMs = entry?.positionMs ?? 0;
+    _lastEntryDurationMs = entry?.durationMs ?? 0;
+    _lastEntryFavorite = entry?.favorite ?? false;
+    _lastEntryWatchedRaw = entry?.watchedRaw;
+  }
+
+  void _onClientEvent(StremioEvent event) {
+    if (!mounted || event.loading || event.error != null) return;
+    final String op = event.operation;
+    if (op != 'progress' &&
+        op != 'mark_watched' &&
+        op != 'favorite' &&
+        op != 'sync') {
+      return;
+    }
+    if (_playerOpen && op == 'progress') return;
+    _ensureDerived();
+    final LibraryEntry? entry = _itemEntryCache;
+    final String? videoId = entry?.videoId;
+    final int positionMs = entry?.positionMs ?? 0;
+    final int durationMs = entry?.durationMs ?? 0;
+    final bool favorite = entry?.favorite ?? false;
+    final String? watchedRaw = entry?.watchedRaw;
+    final bool watchedChanged = watchedRaw != _lastEntryWatchedRaw;
+    final bool videoChanged = videoId != _lastEntryVideoId;
+    final bool anyChanged =
+        videoChanged ||
+        positionMs != _lastEntryPositionMs ||
+        durationMs != _lastEntryDurationMs ||
+        favorite != _lastEntryFavorite ||
+        watchedChanged;
+    _syncEntrySnapshot();
+    if (_item.videos.isNotEmpty &&
+        (op == 'mark_watched' ||
+            op == 'sync' ||
+            watchedChanged ||
+            videoChanged)) {
+      unawaited(_refreshWatchedIds());
+    }
+    if (anyChanged ||
+        op == 'sync' ||
+        op == 'mark_watched' ||
+        op == 'favorite') {
+      setState(() {});
+    }
   }
 
   Future<void> _loadDetails() async {
@@ -310,10 +393,20 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
     });
     try {
       final MediaItem detailed = await widget.client.details(widget.item);
+      Set<String> watched = const <String>{};
+      if (detailed.videos.isNotEmpty) {
+        try {
+          watched = await widget.client.watchedVideoIds(detailed);
+        } on Object {
+          watched = const <String>{};
+        }
+      }
       if (!mounted) return;
       setState(() {
         _item = detailed;
+        _watchedVideoIds = watched;
         _loaded = true;
+        _syncEntrySnapshot();
       });
     } on StremioException catch (e) {
       if (mounted) setState(() => _error = StremioText.errorFor(e.code));
@@ -349,6 +442,7 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
 
   /// This title's library entry per video id (the newest one wins).
   Map<String, LibraryEntry> _libraryByVideoId = const <String, LibraryEntry>{};
+  LibraryEntry? _itemEntryCache;
   LibraryEntry? _resumeCache;
   bool _favoriteCache = false;
   int? _shownSeasonCache;
@@ -374,20 +468,26 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
         ? const <StremioVideo>[]
         : StremioVideoClient.orderedVideos(_item);
     _videosCache = videos;
-    _seasonsCache = <int>{
-      for (final StremioVideo v in videos)
-        if (v.season != null) v.season!,
-    }.toList()..sort();
+    _seasonsCache =
+        <int>{for (final StremioVideo v in videos) v.season ?? 0}.toList()
+          ..sort((int a, int b) {
+            final bool aSpecial = a <= 0;
+            final bool bSpecial = b <= 0;
+            if (aSpecial != bSpecial) return aSpecial ? 1 : -1;
+            return a.compareTo(b);
+          });
     final Map<String, StremioVideo> byId = <String, StremioVideo>{};
     for (final StremioVideo v in videos) {
       byId.putIfAbsent(v.id, () => v);
     }
     _videoByIdCache = byId;
     final Map<String, LibraryEntry> byVideo = <String, LibraryEntry>{};
+    LibraryEntry? itemEntry;
     LibraryEntry? resume;
     bool? favorite;
     for (final LibraryEntry entry in library) {
       if (entry.item.id != _item.id) continue;
+      itemEntry ??= entry;
       favorite ??= entry.favorite;
       final String? videoId = entry.videoId;
       if (videoId == null) continue;
@@ -395,6 +495,7 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
       byVideo.putIfAbsent(videoId, () => entry);
     }
     _libraryByVideoId = byVideo;
+    _itemEntryCache = itemEntry;
     _resumeCache = resume;
     _favoriteCache = favorite ?? false;
     _shownCache = null;
@@ -416,6 +517,11 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
   LibraryEntry? _entryFor(String videoId) {
     _ensureDerived();
     return _libraryByVideoId[videoId];
+  }
+
+  LibraryEntry? get _itemEntry {
+    _ensureDerived();
+    return _itemEntryCache;
   }
 
   LibraryEntry? get _resumeEntry {
@@ -452,7 +558,10 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
         ? _videos
         : <StremioVideo>[
             for (final StremioVideo v in _videos)
-              if (v.season == season) v,
+              if (season == 0
+                  ? (v.season == 0 || v.season == null)
+                  : v.season == season)
+                v,
           ];
     _shownSeasonCache = season;
     return _shownCache = shown;
@@ -511,6 +620,65 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
       }
     } finally {
       if (mounted) setState(() => _favoriteBusy = false);
+    }
+  }
+
+  Future<void> _refreshWatchedIds() async {
+    if (_item.videos.isEmpty) return;
+    try {
+      final Set<String> watched = await widget.client.watchedVideoIds(_item);
+      if (mounted) setState(() => _watchedVideoIds = watched);
+    } on Object {
+      // Keep the last known watched snapshot.
+    }
+  }
+
+  Future<void> _toggleItemWatched() async {
+    final bool next = !(_itemEntry?.watched ?? false);
+    setState(() {
+      _itemWatchedBusy = true;
+      _error = null;
+      _notice = null;
+    });
+    try {
+      final Set<String> updated = await widget.client.markWatched(
+        _item,
+        watched: next,
+      );
+      if (mounted) setState(() => _watchedVideoIds = updated);
+    } on StremioException catch (e) {
+      if (mounted) setState(() => _error = StremioText.errorFor(e.code));
+    } on Object {
+      if (mounted) {
+        setState(() => _error = StremioText.errorFor(StremioText.unexpected));
+      }
+    } finally {
+      if (mounted) setState(() => _itemWatchedBusy = false);
+    }
+  }
+
+  Future<void> _toggleEpisodeWatched(StremioVideo video, bool watched) async {
+    if (_watchedBusyIds.contains(video.id)) return;
+    setState(() {
+      _watchedBusyIds.add(video.id);
+      _error = null;
+      _notice = null;
+    });
+    try {
+      final Set<String> updated = await widget.client.markWatched(
+        _item,
+        videoId: video.id,
+        watched: watched,
+      );
+      if (mounted) setState(() => _watchedVideoIds = updated);
+    } on StremioException catch (e) {
+      if (mounted) setState(() => _error = StremioText.errorFor(e.code));
+    } on Object {
+      if (mounted) {
+        setState(() => _error = StremioText.errorFor(StremioText.unexpected));
+      }
+    } finally {
+      if (mounted) setState(() => _watchedBusyIds.remove(video.id));
     }
   }
 
@@ -582,6 +750,9 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
         video.id: outcome.streams,
       },
       initialPinnedStreamKeys: <String, String>{playerId: outcome.chosen.key},
+      initialWatchedVideoIds: _watchedVideoIds,
+      sourceMemory: widget.sourceMemory,
+      autoPickEnabled: widget.autoPickEnabled,
     );
     final List<RemoteVideoInfo> members = videoClient.remoteVideos;
     final int index = members.indexWhere(
@@ -591,21 +762,28 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
       videoClient.close();
       return;
     }
-    await Navigator.of(context).push(
-      adaptivePageRoute<void>(
-        context: context,
-        builder: (BuildContext context) => VideoFushiPage.neutralizedRemote(
-          info: members[index],
-          repo: VideoBookRepository(widget.appModel.database),
-          client: videoClient,
-          remoteCollectionMembers: members.length > 1 ? members : null,
-          initialEpisodeIndex: members.length > 1 ? index : null,
-          // The page tears the client down after its final progress report.
-          ownsRemoteClient: true,
+    _playerOpen = true;
+    try {
+      await Navigator.of(context).push(
+        adaptivePageRoute<void>(
+          context: context,
+          builder: (BuildContext context) => VideoFushiPage.neutralizedRemote(
+            info: members[index],
+            repo: VideoBookRepository(widget.appModel.database),
+            client: videoClient,
+            remoteCollectionMembers: members.length > 1 ? members : null,
+            initialEpisodeIndex: members.length > 1 ? index : null,
+            // The page tears the client down after its final progress report.
+            ownsRemoteClient: true,
+          ),
         ),
-      ),
-    );
+      );
+    } finally {
+      _playerOpen = false;
+    }
     _notifyPlaybackEnded();
+    await _refreshWatchedIds();
+    _syncEntrySnapshot();
     if (mounted) setState(() {});
   }
 
@@ -747,6 +925,13 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
                             ),
                             if (releaseInfo != null && releaseInfo.isNotEmpty)
                               StremioPill(label: releaseInfo, onImage: true),
+                            if (!_isMultiVideo &&
+                                !_episodeListPending &&
+                                (_itemEntry?.watched ?? false))
+                              const StremioPill(
+                                label: StremioText.watched,
+                                onImage: true,
+                              ),
                           ],
                         ),
                       ],
@@ -765,7 +950,12 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
     final ThemeData theme = Theme.of(context);
     final String? description = _item.description?.trim();
     final StremioVideo? main = _initialOrDefaultVideo();
-    final bool hasResume = _resumeEntry != null && main != null;
+    final bool hasResume =
+        _resumeEntry != null &&
+        main != null &&
+        _resumeEntry!.positionMs > kStremioResumeMinPositionMs;
+    final bool showItemWatchedButton = !_isMultiVideo && !_episodeListPending;
+    final bool itemWatched = _itemEntry?.watched ?? false;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
@@ -813,7 +1003,18 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
                 _isFavorite ? StremioText.unfavorite : StremioText.favorite,
               ),
             ),
-            if (_loading || _favoriteBusy)
+            if (showItemWatchedButton)
+              FushiOutlinedButton(
+                onPressed: _itemWatchedBusy
+                    ? null
+                    : () => unawaited(_toggleItemWatched()),
+                child: Text(
+                  itemWatched
+                      ? StremioText.markUnwatched
+                      : StremioText.markWatched,
+                ),
+              ),
+            if (_loading || _favoriteBusy || _itemWatchedBusy)
               SizedBox.square(
                 dimension: 20,
                 child: adaptiveIndicator(context: context, strokeWidth: 2),
@@ -885,9 +1086,9 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
   Widget _episodeCard(BuildContext context, StremioVideo video) {
     final ThemeData theme = Theme.of(context);
     final LibraryEntry? entry = _entryFor(video.id);
-    final double fraction = entry != null && entry.durationMs > 0
-        ? entry.positionMs / entry.durationMs
-        : 0;
+    final bool watched = _watchedVideoIds.contains(video.id);
+    final bool busy = _watchedBusyIds.contains(video.id);
+    final double? fraction = stremioProgressFraction(entry);
     final String? code = _episodeCode(video);
     final int? number = video.episode;
     return Padding(
@@ -918,22 +1119,41 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.bodyLarge,
                   ),
-                  if (code != null || (entry?.watched ?? false))
+                  if (code != null || watched)
                     Text(
                       <String>[
                         if (code != null) code,
-                        if (entry?.watched ?? false) StremioText.watched,
+                        if (watched) StremioText.watched,
                       ].join(' · '),
                       style: theme.textTheme.bodySmall,
                     ),
-                  if (fraction > 0) ...<Widget>[
+                  if (fraction != null) ...<Widget>[
                     const SizedBox(height: 6),
                     StremioProgressBar(fraction: fraction),
                   ],
                 ],
               ),
             ),
-            const SizedBox(width: 8),
+            const SizedBox(width: 4),
+            SizedBox(
+              width: 48,
+              height: 48,
+              child: Center(
+                child: FushiIconButton(
+                  icon: watched
+                      ? FushiIcons.filled(FushiIcons.check)
+                      : FushiIcons.radioUnchecked,
+                  tooltip: watched
+                      ? StremioText.markUnwatched
+                      : StremioText.markWatched,
+                  selected: watched,
+                  enabled: !busy,
+                  onTap: busy
+                      ? null
+                      : () => unawaited(_toggleEpisodeWatched(video, !watched)),
+                ),
+              ),
+            ),
             const FushiIcon(FushiIcons.chevronRight),
           ],
         ),
