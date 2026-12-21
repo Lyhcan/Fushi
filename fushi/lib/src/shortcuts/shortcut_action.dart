@@ -881,6 +881,13 @@ enum ShortcutAction {
   // 确认（激活当前焦点控件 = ActivateIntent）。默认 Enter / 手柄 A，与框架 / 手柄
   // 服务的既有确认键一致（行为不变），用户可再加备选键。
   focusActivate(ShortcutScope.gamepad, 'focus_activate'),
+  // Toggle virtual analog cursor on/off (default R3, remappable in Settings).
+  // Intercepted early on Android so it works even while native focus sits
+  // inside an EPUB or dictionary popup WebView.
+  gamepadToggleVirtualCursor(
+    ShortcutScope.gamepad,
+    'gamepad_toggle_virtual_cursor',
+  ),
 
   // Global external lookup (TODO-1066)：桌面「app 外全局查词」的系统级触发热键。
   // 执行体是 GlobalLookupController（读本 action 的键盘绑定注册到 hotkey_manager，
@@ -1147,6 +1154,9 @@ enum ShortcutAction {
     ShortcutAction.readerLookupAtCursor => scope.channels.difference(
       const <ShortcutChannel>{ShortcutChannel.gamepad},
     ),
+    ShortcutAction.gamepadToggleVirtualCursor => const <ShortcutChannel>{
+      ShortcutChannel.gamepad,
+    },
     _ => scope.channels,
   };
 

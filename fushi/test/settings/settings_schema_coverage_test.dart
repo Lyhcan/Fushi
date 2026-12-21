@@ -79,6 +79,24 @@ const Map<String, String> kCoveredElsewhere = <String, String>{
   // harness 里没有目标记录时主目标只有「第一个目标」一项、观测不到变化。
   'general/Text unit':
       'test/platform/widget_snapshot_test.dart（词数目标）+ test/stats/study_goal_language_scope_test.dart（单位 → 预设）',
+  'general/Gamepad virtual cursor':
+      'test/shortcuts/gamepad_cursor_controller_test.dart + test/shortcuts/gamepad_toggle_virtual_cursor_shortcut_test.dart',
+  'general/Cursor activation':
+      'test/shortcuts/gamepad_cursor_controller_test.dart（auto-wake vs shortcut toggle）',
+  'general/Shortcut cursor auto-hide':
+      'test/shortcuts/gamepad_cursor_controller_test.dart（shortcutAutoHide OFF vs ON）',
+  'general/Cursor stick':
+      'test/shortcuts/gamepad_cursor_controller_test.dart（right/left stick swap）',
+  'general/Cursor speed':
+      'test/shortcuts/gamepad_analog_math_test.dart + test/shortcuts/gamepad_cursor_controller_test.dart',
+  'general/Analog scroll speed':
+      'test/shortcuts/gamepad_analog_math_test.dart + test/shortcuts/gamepad_cursor_controller_test.dart',
+  'general/Analog stick deadzone':
+      'test/shortcuts/gamepad_analog_math_test.dart',
+  'general/Cursor auto-hide':
+      'test/shortcuts/gamepad_cursor_controller_test.dart（auto-hide timer）',
+  'general/Hover lookup with virtual cursor':
+      'test/shortcuts/gamepad_cursor_controller_test.dart（hover lookup strictly off by default）',
   'general/Main goal':
       'test/pages/home_dashboard_page_test.dart（今日格目标翻页 / 主目标 / 其余目标行）',
   'general/Swipe through':

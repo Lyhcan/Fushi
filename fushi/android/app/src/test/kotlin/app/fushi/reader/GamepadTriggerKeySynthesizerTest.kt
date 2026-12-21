@@ -451,4 +451,18 @@ class GamepadTriggerKeySynthesizerTest {
         tracker.clear()
         assertEquals(0, tracker.size())
     }
+
+    @Test
+    fun rightStickSynthesisToggleAndDeviceRelease() {
+        val emitted = mutableListOf<KeyEvent>()
+        val synth = GamepadTriggerKeySynthesizer { emitted.add(it) }
+        assertTrue(synth.isRightStickSynthesisEnabled)
+        synth.setRightStickSynthesisEnabled(false, 50L)
+        assertFalse(synth.isRightStickSynthesisEnabled)
+        // Releasing an unknown device is a safe no-op.
+        synth.releaseDevice(99, 60L)
+        assertTrue(emitted.isEmpty())
+        synth.setRightStickSynthesisEnabled(true, 70L)
+        assertTrue(synth.isRightStickSynthesisEnabled)
+    }
 }

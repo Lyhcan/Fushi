@@ -325,3 +325,65 @@ test("收起时流式照常写进同一个文本节点", async () => {
   assert.equal(node.textContent, "Hello");
   assert.equal(isCollapsed(box), true);
 });
+
+test("流式期间 data-status 未变化时不重复调用 setAttribute", async () => {
+  const { win } = createPopup();
+  const box = mount(win, { status: "streaming", text: "a" });
+  let writes = 0;
+  const origSetAttr = box.setAttribute.bind(box);
+  box.setAttribute = (name, value) => {
+    if (name === "data-status") writes += 1;
+    return origSetAttr(name, value);
+  };
+
+  win.__fushiAiUpdate({ status: "streaming", text: "ab" });
+  win.__fushiAiUpdate({ status: "streaming", text: "abc" });
+  await new Promise((r) => win.requestAnimationFrame(() => r()));
+  assert.equal(writes, 0, "streaming -> streaming 不应重复写 data-status");
+});
+
+test("流式期间 popupContentResized 被节流，done 时立即补报最终高度", async () => {
+  const { win, calls } = createPopup();
+  let roCallback = null;
+  let fakeNow = 1000;
+  let heightPx = 120;
+  win.performance.now = () => fakeNow;
+  win.ResizeObserver = class FakeResizeObserver {
+    constructor(cb) {
+      roCallback = cb;
+    }
+    observe() {}
+    disconnect() {}
+  };
+  const container = win.document.getElementById("entries-container");
+  Object.defineProperty(container, "scrollHeight", {
+    get: () => heightPx,
+    configurable: true,
+  });
+
+  win.__fushiSetVisibleViewportHeight(400);
+  assert.equal(typeof roCallback, "function");
+
+  mount(win, { status: "streaming", text: "first line" });
+
+  // First resize report fires immediately.
+  roCallback();
+  await new Promise((r) => win.requestAnimationFrame(() => r()));
+  const resizeCalls = () => calls.filter((c) => c.name === "popupContentResized");
+  assert.equal(resizeCalls().length, 1);
+
+  // Rapid growth 50 ms later while still streaming is throttled.
+  fakeNow = 1050;
+  heightPx = 180;
+  roCallback();
+  await new Promise((r) => win.requestAnimationFrame(() => r()));
+  assert.equal(resizeCalls().length, 1, "streaming 280 ms 节流期内不应复报");
+
+  // Completing streaming (done) immediately flushes final resize report.
+  fakeNow = 1080;
+  heightPx = 240;
+  win.__fushiAiUpdate({ status: "done", text: "final answer" });
+  await new Promise((r) => win.requestAnimationFrame(() => r()));
+  assert.equal(resizeCalls().length, 2, "done 时应立即补报最终高度");
+  assert.equal(resizeCalls()[1].payload, 240);
+});

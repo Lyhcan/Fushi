@@ -7,6 +7,7 @@ import 'package:fushi/src/media/video/video_live_chat_replay.dart';
 import 'package:fushi/src/media/video/video_player_controller.dart';
 import 'package:fushi/src/media/video/video_sidebar_gamepad_host.dart';
 import 'package:fushi/src/media/video/video_subtitle_jump_panel.dart';
+import 'package:fushi/src/shortcuts/gamepad_cursor_controller.dart';
 import 'package:fushi_audio/fushi_audio.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -333,4 +334,38 @@ void main() {
       );
     },
   );
+
+  test('VideoSidebarGamepadController.scrollBy forwards to delegate and '
+      'registers/unregisters ActiveVideoSidebarScrollRegistry', () {
+    ActiveVideoSidebarScrollRegistry.resetForTest();
+    final VideoSidebarGamepadController controller =
+        VideoSidebarGamepadController();
+    final List<double> deltas = <double>[];
+    final VideoSidebarGamepadDelegate delegate = VideoSidebarGamepadDelegate(
+      onEnter: () {},
+      onExit: () {},
+      onMove: (_) => false,
+      onPage: (_) => false,
+      onActivate: () => false,
+      onSecondaryAction: () => false,
+      onScrollBy: (double dy) {
+        deltas.add(dy);
+        return true;
+      },
+    );
+
+    expect(ActiveVideoSidebarScrollRegistry.isAttached, isFalse);
+    expect(controller.scrollBy(12), isFalse);
+
+    controller.attach(delegate);
+    expect(ActiveVideoSidebarScrollRegistry.isAttached, isTrue);
+    expect(controller.scrollBy(24), isTrue);
+    expect(ActiveVideoSidebarScrollRegistry.scrollBy(-10), isTrue);
+    expect(deltas, const <double>[24, -10]);
+
+    controller.detach(delegate);
+    expect(ActiveVideoSidebarScrollRegistry.isAttached, isFalse);
+    expect(controller.scrollBy(5), isFalse);
+    controller.dispose();
+  });
 }

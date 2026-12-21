@@ -36,6 +36,8 @@ import 'package:fushi/src/mining/cross_app_audio/cross_app_audio_clip.dart'
     show CrossAppAudioSnapshot;
 import 'package:fushi/src/mining/cross_app_audio/cross_app_audio_preview.dart'
     show crossAppAudioAvailableReply, crossAppAudioPreviewReply;
+import 'package:fushi/src/pages/implementations/popup_body_static_layer.dart'
+    show DeferredIdleResetController;
 import 'package:fushi/src/pages/implementations/popup_settings_injection.dart';
 import 'package:path/path.dart' as p;
 import 'package:fushi/src/platform/selection_external_actions.dart';
@@ -730,9 +732,17 @@ class DictionaryPopupWebViewState
 
   /// 弹窗右键菜单盖在弹窗 WebView 上：点 WebView 即关（[WebViewMenuDismissBridge]）。
   final WebViewMenuDismissBridge _menuDismiss = WebViewMenuDismissBridge();
+  final DeferredIdleResetController _deferredIdleReset =
+      DeferredIdleResetController();
+
+  bool get _isIdleWarmPlaceholder =>
+      identical(widget.result, kPopupSearchingPlaceholderResult) &&
+      !widget.lookupPending;
 
   @override
   void dispose() {
+    _aiPushCoalescer.cancel();
+    _deferredIdleReset.cancel();
     _menuDismiss.detach();
     unawaited(_minedStateSubscription?.cancel());
     _minedStateSubscription = null;
@@ -1775,6 +1785,24 @@ JSON.stringify((function(){
     );
   }
 
+  /// Drives the popup's in-WebView 120 Hz `rAF` scroll loop at [vy] px/s (`0` stops).
+  @override
+  Future<void> setAnalogScrollVelocity(double vy) async {
+    final InAppWebViewController? controller = _controller;
+    if (controller == null || !mounted) return;
+    final double safeVy = vy.isFinite ? vy : 0.0;
+    try {
+      await controller.evaluateJavascript(
+        source:
+            'window.fushiPopupSetAnalogScroll'
+            ' ? window.fushiPopupSetAnalogScroll(${safeVy.toStringAsFixed(2)})'
+            ' : false',
+      );
+    } catch (_) {
+      // WebView channel may be tearing down during dismiss/dispose.
+    }
+  }
+
   /// BUG-763/766：确认「制卡前调整」原生对话框时，回 WebView 精确点中第 [idx] 个词条
   /// （`:scope > .entry` DOM 序）的制卡按钮，复用其全部制卡/查重/覆写逻辑（Dart 侧无
   /// 「制卡指定词条」直接入口——mineEntry 契约要求 JS 先构造 payload）。
@@ -2246,8 +2274,9 @@ JSON.stringify((function(){
         onResult: _onAiResult,
       );
 
-  /// 本轮要注入的 AI 状态。`null` = 不画这个区块。
-  AiExplanationResult? _aiResult;
+  bool _cachedAiCollapsedByDefault = false;
+  late final AiStreamingPushCoalescer _aiPushCoalescer =
+      AiStreamingPushCoalescer(onFlush: _flushAiStateJs);
 
   /// 本次查词要解释的词。
   ///
@@ -2275,19 +2304,16 @@ JSON.stringify((function(){
   }
 
   void _onAiResult(AiExplanationResult result) {
-    _aiResult = result;
     if (!mounted) return;
-    _pushAiStateJs();
+    _aiPushCoalescer.offer(result);
   }
 
   /// 把状态推进 WebView。
   ///
   /// 走 `__fushiAiUpdate` 而不是重渲染：流式每个 chunk 都重建 DOM 会把用户正在拖的
   /// 选择清掉，而制卡的 {popup-selection-text} 全靠那个选择。
-  void _pushAiStateJs() {
-    if (_controller == null || !_ready) return;
-    final AiExplanationResult? result = _aiResult;
-    if (result == null) return;
+  void _flushAiStateJs(AiExplanationResult result) {
+    if (!mounted || _controller == null || !_ready) return;
     _controller!.evaluateJavascript(
       source: 'window.__fushiAiUpdate(${_aiStateJson(result)});',
     );
@@ -2300,12 +2326,12 @@ JSON.stringify((function(){
         // provider 自己写的那句（已脱敏）比通用文案有用得多。
         if (result.providerMessage != null) 'detail': result.providerMessage,
         // 「默认折叠 AI 解释」：只管 popup.js 把盒子画成收起还是展开，用户在这次
-        // 查词里手动开合过就以用户为准（见 popup.js __fushiAiOpen）。随每次状态
-        // 下发而不是放静态段：静态段按输入 memo，偏好变了不一定重发。
-        if (_aiCollapsedByDefault) 'collapsed': true,
+        // 查词里手动开合过就以用户为准（见 popup.js __fushiAiOpen）。每轮查词开头
+        // 缓存一次，避免流式期间每个 chunk 重复读偏好。
+        if (_cachedAiCollapsedByDefault) 'collapsed': true,
       });
 
-  bool get _aiCollapsedByDefault {
+  bool _readAiCollapsedByDefault() {
     final AppModel model = ref.read(appProvider);
     return model.isPreferencesReady &&
         model.aiSettings.readCollapsedByDefault();
@@ -2316,15 +2342,16 @@ JSON.stringify((function(){
   /// 由 [_pushResults] 在非 load-more 路径上调用：加载更多是同一个词的续页，
   /// 重新发一次请求既浪费钱又会把已经画好的解释打回 loading。
   String _beginAiLookupJs() {
+    _aiPushCoalescer.cancel();
     // 偏好还没加载完时整条 AI 路径不启动。弹窗可以先于 AppModel.initialise() 存在
     // （热槽种子、样式预览、widget 测试都会这样），而 `prefsRepo` 是个 `!`
     // ——无条件读它会在结果推送里抛异常，把**整条查词渲染**一起带走。
     if (!ref.read(appProvider).isPreferencesReady) {
-      _aiResult = null;
+      _cachedAiCollapsedByDefault = false;
       return 'window.__fushiAiState = null;';
     }
+    _cachedAiCollapsedByDefault = _readAiCollapsedByDefault();
     if (_aiTerm.isEmpty) {
-      _aiResult = null;
       // 纯汉字卡与无结果都不画：没有词就没有要解释的东西（与参考实现一致）。
       return 'window.__fushiAiState = null;';
     }
@@ -2335,7 +2362,6 @@ JSON.stringify((function(){
         profileId: _activeProfileId,
       ),
     );
-    _aiResult = initial;
     return 'window.__fushiAiState = ${_aiStateJson(initial)};';
   }
 
@@ -2369,19 +2395,40 @@ JSON.stringify((function(){
   void didUpdateWidget(DictionaryPopupWebView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.result != widget.result) {
-      _pushResults();
+      if (_isIdleWarmPlaceholder) {
+        _aiPushCoalescer.cancel();
+        unawaited(setAnalogScrollVelocity(0.0));
+        _deferredIdleReset.schedule(() {
+          if (!mounted || !_isIdleWarmPlaceholder) return;
+          _pushResults();
+        });
+      } else {
+        _deferredIdleReset.cancel();
+        _pushResults();
+      }
     } else if (widget.lookupSession != _lastPushedSession &&
         !identical(widget.result, kPopupSearchingPlaceholderResult)) {
       // 同一个结果对象、新的查词会话（本地缓存命中时同词再查拿回同一实例，宿主在同一帧
       // 里走完 复位→beginTop→fillResult，WebView 只看到 A→A）：必须当新会话全量重推，
       // 否则不归零滚动、旧 DOM 原样翻出。占位单例不在此推——搜索期不推送（mixin 约定），
       // 真结果到达时按结果身份变化推。
+      _deferredIdleReset.cancel();
       _pushResults();
     } else if (oldWidget.lookupPending != widget.lookupPending) {
       // 结果对象没变、查询状态变了：复用热槽查词（占位单例 → 占位单例）激活时翻 true，
       // 停驻 / 结果前被关掉时翻 false。只比结果身份会漏掉这两次，页面要么收不到
       // 「真的在查」，要么停驻后加载动画一直转。占位渲染很轻（空盒子），全量推即可。
-      _pushResults();
+      if (_isIdleWarmPlaceholder) {
+        _aiPushCoalescer.cancel();
+        unawaited(setAnalogScrollVelocity(0.0));
+        _deferredIdleReset.schedule(() {
+          if (!mounted || !_isIdleWarmPlaceholder) return;
+          _pushResults();
+        });
+      } else {
+        _deferredIdleReset.cancel();
+        _pushResults();
+      }
     } else if (oldWidget.aiSentence != widget.aiSentence) {
       // 同一个结果、句子晚到（宿主在结果推送之后才定下句子）：AI 解释此前是按旧句子
       // （常常是空串）问的，不重新问的话用户得再查一次同一个词才拿到带语境的解释。
@@ -2487,6 +2534,7 @@ JSON.stringify((function(){
   }
 
   void _pushResults() {
+    _deferredIdleReset.cancel();
     if (_controller == null || !_ready) {
       _refreshWhenReady = true;
       return;
@@ -2730,6 +2778,7 @@ JSON.stringify((function(){
   /// `popupRendered`——等信号撤盖板/翻可见的宿主必须立即按已渲染处理，否则会
   /// 空等到 failsafe 超时。
   bool refreshCurrentResult() {
+    _deferredIdleReset.cancel();
     if (identical(_lastRenderedResult, widget.result) &&
         _lastRenderedPending == widget.lookupPending &&
         _lastRenderedSession == widget.lookupSession) {

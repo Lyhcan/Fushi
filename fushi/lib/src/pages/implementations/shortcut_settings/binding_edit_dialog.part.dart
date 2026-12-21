@@ -114,8 +114,19 @@ class _ShortcutBindingEditDialogState extends State<ShortcutBindingEditDialog> {
   // 菜单选按钮，三通道交互割裂）。桌面轮询路径按 [GamepadButtonIntent] 分发到
   // 主焦点，Android 原生路径按 gameButton* KeyEvent 冒泡——捕获区两条都接。
   bool _gamepadCapturing = false;
+  bool _captureGuardHeld = false;
   final FocusNode _captureFocusNode = FocusNode();
   final FocusNode _gamepadCaptureFocusNode = FocusNode();
+
+  void _syncCaptureGuard(bool wantActive) {
+    if (wantActive == _captureGuardHeld) return;
+    _captureGuardHeld = wantActive;
+    if (wantActive) {
+      GamepadShortcutCaptureGuard.enter();
+    } else {
+      GamepadShortcutCaptureGuard.exit();
+    }
+  }
 
   @override
   void initState() {
@@ -143,6 +154,7 @@ class _ShortcutBindingEditDialogState extends State<ShortcutBindingEditDialog> {
 
   @override
   void dispose() {
+    _syncCaptureGuard(false);
     _captureFocusNode.dispose();
     _gamepadCaptureFocusNode.dispose();
     super.dispose();
@@ -203,6 +215,7 @@ class _ShortcutBindingEditDialogState extends State<ShortcutBindingEditDialog> {
   }
 
   void _startWheelCapture() {
+    _syncCaptureGuard(false);
     setState(() {
       _wheelCapturing = true;
       _capturing = false;
@@ -289,6 +302,7 @@ class _ShortcutBindingEditDialogState extends State<ShortcutBindingEditDialog> {
   }
 
   void _startMouseCapture() {
+    _syncCaptureGuard(false);
     setState(() {
       _mouseCapturing = true;
       _capturing = false;
@@ -369,6 +383,7 @@ class _ShortcutBindingEditDialogState extends State<ShortcutBindingEditDialog> {
   }
 
   void _startCapture() {
+    _syncCaptureGuard(true);
     setState(() {
       _capturing = true;
       _mouseCapturing = false;
@@ -390,6 +405,7 @@ class _ShortcutBindingEditDialogState extends State<ShortcutBindingEditDialog> {
   }
 
   void _cancelCapture() {
+    _syncCaptureGuard(false);
     setState(() => _capturing = false);
   }
 
@@ -410,6 +426,7 @@ class _ShortcutBindingEditDialogState extends State<ShortcutBindingEditDialog> {
     if (pad != null) {
       if (event is KeyDownEvent &&
           widget.action.channels.contains(ShortcutChannel.gamepad)) {
+        _syncCaptureGuard(false);
         setState(() => _capturing = false);
         unawaited(_addGamepad(pad));
       }
@@ -443,6 +460,7 @@ class _ShortcutBindingEditDialogState extends State<ShortcutBindingEditDialog> {
     // (mirrors the cross-action conflict branch below). A duplicate here means
     // the binding is already assigned to THIS action, so surface that.
     if (_keyboard.contains(binding)) {
+      _syncCaptureGuard(false);
       setState(() {
         _capturing = false;
         _conflictWarning = t.shortcut_conflict(s: widget.action.label);
@@ -462,6 +480,7 @@ class _ShortcutBindingEditDialogState extends State<ShortcutBindingEditDialog> {
       return KeyEventResult.handled;
     }
 
+    _syncCaptureGuard(false);
     setState(() {
       _keyboard.add(binding);
       _capturing = false;
@@ -474,6 +493,7 @@ class _ShortcutBindingEditDialogState extends State<ShortcutBindingEditDialog> {
     InputBinding binding,
     ShortcutAction conflict,
   ) async {
+    _syncCaptureGuard(false);
     setState(() {
       _capturing = false;
       _conflictWarning = t.shortcut_conflict(s: conflict.label);
@@ -619,6 +639,7 @@ class _ShortcutBindingEditDialogState extends State<ShortcutBindingEditDialog> {
   }
 
   void _startGamepadCapture() {
+    _syncCaptureGuard(true);
     setState(() {
       _gamepadCapturing = true;
       _capturing = false;
@@ -636,6 +657,7 @@ class _ShortcutBindingEditDialogState extends State<ShortcutBindingEditDialog> {
   }
 
   void _cancelGamepadCapture() {
+    _syncCaptureGuard(false);
     setState(() => _gamepadCapturing = false);
   }
 
@@ -643,6 +665,7 @@ class _ShortcutBindingEditDialogState extends State<ShortcutBindingEditDialog> {
   /// 重复检测 → 冲突查询 → 重分配确认三段式（不造第二套写入逻辑）。
   void _recordCapturedGamepadButton(GamepadButton button) {
     if (!_gamepadCapturing) return;
+    _syncCaptureGuard(false);
     setState(() => _gamepadCapturing = false);
     unawaited(_addGamepad(button));
   }

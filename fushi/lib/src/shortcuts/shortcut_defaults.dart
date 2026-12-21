@@ -755,6 +755,11 @@ class ShortcutDefaults {
       [_gDpadRight],
     ),
     ShortcutAction.focusActivate: _kb([_key(LogicalKeyboardKey.enter)], [_gA]),
+    // Toggle virtual analog cursor (default R3; Android intercepts early so it
+    // works even with native focus inside EPUB / popup WebViews).
+    ShortcutAction.gamepadToggleVirtualCursor: const ShortcutBindingSet(
+      gamepadBindings: <GamepadBinding>[_gR3],
+    ),
     // TODO-1066：桌面「app 外全局查词」系统级触发热键，默认 Ctrl+Alt+D（与旧硬
     // 编码一致，行为不变，只是变成可改键）。GlobalLookupController 读此绑定注册到
     // hotkey_manager；macOS 表把 Ctrl 换成 Meta（见 _macOS）。globalExternal 是独立

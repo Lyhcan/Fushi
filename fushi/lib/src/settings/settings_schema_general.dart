@@ -10,6 +10,7 @@ import 'package:fushi/src/settings/settings_context.dart';
 import 'package:fushi/src/settings/settings_destination.dart';
 import 'package:fushi/src/settings/settings_destination_id.dart';
 import 'package:fushi/src/settings/settings_schema_appearance.dart';
+import 'package:fushi/src/settings/settings_schema_gamepad_cursor.dart';
 import 'package:fushi/src/settings/settings_schema_listening.dart';
 import 'package:fushi/src/settings/settings_schema_media_privacy.dart';
 import 'package:fushi/src/settings/settings_schema_music.dart';
@@ -43,6 +44,7 @@ SettingsDestination buildGeneralDestination() {
           buildKeyboardShortcutsItem(),
           buildFocusNavigationItem(),
           buildControllerLookupStyleItem(),
+          ...buildGamepadVirtualCursorItems(),
         ],
       ),
       // 学习时长怎么算是跨媒介的同一套口径（空闲判定对小说 / PDF / 漫画 / 视频都

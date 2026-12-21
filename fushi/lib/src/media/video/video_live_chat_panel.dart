@@ -152,6 +152,7 @@ class _VideoLiveChatPanelState extends State<VideoLiveChatPanel> {
         onPage: _onGamepadPage,
         onActivate: _onGamepadActivate,
         onSecondaryAction: _onGamepadSecondaryAction,
+        onScrollBy: _onGamepadScrollBy,
       );
 
   VideoSidebarGamepadController? get _effectiveGamepadController =>
@@ -220,6 +221,28 @@ class _VideoLiveChatPanelState extends State<VideoLiveChatPanel> {
     widget.hitTester?.unbind(_hitTest);
     _scroll.dispose();
     super.dispose();
+  }
+
+  bool _onGamepadScrollBy(double dy) {
+    if (!mounted || !_scroll.hasClients) return false;
+    final ScrollPosition p = _scroll.position;
+    if (!p.hasContentDimensions) return false;
+    // Live chat uses `reverse: true`, so offset 0 is the newest message at the
+    // bottom: pushing stick down (+dy) moves toward 0 (newer), up (-dy) moves
+    // toward older history.
+    final double next = (p.pixels - dy).clamp(
+      p.minScrollExtent,
+      p.maxScrollExtent,
+    );
+    if (next == p.pixels) return false;
+    if (_following && next > 0) {
+      setState(() {
+        _following = false;
+        _frozenAtMs = widget.chat.position.value;
+      });
+    }
+    p.jumpTo(next);
+    return true;
   }
 
   void _resetFollow() {

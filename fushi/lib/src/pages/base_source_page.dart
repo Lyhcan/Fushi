@@ -103,6 +103,12 @@ abstract class BaseSourcePageState<T extends BaseSourcePage>
   /// part 扩展里也调，故不标 @protected）。
   void notifyPopupBodyWebViewChanged() => _popup.bodyStaticLayer.bodyChanged();
 
+  /// Holds/releases the body WebView static hardware layer while the virtual
+  /// cursor moves over an idle body (released immediately on scroll or hide).
+  @protected
+  void setPopupBodyCursorStaticLayer(bool active) =>
+      _popup.bodyStaticLayer.cursorOverlayChanged(active);
+
   @override
   void initState() {
     super.initState();

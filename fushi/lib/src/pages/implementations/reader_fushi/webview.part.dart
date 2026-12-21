@@ -2135,7 +2135,8 @@ ${webViewKeyBridgeScript(handlerName: 'onSpaceKey', keys: const <String>[' '])}
       // the exact resting position is delivered when scrolling stops.
       var isContinuous = !!(r && typeof r._charsBeforeEdge === 'function');
       var now = Date.now();
-      if (isContinuous && !force && (now - _lastScrollReportAt) < 120) return;
+      var minInterval = window.__fushiAnalogScrollActive ? 600 : 120;
+      if (isContinuous && !force && (now - _lastScrollReportAt) < minInterval) return;
       _lastScrollReportAt = now;
       if (window.flutter_inappwebview && window.flutter_inappwebview.callHandler) {
         window.flutter_inappwebview.callHandler('onReaderScroll', force);
@@ -2161,6 +2162,138 @@ ${webViewKeyBridgeScript(handlerName: 'onSpaceKey', keys: const <String>[' '])}
     }
     window.addEventListener('scroll', _onReaderScrollEvent, { passive: true, capture: true });
     document.addEventListener('scroll', _onReaderScrollEvent, { passive: true, capture: true });
+
+    // 120 Hz in-WebView rAF analog scroll engine (EPUB continuous mode).
+    // Dart sends velocity only on start/change, keepalives (~150 ms) while held,
+    // and (0, 0) immediately on release/stop. Watchdog auto-stops in 380 ms.
+    var ANALOG_WATCHDOG_MS = 380;
+    var ANALOG_MAX_DT_S = 0.05;
+    var _analogVx = 0;
+    var _analogVy = 0;
+    var _analogLastPulseMs = 0;
+    var _analogLastFrameMs = 0;
+    var _analogRafId = 0;
+    var _analogRx = 0;
+    var _analogRy = 0;
+    var _analogSubpixelSupported = null;
+    window.__fushiAnalogScrollActive = false;
+
+    function _analogNowMs() {
+      return (typeof performance !== 'undefined' && performance.now)
+          ? performance.now() : Date.now();
+    }
+
+    function _stopAnalogScroll() {
+      var wasActive = window.__fushiAnalogScrollActive || _analogRafId !== 0;
+      if (_analogRafId !== 0) {
+        cancelAnimationFrame(_analogRafId);
+        _analogRafId = 0;
+      }
+      _analogVx = 0;
+      _analogVy = 0;
+      _analogLastPulseMs = 0;
+      _analogLastFrameMs = 0;
+      _analogRx = 0;
+      _analogRy = 0;
+      window.__fushiAnalogScrollActive = false;
+      if (wasActive) {
+        _onReaderScrollEvent();
+      }
+    }
+
+    function _analogTick(rafNow) {
+      _analogRafId = 0;
+      if (_analogVx === 0 && _analogVy === 0) {
+        _stopAnalogScroll();
+        return;
+      }
+      if (document.visibilityState === 'hidden') {
+        _stopAnalogScroll();
+        return;
+      }
+      var nowMs = (typeof rafNow === 'number' && isFinite(rafNow))
+          ? rafNow : _analogNowMs();
+      if ((nowMs - _analogLastPulseMs) > ANALOG_WATCHDOG_MS) {
+        _stopAnalogScroll();
+        return;
+      }
+      var prevMs = _analogLastFrameMs;
+      _analogLastFrameMs = nowMs;
+      var rawDt = prevMs > 0 ? (nowMs - prevMs) / 1000 : (1 / 120);
+      var dt = Math.min(ANALOG_MAX_DT_S, Math.max(0, rawDt));
+      var r = window.fushiReader;
+      var vertical = !!(r && r.isVertical && r.isVertical());
+      var svx = _analogVx;
+      var svy = _analogVy;
+      if (vertical) {
+        var wm = (getComputedStyle(document.documentElement).writingMode || '').toLowerCase();
+        var dir = (wm === 'vertical-lr') ? 1 : -1;
+        svx = (_analogVy !== 0) ? (_analogVy * dir) : _analogVx;
+        svy = 0;
+      }
+      var dpr = (_analogSubpixelSupported === false)
+          ? 1 : Math.max(1, window.devicePixelRatio || 1);
+      var unit = 1 / dpr;
+      _analogRx += svx * dt;
+      _analogRy += svy * dt;
+      var stepX = Math.trunc(_analogRx / unit) * unit;
+      var stepY = Math.trunc(_analogRy / unit) * unit;
+      if (stepX !== 0 || stepY !== 0) {
+        var beforeX = window.scrollX || 0;
+        var beforeY = window.scrollY || 0;
+        var el = document.scrollingElement || document.documentElement;
+        var maxX = el ? Math.max(0, (el.scrollWidth || 0) - (el.clientWidth || 0)) : 0;
+        var maxY = el ? Math.max(0, (el.scrollHeight || 0) - (el.clientHeight || 0)) : 0;
+        var probeSubpixel = _analogSubpixelSupported === null &&
+            ((stepX !== 0 && Math.abs(stepX) < 1 && maxX > 1) ||
+             (stepY !== 0 && Math.abs(stepY) < 1 && maxY > 1));
+        window.scrollBy({ left: stepX, top: stepY, behavior: 'instant' });
+        _analogRx -= stepX;
+        _analogRy -= stepY;
+        if (probeSubpixel) {
+          var moved = Math.abs((window.scrollX || 0) - beforeX) +
+              Math.abs((window.scrollY || 0) - beforeY);
+          _analogSubpixelSupported = moved > 0.01;
+        }
+      }
+      _analogRafId = requestAnimationFrame(_analogTick);
+    }
+
+    window.__fushiStopAnalogScroll = _stopAnalogScroll;
+    window.__fushiSetAnalogScroll = function(vx, vy) {
+      var nvx = (typeof vx === 'number' && isFinite(vx)) ? vx : 0;
+      var nvy = (typeof vy === 'number' && isFinite(vy)) ? vy : 0;
+      if (nvx === 0 && nvy === 0) {
+        _stopAnalogScroll();
+        return true;
+      }
+      if ((_analogVx !== 0 && nvx !== 0 && (nvx > 0) !== (_analogVx > 0)) ||
+          (_analogVy !== 0 && nvy !== 0 && (nvy > 0) !== (_analogVy > 0))) {
+        _analogRx = 0;
+        _analogRy = 0;
+      }
+      var wasActive = window.__fushiAnalogScrollActive;
+      _analogVx = nvx;
+      _analogVy = nvy;
+      _analogLastPulseMs = _analogNowMs();
+      window.__fushiAnalogScrollActive = true;
+      if (!wasActive) {
+        var r = window.fushiReader;
+        if (r && r.noteUserScroll) r.noteUserScroll();
+      }
+      if (_analogRafId === 0) {
+        _analogLastFrameMs = 0;
+        _analogRafId = requestAnimationFrame(_analogTick);
+      }
+      return true;
+    };
+
+    window.addEventListener('touchstart', _stopAnalogScroll, { passive: true, capture: true });
+    window.addEventListener('pagehide', _stopAnalogScroll, { passive: true });
+    window.addEventListener('blur', _stopAnalogScroll, { passive: true });
+    document.addEventListener('visibilitychange', function() {
+      if (document.visibilityState === 'hidden') _stopAnalogScroll();
+    }, { passive: true });
   })();
   $longPressDragJs
   var cloak = document.getElementById('fushi-cloak');

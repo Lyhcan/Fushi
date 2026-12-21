@@ -1702,6 +1702,7 @@ class _InlineRecorderState extends State<_InlineRecorder> {
   @override
   void initState() {
     super.initState();
+    GamepadShortcutCaptureGuard.enter();
     // TODO-838 同一个坑：autofocus 要和对话框 / 路由里其它可聚焦物抢主焦点，
     // 输了就会让裸字母键冒泡到全局 Shortcuts 被吞掉。挂载后的这一帧显式要焦点。
     WidgetsBinding.instance.addPostFrameCallback((Duration _) {
@@ -1711,6 +1712,7 @@ class _InlineRecorderState extends State<_InlineRecorder> {
 
   @override
   void dispose() {
+    GamepadShortcutCaptureGuard.exit();
     _focusNode.dispose();
     super.dispose();
   }

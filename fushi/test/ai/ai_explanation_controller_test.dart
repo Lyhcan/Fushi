@@ -334,6 +334,74 @@ void main() {
       expect(seen.last.text, 'Hello');
     });
   });
+
+  group('AiStreamingPushCoalescer', () {
+    test(
+      'flushes non-streaming transitions immediately and coalesces streaming chunks',
+      () async {
+        DateTime fakeNow = DateTime.fromMillisecondsSinceEpoch(1000);
+        final List<AiExplanationResult> flushed = <AiExplanationResult>[];
+        final AiStreamingPushCoalescer coalescer = AiStreamingPushCoalescer(
+          interval: const Duration(milliseconds: 50),
+          now: () => fakeNow,
+          onFlush: flushed.add,
+        );
+
+        // Non-streaming loading flushes immediately.
+        coalescer.offer(const AiExplanationResult.loading());
+        expect(
+          flushed.map((AiExplanationResult r) => r.status),
+          <AiExplanationStatus>[AiExplanationStatus.loading],
+        );
+
+        // First streaming chunk flushes immediately (0 ms perceived latency).
+        coalescer.offer(const AiExplanationResult.streaming('A'));
+        expect(flushed.length, 2);
+        expect(flushed.last.text, 'A');
+
+        // Rapid chunks inside interval collapse to the latest snapshot.
+        fakeNow = fakeNow.add(const Duration(milliseconds: 10));
+        coalescer.offer(const AiExplanationResult.streaming('AB'));
+        fakeNow = fakeNow.add(const Duration(milliseconds: 10));
+        coalescer.offer(const AiExplanationResult.streaming('ABC'));
+        expect(flushed.length, 2);
+        expect(coalescer.hasPending, isTrue);
+
+        // Timer flushes only the latest snapshot ('ABC').
+        await Future<void>.delayed(const Duration(milliseconds: 65));
+        expect(flushed.length, 3);
+        expect(flushed.last.text, 'ABC');
+        expect(coalescer.hasPending, isFalse);
+
+        // Terminal done/failed/timedOut/cancelled flush immediately and drop pending streaming.
+        fakeNow = fakeNow.add(const Duration(milliseconds: 5));
+        coalescer.offer(const AiExplanationResult.streaming('ABCD'));
+        expect(coalescer.hasPending, isTrue);
+        coalescer.offer(const AiExplanationResult.done('FINAL'));
+        expect(coalescer.hasPending, isFalse);
+        expect(flushed.length, 4);
+        expect(flushed.last.status, AiExplanationStatus.done);
+        expect(flushed.last.text, 'FINAL');
+
+        await Future<void>.delayed(const Duration(milliseconds: 65));
+        expect(
+          flushed.length,
+          4,
+          reason: 'pending streaming chunk must not overwrite done',
+        );
+
+        // Cancel drops queued streaming update cleanly.
+        coalescer.offer(const AiExplanationResult.streaming('X'));
+        fakeNow = fakeNow.add(const Duration(milliseconds: 5));
+        coalescer.offer(const AiExplanationResult.streaming('XY'));
+        coalescer.cancel();
+        expect(coalescer.hasPending, isFalse);
+        await Future<void>.delayed(const Duration(milliseconds: 65));
+        expect(flushed.length, 5);
+        expect(flushed.last.text, 'X');
+      },
+    );
+  });
 }
 
 String _keyOf(AiLookupTarget t, AiProviderConfig config) =>

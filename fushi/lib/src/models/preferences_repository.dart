@@ -10,6 +10,7 @@ import 'package:fushi_dictionary/fushi_dictionary.dart' show FushiDicts;
 import 'package:fushi/src/mining/gal_mining_settings.dart';
 import 'package:fushi/src/models/subtab_domain.dart';
 import 'package:fushi/src/profile/work_profile_scope.dart';
+import 'package:fushi/src/shortcuts/gamepad_cursor_settings.dart';
 import 'package:fushi_engine/ai/ai_settings.dart';
 import 'package:fushi_engine/media/tracking/media_tracking_service.dart'
     show kBangumiAccessTokenPref;
@@ -1319,6 +1320,126 @@ class PreferencesRepository extends ChangeNotifier
 
   Future<void> setExperimentalFocusNavigationEnabled(bool value) async {
     await setPref('experimental_focus_navigation_enabled', value);
+    notifyListeners();
+  }
+
+  // ── Gamepad 120 Hz virtual cursor & analog scroll (Stage 2.3B) ───────────
+
+  bool get gamepadVirtualCursorEnabled =>
+      getPref(
+            kGamepadVirtualCursorEnabledPrefKey,
+            defaultValue: GamepadCursorDefaults.enabled,
+          )
+          as bool;
+
+  Future<void> setGamepadVirtualCursorEnabled(bool value) async {
+    await setPref(kGamepadVirtualCursorEnabledPrefKey, value);
+    notifyListeners();
+  }
+
+  GamepadCursorActivationMode get gamepadCursorActivationMode =>
+      GamepadCursorActivationMode.resolve(
+        getPref(
+          kGamepadCursorActivationModePrefKey,
+          defaultValue: GamepadCursorDefaults.activationMode.wireValue,
+        ),
+      );
+
+  Future<void> setGamepadCursorActivationMode(
+    GamepadCursorActivationMode value,
+  ) async {
+    await setPref(kGamepadCursorActivationModePrefKey, value.wireValue);
+    notifyListeners();
+  }
+
+  bool get gamepadCursorShortcutAutoHide =>
+      getPref(
+            kGamepadCursorShortcutAutoHidePrefKey,
+            defaultValue: GamepadCursorDefaults.shortcutAutoHide,
+          )
+          as bool;
+
+  Future<void> setGamepadCursorShortcutAutoHide(bool value) async {
+    await setPref(kGamepadCursorShortcutAutoHidePrefKey, value);
+    notifyListeners();
+  }
+
+  GamepadCursorStick get gamepadCursorStick => GamepadCursorStick.resolve(
+    getPref(
+      kGamepadCursorStickPrefKey,
+      defaultValue: GamepadCursorDefaults.cursorStick.wireValue,
+    ),
+  );
+
+  Future<void> setGamepadCursorStick(GamepadCursorStick value) async {
+    await setPref(kGamepadCursorStickPrefKey, value.wireValue);
+    notifyListeners();
+  }
+
+  double get gamepadCursorSpeed => clampGamepadCursorSpeed(
+    getPref(
+          kGamepadCursorSpeedPrefKey,
+          defaultValue: GamepadCursorDefaults.cursorSpeed,
+        )
+        as num?,
+  );
+
+  Future<void> setGamepadCursorSpeed(double value) async {
+    await setPref(kGamepadCursorSpeedPrefKey, clampGamepadCursorSpeed(value));
+    notifyListeners();
+  }
+
+  double get gamepadAnalogScrollSpeed => clampGamepadScrollSpeed(
+    getPref(
+          kGamepadAnalogScrollSpeedPrefKey,
+          defaultValue: GamepadCursorDefaults.scrollSpeed,
+        )
+        as num?,
+  );
+
+  Future<void> setGamepadAnalogScrollSpeed(double value) async {
+    await setPref(
+      kGamepadAnalogScrollSpeedPrefKey,
+      clampGamepadScrollSpeed(value),
+    );
+    notifyListeners();
+  }
+
+  double get gamepadAnalogDeadzone => clampGamepadDeadzone(
+    getPref(
+          kGamepadAnalogDeadzonePrefKey,
+          defaultValue: GamepadCursorDefaults.deadzone,
+        )
+        as num?,
+  );
+
+  Future<void> setGamepadAnalogDeadzone(double value) async {
+    await setPref(kGamepadAnalogDeadzonePrefKey, clampGamepadDeadzone(value));
+    notifyListeners();
+  }
+
+  GamepadCursorAutoHide get gamepadCursorAutoHide =>
+      GamepadCursorAutoHide.resolve(
+        getPref(
+          kGamepadCursorAutoHideSecondsPrefKey,
+          defaultValue: GamepadCursorDefaults.autoHide.seconds,
+        ),
+      );
+
+  Future<void> setGamepadCursorAutoHide(GamepadCursorAutoHide value) async {
+    await setPref(kGamepadCursorAutoHideSecondsPrefKey, value.seconds);
+    notifyListeners();
+  }
+
+  bool get gamepadCursorHoverLookup =>
+      getPref(
+            kGamepadCursorHoverLookupPrefKey,
+            defaultValue: GamepadCursorDefaults.hoverLookup,
+          )
+          as bool;
+
+  Future<void> setGamepadCursorHoverLookup(bool value) async {
+    await setPref(kGamepadCursorHoverLookupPrefKey, value);
     notifyListeners();
   }
 

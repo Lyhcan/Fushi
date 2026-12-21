@@ -196,5 +196,54 @@ void main() {
       c.dispose();
       expect(r.calls, <String>['42:on', '42:off', '42:on', '42:off']);
     });
+
+    test(
+      'cursorOverlayChanged holds layer across popup close until scroll/hide',
+      () {
+        final _Recorder r = _Recorder();
+        final PopupBodyStaticLayerGate gate = PopupBodyStaticLayerGate(
+          setter: r.set,
+        )..resolveBody = () => 9;
+
+        gate.popupOpenChanged(true);
+        gate.cursorOverlayChanged(true);
+        expect(r.calls, <String>['9:on'], reason: 'shared lease does not flap');
+
+        // Closing popup with B keeps static layer ON while cursor sits over idle EPUB.
+        gate.popupOpenChanged(false);
+        expect(r.calls, <String>['9:on']);
+        expect(gate.layeredViewId, 9);
+
+        // Scrolling or hiding cursor immediately drops to LAYER_TYPE_NONE.
+        gate.cursorOverlayChanged(false);
+        expect(r.calls, <String>['9:on', '9:off']);
+        expect(gate.layeredViewId, isNull);
+      },
+    );
+
+    test(
+      'DeferredIdleResetController delays reset and cancels on rapid new lookup',
+      () async {
+        final DeferredIdleResetController reset = DeferredIdleResetController(
+          delay: const Duration(milliseconds: 40),
+        );
+        int fired = 0;
+
+        // Schedule then cancel before delay expires (rapid new lookup).
+        reset.schedule(() => fired++);
+        expect(reset.isPending, isTrue);
+        await Future<void>.delayed(const Duration(milliseconds: 15));
+        reset.cancel();
+        expect(reset.isPending, isFalse);
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(fired, 0);
+
+        // Schedule without cancel fires once after delay.
+        reset.schedule(() => fired++);
+        await Future<void>.delayed(const Duration(milliseconds: 65));
+        expect(fired, 1);
+        expect(reset.isPending, isFalse);
+      },
+    );
   });
 }

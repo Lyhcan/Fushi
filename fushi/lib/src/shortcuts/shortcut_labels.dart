@@ -356,6 +356,8 @@ extension ShortcutActionLabel on ShortcutAction {
         return t.shortcut_action_focus_move_right;
       case ShortcutAction.focusActivate:
         return t.shortcut_action_focus_activate;
+      case ShortcutAction.gamepadToggleVirtualCursor:
+        return t.shortcut_action_gamepad_toggle_virtual_cursor;
       case ShortcutAction.globalExternalLookup:
         return t.shortcut_action_global_external_lookup;
       case ShortcutAction.globalExternalOpenLookupPage:

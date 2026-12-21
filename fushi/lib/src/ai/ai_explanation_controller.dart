@@ -224,3 +224,68 @@ class AiExplanationController {
     return result;
   }
 }
+
+/// Coalesces high-frequency [AiExplanationStatus.streaming] updates before they
+/// cross the WebView `evaluateJavascript` bridge (~100 ms interval) while
+/// flushing every non-streaming state transition (`loading`, `done`, `failed`,
+/// `timedOut`, `cancelled`, etc.) immediately at 0 ms.
+///
+/// The very first streaming chunk after a reset/non-streaming state also
+/// flushes immediately so users see words appear right away.
+class AiStreamingPushCoalescer {
+  AiStreamingPushCoalescer({
+    required void Function(AiExplanationResult result) onFlush,
+    this.interval = const Duration(milliseconds: 100),
+    DateTime Function()? now,
+  }) : _onFlush = onFlush,
+       _now = now ?? DateTime.now;
+
+  final void Function(AiExplanationResult result) _onFlush;
+  final Duration interval;
+  final DateTime Function() _now;
+
+  Timer? _timer;
+  AiExplanationResult? _pending;
+  DateTime? _lastStreamingFlushAt;
+
+  bool get hasPending => _pending != null;
+
+  void offer(AiExplanationResult result) {
+    if (result.status != AiExplanationStatus.streaming) {
+      cancel();
+      _onFlush(result);
+      return;
+    }
+
+    final DateTime current = _now();
+    final DateTime? last = _lastStreamingFlushAt;
+    if (last == null || current.difference(last) >= interval) {
+      _timer?.cancel();
+      _timer = null;
+      _pending = null;
+      _lastStreamingFlushAt = current;
+      _onFlush(result);
+      return;
+    }
+
+    _pending = result;
+    if (_timer == null || !_timer!.isActive) {
+      final Duration remaining = interval - current.difference(last);
+      _timer = Timer(remaining, () {
+        _timer = null;
+        final AiExplanationResult? next = _pending;
+        _pending = null;
+        if (next == null) return;
+        _lastStreamingFlushAt = _now();
+        _onFlush(next);
+      });
+    }
+  }
+
+  void cancel() {
+    _timer?.cancel();
+    _timer = null;
+    _pending = null;
+    _lastStreamingFlushAt = null;
+  }
+}

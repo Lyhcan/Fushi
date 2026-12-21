@@ -25,6 +25,8 @@ class DictionaryPopupGamepadHooks {
     required this.mineFirstEntry,
     required this.playFirstAudio,
     required this.scrollBy,
+    this.setAnalogScrollVelocity,
+    this.onClearPendingScroll,
   });
 
   /// 当前栈里是否有可见弹窗（常驻隐藏热槽不算）。
@@ -42,6 +44,15 @@ class DictionaryPopupGamepadHooks {
 
   /// 右摇杆连续滚动弹窗内容 [dy] CSS 像素（正=内容向下滚）。
   final Future<void> Function(double dy) scrollBy;
+
+  /// Optional velocity-based 120 Hz in-WebView `rAF` scroll driver (px/s, `0` stops).
+  final Future<void> Function(double vy)? setAnalogScrollVelocity;
+
+  /// Optional hook that immediately discards queued async WebView scroll deltas
+  /// when the analog stick returns to neutral (0 ms stop latency).
+  final void Function()? onClearPendingScroll;
+
+  void clearPendingScroll() => onClearPendingScroll?.call();
 }
 
 /// 进程级登记栈（与 `PageScrollRegistry` 同构）：每个弹窗 controller 构造时

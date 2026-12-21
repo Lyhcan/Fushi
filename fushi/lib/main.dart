@@ -103,6 +103,7 @@ import 'package:fushi/src/utils/adaptive/adaptive_navigation.dart';
 import 'package:fushi/src/utils/adaptive/adaptive_platform.dart';
 import 'package:fushi/src/utils/adaptive/adaptive_theme.dart';
 import 'package:fushi/src/utils/app_ui_scale.dart';
+import 'package:fushi/src/shortcuts/gamepad_cursor_overlay.dart';
 import 'package:fushi/src/utils/components/fushi_focus_ring.dart';
 import 'package:fushi/src/utils/components/fushi_m3e_overlays.dart';
 import 'package:fushi/src/utils/components/fushi_motion_tokens.dart';
@@ -3890,6 +3891,13 @@ class _FushiReaderAppState extends ConsumerState<FushiReaderApp>
                               localDialog: takeLocalStartupNotice,
                               child: navigation,
                             ),
+                          );
+                          // Stage 2.3B: mount 120 Hz virtual cursor OUTSIDE
+                          // FushiAppUiScale so logical coordinates match
+                          // FlutterView 1:1 (0 px drift across orientation,
+                          // camera cutout, and app_ui_scale).
+                          navigation = GamepadVirtualCursorHost(
+                            child: navigation,
                           );
                           // 自绘顶栏的唯一门控就是这条启动闩（Windows / macOS 由
                           // `main()` 置位）：不再叠一层 `Platform.isWindows`，否则

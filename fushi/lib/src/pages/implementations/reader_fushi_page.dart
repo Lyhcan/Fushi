@@ -28,6 +28,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:fushi/src/shortcuts/context_menu_trigger.dart';
+import 'package:fushi/src/shortcuts/gamepad_analog_surface_registry.dart';
 import 'package:fushi/src/shortcuts/shortcut_labels.dart'
     show tooltipWithShortcutHint;
 import 'package:fushi/i18n/strings.g.dart';
@@ -3439,6 +3440,7 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
     _suppressPositionPersist = _sourceReviewActive;
     _sourceReviewSession?.addListener(_onSourceReviewChanged);
     _attachControllerLookup();
+    EpubAnalogSurfaceRegistry.attach(_epubAnalogHost);
     // 阅读计时开始方式：打开书这一刻定初值（手动 / 翻页后开始 = 先暂停）。
     _studyClockStartGate = ReaderStudyClockStartGate(
       appModelNoUpdate.readerStudyClockStartMode,
@@ -4472,6 +4474,9 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
     _chromeFocusScope.dispose();
     _popupHeaderScope.dispose();
     _progress.dispose();
+    _setEpubAnalogScrollVelocity(0.0, 0.0);
+    _epubAnalogScroller.clear();
+    EpubAnalogSurfaceRegistry.detach(_epubAnalogHost);
     unawaited(setScreenWakelock(enable: false, source: 'reader dispose'));
     super.dispose();
   }
@@ -4493,6 +4498,7 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
   /// 保留作兜底（硬 kill / 系统回收时 onWillPop 不一定跑到）。
   @override
   Future<void> onSourcePagePop() async {
+    _setEpubAnalogScrollVelocity(0.0, 0.0);
     await _syncAndFlushPosition();
     // 关书不是翻走：站着的那页不结算（`ReadUnitLedger` 类文档），只把时钟写穿。
     await _flushReadingStats();
@@ -6215,6 +6221,58 @@ $liveConfigJs
   /// [onDismissBarrierPointerSignal]，触摸 / 触控板拖动走 barrier 的沿轴拖动通道
   /// （[dismissBarrierScrollAxis] → [onDismissBarrierScrollDrag]）。两路都是关整栈
   /// 并把这次滚动原样交给正文，滚动不会因为关窗而「断一下」。
+  bool _epubAnalogNotedUserScroll = false;
+
+  void _setEpubAnalogScrollVelocity(double vx, double vy) {
+    final InAppWebViewController? controller = _controller;
+    if (controller == null) return;
+    final double safeVx = vx.isFinite ? vx : 0.0;
+    final double safeVy = vy.isFinite ? vy : 0.0;
+    unawaited(
+      controller
+          .evaluateJavascript(
+            source:
+                'if(window.__fushiSetAnalogScroll)'
+                'window.__fushiSetAnalogScroll('
+                '${safeVx.toStringAsFixed(2)},'
+                '${safeVy.toStringAsFixed(2)});',
+          )
+          .catchError((Object e, StackTrace s) {
+            ErrorLogService.instance.log('ReaderFushi.analogScrollVel', e, s);
+          }),
+    );
+  }
+
+  late final CoalescedAsyncScroller _epubAnalogScroller =
+      CoalescedAsyncScroller((double dx, double dy) async {
+        final InAppWebViewController? controller = _controller;
+        if (controller == null) return;
+        final bool vertical =
+            _settings?.writingMode.startsWith('vertical') ?? false;
+        final double left = vertical ? -dy : dx;
+        final double top = vertical ? dx : dy;
+        final String notePrefix = _epubAnalogNotedUserScroll
+            ? ''
+            : '(function(){var r=window.fushiReader;'
+                  'if(r&&r.noteUserScroll)r.noteUserScroll();})();';
+        _epubAnalogNotedUserScroll = true;
+        try {
+          await controller.evaluateJavascript(
+            source:
+                '${notePrefix}window.scrollBy({'
+                'left:${left.toStringAsFixed(2)},'
+                'top:${top.toStringAsFixed(2)},'
+                "behavior:'instant'});",
+          );
+        } catch (e, s) {
+          ErrorLogService.instance.log('ReaderFushi.analogScroll', e, s);
+        }
+      });
+
+  late final EpubAnalogSurfaceHost _epubAnalogHost = _ReaderEpubAnalogHost(
+    this,
+  );
+
   bool get _dismissPopupOnScrollActive =>
       _settings?.isContinuousMode == true &&
       ReaderFushiSource.instance.dismissPopupOnScroll;
@@ -6615,6 +6673,59 @@ class ReaderLyricsModeHintDialog extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _ReaderEpubAnalogHost implements EpubAnalogSurfaceHost {
+  const _ReaderEpubAnalogHost(this._state);
+
+  final _ReaderFushiPageState _state;
+
+  @override
+  bool get isContinuousMode => _state._settings?.isContinuousMode == true;
+
+  @override
+  bool get isVerticalWritingMode =>
+      _state._settings?.writingMode.startsWith('vertical') ?? false;
+
+  @override
+  Rect? viewportRect() {
+    if (!_state.mounted) return null;
+    final BuildContext? ctx = _state._webViewKey.currentContext;
+    if (ctx == null || !ctx.mounted) return null;
+    final RenderObject? ro = ctx.findRenderObject();
+    if (ro is! RenderBox || !ro.hasSize) return null;
+    final Offset origin = ro.localToGlobal(Offset.zero);
+    return origin & ro.size;
+  }
+
+  @override
+  void scrollContinuousBy(double dx, double dy) {
+    if (!_state.mounted || !isContinuousMode) return;
+    _state._epubAnalogScroller.add(dx, dy);
+  }
+
+  @override
+  void setAnalogScrollVelocity(double vx, double vy) {
+    if (!_state.mounted || (!isContinuousMode && (vx != 0.0 || vy != 0.0))) {
+      return;
+    }
+    _state._setEpubAnalogScrollVelocity(vx, vy);
+  }
+
+  @override
+  void resetScrollQueue() {
+    _state._epubAnalogNotedUserScroll = false;
+    _state._setEpubAnalogScrollVelocity(0.0, 0.0);
+    _state._epubAnalogScroller.clear();
+  }
+
+  @override
+  void lookupAtViewportPoint(Offset logicalPoint) {
+    if (!_state.mounted) return;
+    unawaited(
+      _state._selectTextAt(logicalPoint.dx, logicalPoint.dy, fromHover: true),
     );
   }
 }

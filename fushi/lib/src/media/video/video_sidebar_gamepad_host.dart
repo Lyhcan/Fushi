@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:fushi/src/shortcuts/gamepad_cursor_controller.dart';
 
 /// Contract implemented by a push-aside player sidebar (subtitles, live chat,
 /// and future comments / chat tabs) so a game controller can browse rows,
@@ -13,6 +14,7 @@ class VideoSidebarGamepadDelegate {
     required this.onPage,
     required this.onActivate,
     required this.onSecondaryAction,
+    this.onScrollBy,
   });
 
   /// Called when the sidebar opens in gamepad/traditional highlight mode or
@@ -36,6 +38,10 @@ class VideoSidebarGamepadDelegate {
   /// Secondary action (`X`): e.g. dictionary lookup on the selected line or
   /// opening its contextual menu.
   final bool Function() onSecondaryAction;
+
+  /// Continuous 120 Hz analog scroll hook (`dy` logical pixels; positive scrolls
+  /// toward later items). Implementations should pause auto-scroll/follow.
+  final bool Function(double dy)? onScrollBy;
 }
 
 /// Controller owned by the player page and shared with whichever push-aside
@@ -59,6 +65,7 @@ class VideoSidebarGamepadController extends ChangeNotifier {
   void attach(VideoSidebarGamepadDelegate delegate) {
     if (_disposed) return;
     _delegate = delegate;
+    ActiveVideoSidebarScrollRegistry.attach(this, scrollBy);
     if (_active) {
       delegate.onEnter();
     }
@@ -70,6 +77,7 @@ class VideoSidebarGamepadController extends ChangeNotifier {
     if (!identical(_delegate, delegate)) return;
     _delegate = null;
     _active = false;
+    ActiveVideoSidebarScrollRegistry.detach(this);
     if (!_disposed) {
       notifyListeners();
     }
@@ -97,7 +105,15 @@ class VideoSidebarGamepadController extends ChangeNotifier {
     _disposed = true;
     _delegate = null;
     _active = false;
+    ActiveVideoSidebarScrollRegistry.detach(this);
     super.dispose();
+  }
+
+  /// Continuous 120 Hz analog scroll delegated to the attached sidebar panel.
+  bool scrollBy(double dy) {
+    final VideoSidebarGamepadDelegate? delegate = _delegate;
+    if (delegate == null || delegate.onScrollBy == null) return false;
+    return delegate.onScrollBy!(dy);
   }
 
   /// Moves selection by [delta] rows (`-1` up, `+1` down).
@@ -179,7 +195,14 @@ class VideoSidebarGamepadHost extends InheritedWidget {
       controller: controller,
       child: Listener(
         behavior: HitTestBehavior.translucent,
-        onPointerDown: (_) => controller.exitGamepadMode(),
+        onPointerDown: (PointerDownEvent event) {
+          if (GamepadCursorController.instance.isSyntheticPointer(
+            event.pointer,
+          )) {
+            return;
+          }
+          controller.exitGamepadMode();
+        },
         child: child,
       ),
     );

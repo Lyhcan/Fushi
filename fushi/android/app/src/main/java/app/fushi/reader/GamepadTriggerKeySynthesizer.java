@@ -393,9 +393,56 @@ public final class GamepadTriggerKeySynthesizer {
     private final Map<Integer, Integer> sources = new HashMap<>();
     private final Map<Integer, boolean[]> pendingNativeObserved = new HashMap<>();
     private final SynthesizedKeyTracker synthesizedTracker = new SynthesizedKeyTracker();
+    private boolean rightStickSynthesisEnabled = true;
 
     public GamepadTriggerKeySynthesizer(KeySink sink) {
         this.sink = sink;
+    }
+
+    public boolean isRightStickSynthesisEnabled() {
+        return rightStickSynthesisEnabled;
+    }
+
+    /**
+     * Enables or disables legacy right-stick horizontal synthesis (RS← / RS→).
+     * Turning it off releases any currently held synthesized stick key immediately.
+     */
+    public void setRightStickSynthesisEnabled(boolean enabled, long time) {
+        if (this.rightStickSynthesisEnabled == enabled) return;
+        this.rightStickSynthesisEnabled = enabled;
+        if (!enabled) {
+            for (Map.Entry<Integer, DeviceTriggers> entry : devices.entrySet()) {
+                final DeviceTriggers triggers = entry.getValue();
+                if (triggers.stickHeld != 0) {
+                    final int side = triggers.stickHeld < 0 ? SIDE_LEFT : SIDE_RIGHT;
+                    triggers.stickHeld = 0;
+                    emitStick(KeyEvent.ACTION_UP, side, entry.getKey(), triggers.stickDownTime, time);
+                }
+            }
+        }
+    }
+
+    /**
+     * Releases any held synthesized trigger or right-stick keys for one disconnected
+     * controller and removes its tracked state.
+     */
+    public void releaseDevice(int deviceId, long time) {
+        final DeviceTriggers triggers = devices.remove(deviceId);
+        if (triggers != null) {
+            for (int side = 0; side < 2; side++) {
+                if (triggers.pressed[side]) {
+                    triggers.pressed[side] = false;
+                    emit(KeyEvent.ACTION_UP, side, deviceId, triggers.downTime[side], time);
+                }
+            }
+            if (triggers.stickHeld != 0) {
+                final int side = triggers.stickHeld < 0 ? SIDE_LEFT : SIDE_RIGHT;
+                triggers.stickHeld = 0;
+                emitStick(KeyEvent.ACTION_UP, side, deviceId, triggers.stickDownTime, time);
+            }
+        }
+        sources.remove(deviceId);
+        pendingNativeObserved.remove(deviceId);
     }
 
     /** Records a synthesized key event right before it enters {@code super.dispatchKeyEvent}. */
@@ -510,7 +557,7 @@ public final class GamepadTriggerKeySynthesizer {
                 emit(KeyEvent.ACTION_UP, side, deviceId, triggers.downTime[side], time);
             }
         }
-        if (triggers.stickAxis >= 0) {
+        if (rightStickSynthesisEnabled && triggers.stickAxis >= 0) {
             final int[] stick = triggers.stepStick(event.getAxisValue(triggers.stickAxis), time);
             if (stick[0] != STICK_NONE) {
                 emitStick(KeyEvent.ACTION_UP, stick[0], deviceId, triggers.stickDownTime, time);

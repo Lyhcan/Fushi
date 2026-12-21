@@ -7516,7 +7516,121 @@ window.fushiPopupPlayFirstAudio = async function() {
 // 文档滚动元素即可。
 window.fushiPopupScrollBy = function(dy) {
     const el = document.scrollingElement || document.documentElement;
-    el.scrollBy(0, dy);
+    if (!el) return false;
+    const layoutDy = dy / popupCurrentZoom(null);
+    el.scrollBy(0, layoutDy);
+    return true;
+};
+
+// 120 Hz in-WebView rAF velocity scroller driven by GamepadCursorController.
+// Dart sends velocity (px/s) on start/change, lightweight keepalives (~150 ms)
+// while held, and 0 immediately on release/dismiss/reset. Watchdog auto-stops
+// in < 400 ms if pulses cease.
+const POPUP_ANALOG_WATCHDOG_MS = 380;
+const POPUP_ANALOG_MAX_DT_S = 0.05;
+let _popupAnalogVy = 0;
+let _popupAnalogLastPulseMs = 0;
+let _popupAnalogLastFrameMs = 0;
+let _popupAnalogRafId = 0;
+let _popupAnalogResidual = 0;
+let _popupAnalogEinkAccum = 0;
+let _popupAnalogSubpixelSupported = null;
+
+function __fushiPopupNowMs() {
+    return (typeof performance !== 'undefined' && typeof performance.now === 'function')
+        ? performance.now()
+        : Date.now();
+}
+
+function __fushiPopupStopAnalogScroll() {
+    const hadActivity = _popupAnalogRafId !== 0 || _popupAnalogVy !== 0;
+    if (_popupAnalogRafId !== 0) {
+        if (typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(_popupAnalogRafId);
+        }
+        _popupAnalogRafId = 0;
+    }
+    _popupAnalogVy = 0;
+    _popupAnalogLastPulseMs = 0;
+    _popupAnalogLastFrameMs = 0;
+    _popupAnalogResidual = 0;
+    _popupAnalogEinkAccum = 0;
+    return hadActivity;
+}
+window.__fushiPopupStopAnalogScroll = __fushiPopupStopAnalogScroll;
+
+function __fushiPopupAnalogTick(rafNow) {
+    _popupAnalogRafId = 0;
+    if (_popupAnalogVy === 0) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        __fushiPopupStopAnalogScroll();
+        return;
+    }
+    const nowMs = (typeof rafNow === 'number' && isFinite(rafNow))
+        ? rafNow
+        : __fushiPopupNowMs();
+    if ((nowMs - _popupAnalogLastPulseMs) > POPUP_ANALOG_WATCHDOG_MS) {
+        __fushiPopupStopAnalogScroll();
+        return;
+    }
+    const prevMs = _popupAnalogLastFrameMs;
+    _popupAnalogLastFrameMs = nowMs;
+    const rawDt = prevMs > 0 ? (nowMs - prevMs) / 1000 : (1 / 120);
+    const dt = Math.min(POPUP_ANALOG_MAX_DT_S, Math.max(0, rawDt));
+    const el = document.scrollingElement || document.documentElement;
+    if (!el) {
+        __fushiPopupStopAnalogScroll();
+        return;
+    }
+    const layoutDelta = (_popupAnalogVy * dt) / popupCurrentZoom(null);
+    if (window.__fushiPopupInstantScroll) {
+        _popupAnalogEinkAccum += layoutDelta;
+        if (Math.abs(_popupAnalogEinkAccum) >= POPUP_EINK_WHEEL_MIN_STEP) {
+            const jump = Math.trunc(_popupAnalogEinkAccum);
+            _popupAnalogEinkAccum -= jump;
+            el.scrollBy({ top: jump, behavior: 'auto' });
+        }
+    } else {
+        const dpr = (_popupAnalogSubpixelSupported === false)
+            ? 1
+            : (Math.max(1, (typeof window !== 'undefined' && window.devicePixelRatio) || 1));
+        const unit = 1 / dpr;
+        _popupAnalogResidual += layoutDelta;
+        const step = Math.trunc(_popupAnalogResidual / unit) * unit;
+        if (step !== 0) {
+            const before = el.scrollTop || 0;
+            const maxScroll = Math.max(0, (el.scrollHeight || 0) - (el.clientHeight || 0));
+            const canMove = (step > 0 && before < maxScroll - 0.5) || (step < 0 && before > 0.5);
+            el.scrollBy({ top: step, behavior: 'instant' });
+            _popupAnalogResidual -= step;
+            if (_popupAnalogSubpixelSupported === null && canMove && Math.abs(step) < 1) {
+                const moved = Math.abs((el.scrollTop || 0) - before);
+                _popupAnalogSubpixelSupported = moved > 0.01;
+            }
+        }
+    }
+    if (typeof requestAnimationFrame === 'function') {
+        _popupAnalogRafId = requestAnimationFrame(__fushiPopupAnalogTick);
+    }
+}
+
+window.fushiPopupSetAnalogScroll = function(vy) {
+    const num = (typeof vy === 'number' && isFinite(vy)) ? vy : 0;
+    if (num === 0) {
+        __fushiPopupStopAnalogScroll();
+        return true;
+    }
+    if (_popupAnalogVy !== 0 && ((num > 0) !== (_popupAnalogVy > 0))) {
+        _popupAnalogResidual = 0;
+        _popupAnalogEinkAccum = 0;
+    }
+    if (typeof popupWheelEaseStop === 'function') popupWheelEaseStop();
+    _popupAnalogVy = num;
+    _popupAnalogLastPulseMs = __fushiPopupNowMs();
+    if (_popupAnalogRafId === 0 && typeof requestAnimationFrame === 'function') {
+        _popupAnalogLastFrameMs = 0;
+        _popupAnalogRafId = requestAnimationFrame(__fushiPopupAnalogTick);
+    }
     return true;
 };
 
@@ -9412,6 +9526,28 @@ function __fushiPopupContentZoom(){
 var __fushiContentResizeObserver = null;
 var __fushiContentResizeRaf = 0;
 var __fushiLastContentResizeReport = -1;
+var __fushiLastContentResizeAt = 0;
+var __fushiContentResizeDelayTimer = 0;
+var __fushiRequestContentResizeReport = null;
+var AI_STREAM_CONTENT_RESIZE_INTERVAL_MS = 280;
+function __fushiNowMs(){
+    return (typeof performance !== 'undefined' && typeof performance.now === 'function')
+        ? performance.now()
+        : Date.now();
+}
+function __fushiClearContentResizeThrottle(){
+    if (__fushiContentResizeDelayTimer) {
+        clearTimeout(__fushiContentResizeDelayTimer);
+        __fushiContentResizeDelayTimer = 0;
+    }
+    __fushiLastContentResizeAt = 0;
+}
+function __fushiFlushContentResizeSoon(){
+    __fushiClearContentResizeThrottle();
+    if (typeof __fushiRequestContentResizeReport === 'function') {
+        __fushiRequestContentResizeReport();
+    }
+}
 window.__fushiSetVisibleViewportHeight = function(height){
     var v = Number(height);
     window.__fushiVisibleViewportHeightPx = (height != null && isFinite(v) && v > 0) ? v : null;
@@ -9422,13 +9558,13 @@ function __fushiObserveContentResize(){
     if (!window.flutter_inappwebview || typeof window.flutter_inappwebview.callHandler !== 'function') return;
     var target = __fushiContainer() || document.body;
     if (!target) return;
-    var __fushiContentResizeDelayTimer = 0;
     var reportResize = function () {
         if (__fushiContentResizeRaf) return;
         __fushiContentResizeRaf = requestAnimationFrame(function(){
             __fushiContentResizeRaf = 0;
+            var now = __fushiNowMs();
             var sinceScroll = (typeof __fushiLastScrollAt === 'number' && __fushiLastScrollAt > 0 && typeof performance !== 'undefined' && typeof performance.now === 'function')
-                ? performance.now() - __fushiLastScrollAt
+                ? now - __fushiLastScrollAt
                 : LAZY_WARM_SCROLL_QUIET_MS;
             if (sinceScroll >= 0 && sinceScroll < LAZY_WARM_SCROLL_QUIET_MS) {
                 if (!__fushiContentResizeDelayTimer) {
@@ -9439,15 +9575,31 @@ function __fushiObserveContentResize(){
                 }
                 return;
             }
+            if (window.__fushiAiState
+                    && window.__fushiAiState.status === 'streaming'
+                    && __fushiLastContentResizeAt > 0) {
+                var sinceResize = now - __fushiLastContentResizeAt;
+                if (sinceResize >= 0 && sinceResize < AI_STREAM_CONTENT_RESIZE_INTERVAL_MS) {
+                    if (!__fushiContentResizeDelayTimer) {
+                        __fushiContentResizeDelayTimer = setTimeout(function () {
+                            __fushiContentResizeDelayTimer = 0;
+                            reportResize();
+                        }, Math.max(16, Math.ceil(AI_STREAM_CONTENT_RESIZE_INTERVAL_MS - sinceResize)));
+                    }
+                    return;
+                }
+            }
             var h = __fushiReportedContentHeight();
             if (Math.abs(h - __fushiLastContentResizeReport) < 1) return;
             __fushiLastContentResizeReport = h;
+            __fushiLastContentResizeAt = now;
             try {
                 window.flutter_inappwebview.callHandler('popupContentResized', h,
                     window.innerHeight || document.documentElement.clientHeight || 0);
             } catch (_) { /* 复报失败只是少一次伸缩，绝不阻断弹窗 */ }
         });
     };
+    __fushiRequestContentResizeReport = reportResize;
     __fushiContentResizeObserver = new ResizeObserver(reportResize);
     __fushiContentResizeObserver.observe(target);
 }
@@ -9472,6 +9624,7 @@ window.__fushiPendingScrollTop = 0;
 // 让 global 根 iframe 跨查词复用后没跟过去，上一次滚到哪下一次就停在哪。顺带停掉滚轮缓动
 // 与待恢复位，否则上一次在途的 rAF / pending 会在归零后把页面又滚回去。
 window.__fushiResetPopupScroll = function() {
+    __fushiPopupStopAnalogScroll();
     popupWheelEaseStop();
     // 新会话也关上一会话的放大图：同词重查 / app 外根 iframe 复用时内容不变、不走
     // renderPopup，灯箱（挂在词条容器之外）否则一直盖在新会话上（反馈 GmLVWNpQKc）。
@@ -10397,6 +10550,7 @@ window.resetAiExplanation = function () {
     window.__fushiAiState = null;
     __fushiAiOpen = null;
     __fushiAiPendingText = null;
+    __fushiClearContentResizeThrottle();
     if (__fushiAiRaf) {
         try { cancelAnimationFrame(__fushiAiRaf); } catch (_) { /* no-op */ }
         __fushiAiRaf = 0;
@@ -10560,6 +10714,9 @@ window.__fushiAiUpdate = function (state) {
     var box = __fushiAiRoot();
     if (!box) return;
 
+    var wasStreaming = !!(previous && previous.status === 'streaming');
+    var streamingEnded = wasStreaming && state.status !== 'streaming';
+
     // 状态类别变了（按钮该换、或该从 loading 变成 done）就整块重建，
     // 纯文本增长才走轻量路径。
     var sameShape = previous
@@ -10572,12 +10729,22 @@ window.__fushiAiUpdate = function (state) {
         } else {
             box.remove();
         }
+        if (streamingEnded) {
+            __fushiFlushContentResizeSoon();
+        }
         return;
     }
 
-    box.setAttribute('data-status', state.status);
+    if (box.getAttribute('data-status') !== state.status) {
+        box.setAttribute('data-status', state.status);
+    }
     __fushiAiPendingText = __fushiAiBodyText(state);
-    if (__fushiAiRaf) return;
+    if (__fushiAiRaf) {
+        if (streamingEnded) {
+            __fushiFlushContentResizeSoon();
+        }
+        return;
+    }
     __fushiAiRaf = requestAnimationFrame(function () {
         __fushiAiRaf = 0;
         var target = __fushiAiRoot();
@@ -10585,6 +10752,9 @@ window.__fushiAiUpdate = function (state) {
         var node = target.querySelector('[data-ai-role="text"]');
         if (node) node.textContent = __fushiAiPendingText;
         __fushiAiPendingText = null;
+        if (streamingEnded) {
+            __fushiFlushContentResizeSoon();
+        }
     });
 };
 
@@ -10599,6 +10769,8 @@ window.__fushiAiFinalText = function () {
 // ===== end BYOK AI Explanation =================================================
 
 window.renderPopup = function() {
+    __fushiPopupStopAnalogScroll();
+    __fushiClearContentResizeThrottle();
     // 新的一次渲染 = 新的查词（或换了词条）：「有没有录到声音」重新问宿主。
     __fushiResetCrossAppAudioProbe();
     // 有结果要替换已露出的加载指示器：先补足最短停留时间，再真正渲染（宿主等的
@@ -11440,6 +11612,12 @@ if (typeof chrome !== 'undefined' && !!(chrome.runtime && chrome.runtime.id)) {
 } else {
     // in-app 弹窗 WebView：整份文档就是弹窗，常驻 document 监听是正确行为（不变）。
     document.addEventListener('wheel', __fushiPopupWheelListener, { passive: false });
+    window.addEventListener('touchstart', __fushiPopupStopAnalogScroll, { passive: true, capture: true });
+    window.addEventListener('pagehide', __fushiPopupStopAnalogScroll, { passive: true });
+    window.addEventListener('blur', __fushiPopupStopAnalogScroll, { passive: true });
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') __fushiPopupStopAnalogScroll();
+    }, { passive: true });
 }
 
 /* BUG-2415: 墨水屏「瞬时滚动」（app 设置 lookup.popup_instant_scroll）的**触摸**半边。

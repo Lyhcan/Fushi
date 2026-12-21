@@ -499,6 +499,24 @@ const Set<String> kKnownPreferenceKeys = <String>{
   // JSON 字符串数组：待确认身份队列里被用户「忽略」的游戏（`game:<id>`，
   // BUG-5283，引擎 media/identity/pending_identity.dart）。本机自增 id，设备本地。
   'game_scrape_ignored_works',
+  // double（0.05..0.60，默认 0.24）：手柄摇杆径向死区（设备本地）。
+  'gamepad_analog_deadzone',
+  // double（200..2400，默认 1000）：手柄摇杆连续滚动速度 px/s（设备本地）。
+  'gamepad_analog_scroll_speed',
+  // String（'auto_wake' | 'shortcut_toggle'，默认 'auto_wake'）：虚拟光标唤醒模式（设备本地）。
+  'gamepad_cursor_activation_mode',
+  // int（2/3/5/10/0，默认 3）：虚拟光标自动隐藏秒数，0 = 从不（设备本地）。
+  'gamepad_cursor_auto_hide_seconds',
+  // bool（默认 false）：虚拟光标悬停时自动查词（设备本地）。
+  'gamepad_cursor_hover_lookup',
+  // bool（默认 false）：快捷键切换模式下是否仍按自动隐藏计时隐藏（设备本地）。
+  'gamepad_cursor_shortcut_auto_hide',
+  // double（300..2000，默认 900）：虚拟光标移动速度 px/s（设备本地）。
+  'gamepad_cursor_speed',
+  // String（'right' | 'left'，默认 'right'）：控制虚拟光标的摇杆（设备本地）。
+  'gamepad_cursor_stick',
+  // bool（默认 true）：启用 120 Hz 手柄虚拟光标与摇杆滚动引擎（设备本地）。
+  'gamepad_virtual_cursor_enabled',
   'games_collapsed_collection_ids',
   // String（默认 'grid'）：游戏库主体布局，'grid' 海报网格 / 'list' 分段卡列表。
   // 页头切换钮写入，跨会话记住。

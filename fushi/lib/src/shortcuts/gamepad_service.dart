@@ -14,9 +14,12 @@ import 'package:fushi/src/focus/fushi_focus_scroll.dart';
 import 'package:fushi/src/lookup/lookup_overlay_navigator.dart';
 import 'package:fushi/src/second_screen/input/controller_lookup_badge.dart';
 import 'package:fushi/src/second_screen/input/controller_lookup_mode.dart';
+import 'package:fushi/src/second_screen/input/controller_lookup_target.dart'
+    show ControllerLookupStyle;
 import 'package:fushi/src/shortcuts/dictionary_popup_gamepad.dart';
 import 'package:fushi/src/shortcuts/focus_navigation_shortcuts.dart';
 import 'package:fushi/src/shortcuts/global_external_lookup_route.dart';
+import 'package:fushi/src/shortcuts/gamepad_cursor_controller.dart';
 import 'package:fushi/src/shortcuts/input_binding.dart';
 import 'package:fushi/src/shortcuts/key_event_device_type.dart';
 import 'package:fushi/src/shortcuts/page_scroll_shortcuts.dart';
@@ -425,7 +428,9 @@ class GamepadService {
       ..redispatch = _dispatchButtonCore
       // The mode resolves its buttons against the controllerLookup scope of
       // the same registry the pages use (remappable in shortcut settings).
-      ..shortcutRegistry = registry;
+      ..shortcutRegistry = registry
+      ..addListener(_syncCursorSuspendState);
+    _syncCursorSuspendState();
     _lookupBadge = ControllerLookupBadgeHost(navigatorKey: navigatorKey)
       ..install();
     // TODO-939: the input-device → highlight-strategy tracking runs on EVERY
@@ -489,6 +494,7 @@ class GamepadService {
     if (identical(ControllerLookupMode.instance.shortcutRegistry, registry)) {
       ControllerLookupMode.instance.shortcutRegistry = null;
     }
+    ControllerLookupMode.instance.removeListener(_syncCursorSuspendState);
     _poller?.dispose();
     _poller = null;
     if (_inputRoutesInstalled) {
@@ -614,6 +620,10 @@ class GamepadService {
     if (focusAction == ShortcutAction.focusActivate) {
       preserveHighlightForNextScreenSwitch();
       Actions.maybeInvoke<ActivateIntent>(ctx, const ActivateIntent());
+      return;
+    }
+    if (focusAction == ShortcutAction.gamepadToggleVirtualCursor) {
+      GamepadCursorController.instance.toggleByShortcut();
       return;
     }
 
@@ -798,6 +808,23 @@ class GamepadService {
   }
 
   void _onPointerGlobal(PointerEvent event) {
+    // Layer-2 anti-fake-touch: ignore synthetic virtual cursor clicks/drags so
+    // they never hide the cursor or corrupt highlight/focus state.
+    if (event is PointerDownEvent) {
+      GamepadCursorController.instance.trackPointerDown(event.pointer);
+      if (GamepadCursorController.instance.isSyntheticPointer(event.pointer)) {
+        return;
+      }
+    } else if (event is PointerUpEvent || event is PointerCancelEvent) {
+      final bool wasSynthetic = GamepadCursorController.instance
+          .isSyntheticPointer(event.pointer);
+      GamepadCursorController.instance.trackPointerUpOrCancel(event.pointer);
+      if (wasSynthetic) return;
+    } else if (GamepadCursorController.instance.isSyntheticPointer(
+      event.pointer,
+    )) {
+      return;
+    }
     // Any pointer (mouse/touch/trackpad) is a "pointing" device — no focus ring.
     // Hover/move included so a mouse move after gamepad nav hides the ring.
     if (event is PointerDownEvent ||
@@ -818,6 +845,18 @@ class GamepadService {
       FocusManager.instance.highlightStrategy =
           FocusHighlightStrategy.alwaysTouch;
     }
+  }
+
+  void _syncCursorSuspendState() {
+    final ControllerLookupMode mode = ControllerLookupMode.instance;
+    final bool suspendSelect =
+        mode.target != null &&
+        mode.target!.isAvailable &&
+        mode.style == ControllerLookupStyle.selectToggle;
+    GamepadCursorController.instance.updateSuspendState(
+      rawInputClaimed: mode.rawInputClaimed,
+      suspendSelectForLookup: suspendSelect,
+    );
   }
 
   /// Runs before the focus tree. A `HardwareKeyboard` handler cannot stop the

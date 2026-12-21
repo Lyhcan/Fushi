@@ -14,6 +14,7 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.hardware.input.InputManager;
 import android.media.AudioManager;
 import android.database.Cursor;
 import android.provider.DocumentsContract;
@@ -121,8 +122,30 @@ public class MainActivity extends AudioServiceActivity {
     // dispatchGenericMotionEvent, emits through dispatchKeyEvent so the
     // synthesized keys take the exact route a physical L2 / R2 button would.
     private boolean dispatchingSynthesizedTriggerKey = false;
+    private boolean dispatchingSynthesizedDpadKey = false;
+    private MethodChannel gamepadAnalogChannel;
+    private InputManager inputManager;
     private final GamepadTriggerKeySynthesizer gamepadTriggers =
             new GamepadTriggerKeySynthesizer(this::dispatchSynthesizedTriggerKey);
+    private GamepadAnalogBridge gamepadAnalog;
+
+    private final InputManager.InputDeviceListener inputDeviceListener =
+            new InputManager.InputDeviceListener() {
+                @Override
+                public void onInputDeviceAdded(int deviceId) {}
+
+                @Override
+                public void onInputDeviceChanged(int deviceId) {}
+
+                @Override
+                public void onInputDeviceRemoved(int deviceId) {
+                    final long now = SystemClock.uptimeMillis();
+                    gamepadTriggers.releaseDevice(deviceId, now);
+                    if (gamepadAnalog != null) {
+                        gamepadAnalog.onDeviceRemoved(deviceId, now);
+                    }
+                }
+            };
 
     private void dispatchSynthesizedTriggerKey(KeyEvent event) {
         dispatchingSynthesizedTriggerKey = true;
@@ -130,6 +153,25 @@ public class MainActivity extends AudioServiceActivity {
             dispatchKeyEvent(event);
         } finally {
             dispatchingSynthesizedTriggerKey = false;
+        }
+    }
+
+    private void dispatchSynthesizedDpadKey(KeyEvent event) {
+        dispatchingSynthesizedDpadKey = true;
+        try {
+            dispatchKeyEvent(event);
+        } finally {
+            dispatchingSynthesizedDpadKey = false;
+        }
+    }
+
+    private void sendGamepadAnalogEvent(String method, Object arguments) {
+        final MethodChannel ch = gamepadAnalogChannel;
+        if (ch == null) return;
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            ch.invokeMethod(method, arguments);
+        } else {
+            new Handler(Looper.getMainLooper()).post(() -> ch.invokeMethod(method, arguments));
         }
     }
 
@@ -155,6 +197,32 @@ public class MainActivity extends AudioServiceActivity {
         pictureInPictureChannelHandler = new PictureInPictureChannelHandler(context);
         musicOutputChannelHandler = new MusicOutputChannelHandler(context);
         nfcTagWriterChannelHandler = new NfcTagWriterChannelHandler(context);
+        gamepadAnalog = new GamepadAnalogBridge(new GamepadAnalogBridge.Host() {
+            @Override
+            public void sendEvent(String method, Object arguments) {
+                sendGamepadAnalogEvent(method, arguments);
+            }
+
+            @Override
+            public void dispatchSynthesizedDpadKey(KeyEvent event) {
+                MainActivity.this.dispatchSynthesizedDpadKey(event);
+            }
+
+            @Override
+            public android.view.View getDecorView() {
+                return getWindow() != null ? getWindow().getDecorView() : null;
+            }
+
+            @Override
+            public android.view.View getFlutterView() {
+                return findViewById(FLUTTER_VIEW_ID);
+            }
+        }, context);
+        inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
+        if (inputManager != null) {
+            inputManager.registerInputDeviceListener(
+                    inputDeviceListener, new Handler(Looper.getMainLooper()));
+        }
         // Manga extensions are an optional subsystem. Its constructor wires up
         // Injekt, whose reified type resolution is only as sound as the R8 keep
         // rules (a stale keep rule once made this throw on every launch and
@@ -182,6 +250,10 @@ public class MainActivity extends AudioServiceActivity {
             getSplashScreen().setOnExitAnimationListener(SplashScreenView::remove);
         }
         StartupTrace.mark("activity-super-create");
+        // Attach isolated zero-permission TYPE_APPLICATION_PANEL cursor sub-window.
+        if (gamepadAnalog != null) {
+            gamepadAnalog.attachCursorOverlay(new GamepadCursorOverlayWindow(this));
+        }
         // 阅读器主窗口请求系统最高刷新率（收敛到共享 HighRefreshRate，与查词弹窗
         // PopupDictFlutterActivity / 悬浮窗共用同一实现，见 HighRefreshRate.java）。
         HighRefreshRate.applyToActivity(this);
@@ -274,9 +346,28 @@ public class MainActivity extends AudioServiceActivity {
     // system focus-highlight suppression here too, because the framework can reset
     // defaultFocusHighlightEnabled when input config changes.
     @Override
+    public void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        if (gamepadAnalog != null) {
+            gamepadAnalog.onActivityAttachedToWindow();
+        }
+    }
+
+    @Override
+    public void onDetachedFromWindow() {
+        if (gamepadAnalog != null) {
+            gamepadAnalog.onActivityDetachedFromWindow();
+        }
+        super.onDetachedFromWindow();
+    }
+
+    @Override
     public void onConfigurationChanged(@NonNull Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         disableSystemFocusHighlight();
+        if (gamepadAnalog != null) {
+            gamepadAnalog.onConfigurationChanged();
+        }
     }
 
     // 系统画中画的**唯一**回程。用户从小窗的关闭 / 还原按钮退出时不经过我们的
@@ -289,6 +380,13 @@ public class MainActivity extends AudioServiceActivity {
     public void onPictureInPictureModeChanged(
             boolean isInPictureInPictureMode, @NonNull Configuration newConfig) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
+        final long now = SystemClock.uptimeMillis();
+        if (isInPictureInPictureMode) {
+            gamepadTriggers.releaseAll(now);
+        }
+        if (gamepadAnalog != null) {
+            gamepadAnalog.onPictureInPictureModeChanged(isInPictureInPictureMode, now);
+        }
         if (pictureInPictureChannelHandler != null) {
             pictureInPictureChannelHandler.notifyModeChanged(isInPictureInPictureMode);
         }
@@ -330,6 +428,17 @@ public class MainActivity extends AudioServiceActivity {
         if (floatingDictChannel != null) {
             floatingDictChannel.setMethodCallHandler(null);
             floatingDictChannel = null;
+        }
+        if (gamepadAnalogChannel != null) {
+            gamepadAnalogChannel.setMethodCallHandler(null);
+            gamepadAnalogChannel = null;
+        }
+        if (inputManager != null) {
+            inputManager.unregisterInputDeviceListener(inputDeviceListener);
+            inputManager = null;
+        }
+        if (gamepadAnalog != null) {
+            gamepadAnalog.destroy(SystemClock.uptimeMillis());
         }
         FloatingBallChannel.detach(getFlutterEngine());
         SecondScreenDisplay.detach();
@@ -415,6 +524,10 @@ public class MainActivity extends AudioServiceActivity {
                 && gamepadTriggers.shouldConsumePhysicalKeyEvent(event)) {
             return true;
         }
+        if (gamepadAnalog != null
+                && gamepadAnalog.handleKeyEvent(event, dispatchingSynthesizedDpadKey)) {
+            return true;
+        }
         ensureKeyFocusTarget();
         // A controller's combined source (0x501 / 0x701) would reach Dart as a
         // keyboard event; see ControllerKeySource. Already-narrowed events
@@ -426,30 +539,64 @@ public class MainActivity extends AudioServiceActivity {
             if (dispatchingSynthesizedTriggerKey) {
                 gamepadTriggers.recordDispatchedSynthesizedKey(narrowed);
             }
+            if (dispatchingSynthesizedDpadKey && gamepadAnalog != null) {
+                gamepadAnalog.recordDispatchedSynthesizedDpadKey(narrowed);
+            }
             return super.dispatchKeyEvent(narrowed);
         }
         if (dispatchingSynthesizedTriggerKey) {
             gamepadTriggers.recordDispatchedSynthesizedKey(event);
         }
+        if (dispatchingSynthesizedDpadKey && gamepadAnalog != null) {
+            gamepadAnalog.recordDispatchedSynthesizedDpadKey(event);
+        }
         return super.dispatchKeyEvent(event);
     }
 
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (gamepadAnalog != null) {
+            gamepadAnalog.onActivityTouchEvent(ev);
+        }
+        return super.dispatchTouchEvent(ev);
+    }
+
     // Controller trigger axes → L2 / R2 key events (see GamepadTriggerKeySynthesizer).
-    // Observe only, then let the event continue: the return value must stay the
-    // framework's own — a joystick MotionEvent nobody consumes is what makes
-    // ViewRootImpl synthesize the D-pad keys from the hat axes, so consuming it
-    // here would silently kill the controller's D-pad.
+    // When virtual cursor is OFF, observe only and let the event continue so
+    // ViewRootImpl keeps synthesizing D-pad keys from the hat axes. When ON,
+    // GamepadAnalogBridge consumes joystick MotionEvents (fixing Chromium's
+    // continuous EPUB scroll bug and left-stick fake D-pad) while synthesizing
+    // hat D-pad keys itself with bidirectional dedup.
     @Override
     public boolean dispatchGenericMotionEvent(MotionEvent event) {
         gamepadTriggers.onGenericMotionEvent(event);
+        if (gamepadAnalog != null && gamepadAnalog.onGenericMotionEvent(event)) {
+            return true;
+        }
         return super.dispatchGenericMotionEvent(event);
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        final long now = SystemClock.uptimeMillis();
+        if (!hasFocus) {
+            gamepadTriggers.releaseAll(now);
+        }
+        if (gamepadAnalog != null) {
+            gamepadAnalog.onWindowFocusChanged(hasFocus, now);
+        }
     }
 
     @Override
     protected void onPause() {
         // A trigger still pulled when the app goes to the background (or the
         // controller disconnects) would otherwise leave L2 / R2 stuck down.
-        gamepadTriggers.releaseAll(SystemClock.uptimeMillis());
+        final long now = SystemClock.uptimeMillis();
+        gamepadTriggers.releaseAll(now);
+        if (gamepadAnalog != null) {
+            gamepadAnalog.onPause(now);
+        }
         super.onPause();
     }
 
@@ -722,6 +869,161 @@ public class MainActivity extends AudioServiceActivity {
                 result.success(null);
             } else {
                 result.notImplemented();
+            }
+        });
+
+        gamepadAnalogChannel = new MethodChannel(
+                flutterEngine.getDartExecutor().getBinaryMessenger(), ChannelNames.GAMEPAD_ANALOG);
+        gamepadAnalogChannel.setMethodCallHandler((call, result) -> {
+            if (gamepadAnalog == null) {
+                result.success(null);
+                return;
+            }
+            switch (call.method) {
+                case "syncConfig": {
+                    final boolean enabled = Boolean.TRUE.equals(call.argument("enabled"));
+                    final List<?> rawCodes = call.argument("toggleKeyCodes");
+                    final int[] keyCodes;
+                    if (rawCodes != null) {
+                        keyCodes = new int[rawCodes.size()];
+                        for (int i = 0; i < rawCodes.size(); i++) {
+                            final Object item = rawCodes.get(i);
+                            keyCodes[i] = item instanceof Number ? ((Number) item).intValue() : 0;
+                        }
+                    } else {
+                        keyCodes = new int[0];
+                    }
+                    final boolean captureActive =
+                            Boolean.TRUE.equals(call.argument("shortcutCaptureActive"));
+                    final boolean rawInputClaimed =
+                            Boolean.TRUE.equals(call.argument("rawInputClaimed"));
+                    final boolean suspendSelect =
+                            Boolean.TRUE.equals(call.argument("suspendSelectForLookup"));
+                    final boolean cursorVisible =
+                            Boolean.TRUE.equals(call.argument("cursorVisible"));
+                    final String activationMode = call.argument("activationMode");
+                    final boolean activationAutoWake =
+                            activationMode == null || !"shortcut_toggle".equals(activationMode);
+                    final boolean shortcutAutoHide =
+                            Boolean.TRUE.equals(call.argument("shortcutAutoHide"));
+                    final String cursorStick = call.argument("cursorStick");
+                    final boolean cursorStickRight =
+                            cursorStick == null || !"left".equals(cursorStick);
+                    final Number cursorSpeed = call.argument("cursorSpeed");
+                    final Number deadzone = call.argument("deadzone");
+                    final Number autoHideSeconds = call.argument("autoHideSeconds");
+                    final boolean hoverLookup =
+                            Boolean.TRUE.equals(call.argument("hoverLookup"));
+                    gamepadTriggers.setRightStickSynthesisEnabled(
+                            !enabled, SystemClock.uptimeMillis());
+                    gamepadAnalog.syncConfig(
+                            enabled,
+                            keyCodes,
+                            captureActive,
+                            rawInputClaimed,
+                            suspendSelect,
+                            cursorVisible,
+                            activationAutoWake,
+                            shortcutAutoHide,
+                            cursorStickRight,
+                            cursorSpeed != null
+                                    ? cursorSpeed.floatValue()
+                                    : GamepadAnalogBridge.DEFAULT_CURSOR_SPEED,
+                            deadzone != null
+                                    ? deadzone.floatValue()
+                                    : GamepadAnalogBridge.DEFAULT_DEADZONE,
+                            autoHideSeconds != null
+                                    ? autoHideSeconds.intValue()
+                                    : GamepadAnalogBridge.DEFAULT_AUTO_HIDE_SECONDS,
+                            hoverLookup);
+                    result.success(null);
+                    break;
+                }
+                case "toggleCursor":
+                    gamepadAnalog.toggleCursor();
+                    result.success(null);
+                    break;
+                case "syncCursorStyle": {
+                    final String style = call.argument("style");
+                    final Number sizeDp = call.argument("sizeDp");
+                    final Number colorArgb = call.argument("colorArgb");
+                    final Number pressedColorArgb = call.argument("pressedColorArgb");
+                    final Number pressedFillArgb = call.argument("pressedFillArgb");
+                    final Number opacity = call.argument("opacity");
+                    gamepadAnalog.setCursorStyle(new GamepadCursorStyle(
+                            style,
+                            sizeDp != null
+                                    ? sizeDp.floatValue()
+                                    : GamepadCursorStyle.DEFAULT_SIZE_DP,
+                            colorArgb != null
+                                    ? colorArgb.intValue()
+                                    : GamepadCursorStyle.DEFAULT_COLOR_ARGB,
+                            pressedColorArgb != null
+                                    ? pressedColorArgb.intValue()
+                                    : GamepadCursorStyle.DEFAULT_PRESSED_COLOR_ARGB,
+                            pressedFillArgb != null
+                                    ? pressedFillArgb.intValue()
+                                    : GamepadCursorStyle.DEFAULT_PRESSED_FILL_ARGB,
+                            opacity != null
+                                    ? opacity.floatValue()
+                                    : GamepadCursorStyle.DEFAULT_OPACITY));
+                    result.success(null);
+                    break;
+                }
+                case "setCursorVisible": {
+                    final boolean visible = call.arguments instanceof Boolean
+                            && (Boolean) call.arguments;
+                    gamepadAnalog.setCursorVisible(visible);
+                    result.success(null);
+                    break;
+                }
+                case "updateCursorPosition": {
+                    final Number x = call.argument("x");
+                    final Number y = call.argument("y");
+                    final Number dpr = call.argument("dpr");
+                    gamepadAnalog.updateCursorPosition(
+                            x != null ? x.floatValue() : 0f,
+                            y != null ? y.floatValue() : 0f,
+                            dpr != null ? dpr.floatValue() : 0f);
+                    result.success(null);
+                    break;
+                }
+                case "dispatchSyntheticTouch": {
+                    final Number action = call.argument("action");
+                    final Number x = call.argument("x");
+                    final Number y = call.argument("y");
+                    final Number dpr = call.argument("dpr");
+                    gamepadAnalog.dispatchSyntheticTouch(
+                            action != null ? action.intValue() : GamepadAnalogBridge.TOUCH_CANCEL,
+                            x != null ? x.floatValue() : 0f,
+                            y != null ? y.floatValue() : 0f,
+                            dpr != null ? dpr.floatValue() : 0f);
+                    result.success(null);
+                    break;
+                }
+                case "cancelSyntheticTouch":
+                    gamepadAnalog.cancelSyntheticTouch();
+                    result.success(null);
+                    break;
+                case "setShortcutCaptureActive": {
+                    final boolean active = call.arguments instanceof Boolean
+                            && (Boolean) call.arguments;
+                    gamepadAnalog.setShortcutCaptureActive(active);
+                    result.success(null);
+                    break;
+                }
+                case "setSuspendToggle": {
+                    final boolean rawInputClaimed =
+                            Boolean.TRUE.equals(call.argument("rawInputClaimed"));
+                    final boolean suspendSelect =
+                            Boolean.TRUE.equals(call.argument("suspendSelectForLookup"));
+                    gamepadAnalog.setSuspendToggle(rawInputClaimed, suspendSelect);
+                    result.success(null);
+                    break;
+                }
+                default:
+                    result.notImplemented();
+                    break;
             }
         });
 

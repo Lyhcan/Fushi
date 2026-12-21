@@ -47,10 +47,14 @@ class PopupBodyStaticLayerGate {
   PopupBodyViewIdResolver? resolveBody;
 
   bool _popupOpen = false;
+  bool _cursorOverlayActive = false;
   Object? _layeredViewId;
 
   /// 弹窗（含搜索期占位）此刻是否在屏上。
   bool get popupOpen => _popupOpen;
+
+  /// Whether the virtual cursor overlay is currently visible over a static body.
+  bool get cursorOverlayActive => _cursorOverlayActive;
 
   /// 当前被开了层的正文 viewId（null = 没有开层的正文）。
   Object? get layeredViewId => _layeredViewId;
@@ -62,12 +66,21 @@ class PopupBodyStaticLayerGate {
     _sync();
   }
 
+  /// Toggles the static hardware layer lease held while the virtual cursor moves
+  /// over an idle body WebView. Released immediately when scrolling or hiding.
+  void cursorOverlayChanged(bool active) {
+    if (active == _cursorOverlayActive) return;
+    _cursorOverlayActive = active;
+    _sync();
+  }
+
   /// 正文 WebView 新建 / 重建 / 换了一个：弹窗开着时把层挪到新的正文上。
   void bodyChanged() => _sync();
 
   /// 宿主销毁：关掉开着的层，之后不再调用。
   void dispose() {
     _popupOpen = false;
+    _cursorOverlayActive = false;
     _sync();
     resolveBody = null;
   }
@@ -75,11 +88,37 @@ class PopupBodyStaticLayerGate {
   void _sync() {
     final WebViewStaticLayerSetter? setter = _setter;
     if (setter == null) return;
-    final Object? target = _popupOpen ? resolveBody?.call() : null;
+    final Object? target = (_popupOpen || _cursorOverlayActive)
+        ? resolveBody?.call()
+        : null;
     final Object? previous = _layeredViewId;
     if (target == previous) return;
     _layeredViewId = target;
     if (previous != null) unawaited(setter(previous, enabled: false));
     if (target != null) unawaited(setter(target, enabled: true));
+  }
+}
+
+/// Delays heavy idle warm-slot DOM teardown after popup dismiss so the dismiss
+/// frame stays 120 Hz, while canceling immediately if a new lookup starts.
+class DeferredIdleResetController {
+  DeferredIdleResetController({this.delay = const Duration(milliseconds: 180)});
+
+  final Duration delay;
+  Timer? _timer;
+
+  bool get isPending => _timer?.isActive ?? false;
+
+  void schedule(void Function() onFire) {
+    cancel();
+    _timer = Timer(delay, () {
+      _timer = null;
+      onFire();
+    });
+  }
+
+  void cancel() {
+    _timer?.cancel();
+    _timer = null;
   }
 }

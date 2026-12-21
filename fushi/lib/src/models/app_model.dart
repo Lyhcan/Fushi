@@ -19,6 +19,8 @@ import 'package:fushi/src/media/source_library/source_folder_access.dart';
 import 'package:fushi/src/media/source_library/source_library_scanner.dart'
     show SourceLibraryScanner, applyBlurayDiscCollectionArtwork;
 import 'package:fushi/src/models/asset_licenses.dart';
+import 'package:fushi/src/shortcuts/gamepad_cursor_controller.dart';
+import 'package:fushi/src/shortcuts/gamepad_cursor_settings.dart';
 import 'package:fushi/src/leaderboard/leaderboard_service.dart';
 import 'package:fushi/src/utils/adaptive/nav_bar_style.dart';
 import 'package:fushi/src/utils/adaptive/shell_style.dart';
@@ -6445,6 +6447,10 @@ class AppModel
       // start() is a no-op where the engine already delivers gameButton* keys.
       StartupTimeline.mark('work-profile');
       gamepadService.start();
+      GamepadCursorController.instance
+        ..navigatorKey = navigatorKey
+        ..updateConfig(buildGamepadCursorConfig())
+        ..start(registry: shortcutRegistry);
 
       await Future.wait(<Future<void>>[
         Future.wait(<Future<void>>[
@@ -14473,6 +14479,83 @@ class AppModel
       prefsRepo.experimentalFocusNavigationEnabled;
   Future<void> setExperimentalFocusNavigationEnabled(bool value) =>
       prefsRepo.setExperimentalFocusNavigationEnabled(value);
+
+  // ── Gamepad 120 Hz virtual cursor & analog scroll (Stage 2.3B) ───────────
+
+  bool get gamepadVirtualCursorEnabled => prefsRepo.gamepadVirtualCursorEnabled;
+  Future<void> setGamepadVirtualCursorEnabled(bool value) async {
+    await prefsRepo.setGamepadVirtualCursorEnabled(value);
+    syncGamepadCursorConfig();
+  }
+
+  GamepadCursorActivationMode get gamepadCursorActivationMode =>
+      prefsRepo.gamepadCursorActivationMode;
+  Future<void> setGamepadCursorActivationMode(
+    GamepadCursorActivationMode value,
+  ) async {
+    await prefsRepo.setGamepadCursorActivationMode(value);
+    syncGamepadCursorConfig();
+  }
+
+  bool get gamepadCursorShortcutAutoHide =>
+      prefsRepo.gamepadCursorShortcutAutoHide;
+  Future<void> setGamepadCursorShortcutAutoHide(bool value) async {
+    await prefsRepo.setGamepadCursorShortcutAutoHide(value);
+    syncGamepadCursorConfig();
+  }
+
+  GamepadCursorStick get gamepadCursorStick => prefsRepo.gamepadCursorStick;
+  Future<void> setGamepadCursorStick(GamepadCursorStick value) async {
+    await prefsRepo.setGamepadCursorStick(value);
+    syncGamepadCursorConfig();
+  }
+
+  double get gamepadCursorSpeed => prefsRepo.gamepadCursorSpeed;
+  Future<void> setGamepadCursorSpeed(double value) async {
+    await prefsRepo.setGamepadCursorSpeed(value);
+    syncGamepadCursorConfig();
+  }
+
+  double get gamepadAnalogScrollSpeed => prefsRepo.gamepadAnalogScrollSpeed;
+  Future<void> setGamepadAnalogScrollSpeed(double value) async {
+    await prefsRepo.setGamepadAnalogScrollSpeed(value);
+    syncGamepadCursorConfig();
+  }
+
+  double get gamepadAnalogDeadzone => prefsRepo.gamepadAnalogDeadzone;
+  Future<void> setGamepadAnalogDeadzone(double value) async {
+    await prefsRepo.setGamepadAnalogDeadzone(value);
+    syncGamepadCursorConfig();
+  }
+
+  GamepadCursorAutoHide get gamepadCursorAutoHide =>
+      prefsRepo.gamepadCursorAutoHide;
+  Future<void> setGamepadCursorAutoHide(GamepadCursorAutoHide value) async {
+    await prefsRepo.setGamepadCursorAutoHide(value);
+    syncGamepadCursorConfig();
+  }
+
+  bool get gamepadCursorHoverLookup => prefsRepo.gamepadCursorHoverLookup;
+  Future<void> setGamepadCursorHoverLookup(bool value) async {
+    await prefsRepo.setGamepadCursorHoverLookup(value);
+    syncGamepadCursorConfig();
+  }
+
+  GamepadCursorConfig buildGamepadCursorConfig() => GamepadCursorConfig(
+    enabled: gamepadVirtualCursorEnabled,
+    activationMode: gamepadCursorActivationMode,
+    shortcutAutoHide: gamepadCursorShortcutAutoHide,
+    cursorStick: gamepadCursorStick,
+    cursorSpeed: gamepadCursorSpeed,
+    scrollSpeed: gamepadAnalogScrollSpeed,
+    deadzone: gamepadAnalogDeadzone,
+    autoHide: gamepadCursorAutoHide,
+    hoverLookup: gamepadCursorHoverLookup,
+  );
+
+  void syncGamepadCursorConfig() {
+    GamepadCursorController.instance.updateConfig(buildGamepadCursorConfig());
+  }
 
   bool get texthookerEnabled => prefsRepo.texthookerEnabled;
   Future<void> setTexthookerEnabled(bool value) =>

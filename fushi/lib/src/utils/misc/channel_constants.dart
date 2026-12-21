@@ -155,4 +155,10 @@ abstract final class FushiChannels {
   static const MethodChannel notificationChannels = MethodChannel(
     '$_prefix/notification_channels',
   );
+
+  /// Dual-stick 120 Hz analog bridge, virtual cursor synthetic touch, and
+  /// shortcut interception. Java counterpart: `GamepadAnalogBridge.java`.
+  static const MethodChannel gamepadAnalog = MethodChannel(
+    '$_prefix/gamepad_analog',
+  );
 }

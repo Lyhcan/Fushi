@@ -146,6 +146,17 @@ class ProfileKeys {
     // 设备属性），与 eink_mode 同族。
     'eink_full_refresh_interval',
     'eink_full_refresh_method',
+    // Virtual cursor & analog stick tuning describe the attached controller
+    // hardware on this device, never a per-profile reading preference.
+    'gamepad_analog_deadzone',
+    'gamepad_analog_scroll_speed',
+    'gamepad_cursor_activation_mode',
+    'gamepad_cursor_auto_hide_seconds',
+    'gamepad_cursor_hover_lookup',
+    'gamepad_cursor_shortcut_auto_hide',
+    'gamepad_cursor_speed',
+    'gamepad_cursor_stick',
+    'gamepad_virtual_cursor_enabled',
     'last_selected_deck',
     'last_selected_dictionary_format',
     'last_selected_model',

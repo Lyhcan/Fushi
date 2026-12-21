@@ -22,4 +22,7 @@ abstract class DictionaryPopupRealmState<W extends ConsumerStatefulWidget>
 
   /// 弹窗正文按逻辑像素滚动 [dy]。
   Future<void> scrollContentBy(double dy);
+
+  /// Drives the popup's in-WebView 120 Hz `rAF` scroll loop at [vy] px/s (`0` stops immediately).
+  Future<void> setAnalogScrollVelocity(double vy);
 }

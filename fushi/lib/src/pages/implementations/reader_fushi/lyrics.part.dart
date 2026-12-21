@@ -244,6 +244,7 @@ extension _ReaderLyrics on _ReaderFushiPageState {
         _lyricsWebViewRetained = true;
         _lyricsPageReady = false;
         _lyricsSettledCue = null;
+        _setEpubAnalogScrollVelocity(0.0, 0.0);
         _rebuild(() => _lyricsMode = true);
         notifyPopupBodyWebViewChanged();
         // 查词弹窗换成歌词页主题：Apple 深色档当场生效（app 已是深色时宿主主题

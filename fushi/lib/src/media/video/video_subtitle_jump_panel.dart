@@ -898,6 +898,7 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
         onPage: _onGamepadPage,
         onActivate: _onGamepadActivate,
         onSecondaryAction: _onGamepadSecondaryAction,
+        onScrollBy: _onGamepadScrollBy,
       );
 
   VideoSidebarGamepadController? get _effectiveGamepadController =>
@@ -1591,6 +1592,26 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
       _gamepadBrowsing = true;
     });
     _scrollGamepadSelectionIntoView(cues, visibleIndexes, initial);
+  }
+
+  bool _onGamepadScrollBy(double dy) {
+    if (!mounted ||
+        !_scrollControllerCreated ||
+        !_scrollController.hasClients) {
+      return false;
+    }
+    if (!_gamepadBrowsing) {
+      setState(() => _gamepadBrowsing = true);
+    }
+    final ScrollPosition p = _scrollController.position;
+    if (!p.hasContentDimensions) return false;
+    final double next = (p.pixels + dy).clamp(
+      p.minScrollExtent,
+      p.maxScrollExtent,
+    );
+    if (next == p.pixels) return false;
+    p.jumpTo(next);
+    return true;
   }
 
   void _onGamepadExit() {

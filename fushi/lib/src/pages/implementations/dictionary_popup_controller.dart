@@ -8,6 +8,7 @@ import 'package:fushi/src/diagnostics/video_diag_log.dart';
 import 'package:fushi/src/pages/implementations/dictionary_popup_realm.dart';
 import 'package:fushi/src/pages/implementations/popup_body_static_layer.dart';
 import 'package:fushi/src/shortcuts/dictionary_popup_gamepad.dart';
+import 'package:fushi/src/shortcuts/gamepad_analog_surface_registry.dart';
 
 /// Shared empty result used to mount the popup WebView during the search phase
 /// (BUG-080), so popup.html + JS + CSS cold-load in parallel with the FFI
@@ -265,6 +266,9 @@ class DictionaryPopupController extends ChangeNotifier {
     // 动作的执行体（GamepadService 在页面 Actions 未消费后按可见性取用）。7 个宿主
     // （书内/漫画/视频/首页词典/独立查词/歌词浮窗/texthooker）由此免逐个接线。
     // 纯回调对象，不引入 UI 依赖，controller 保持纯逻辑可测。
+    _popupScroller = CoalescedAsyncScroller((double _, double dy) async {
+      await _topVisibleWebViewState?.scrollContentBy(dy);
+    });
     _gamepadHooks = DictionaryPopupGamepadHooks(
       hasVisiblePopup: () => hasVisiblePopup,
       entryMove: (bool forward) async =>
@@ -273,13 +277,49 @@ class DictionaryPopupController extends ChangeNotifier {
           _topVisibleWebViewState?.mineFirstVisibleEntry(),
       playFirstAudio: () async =>
           _topVisibleWebViewState?.playFirstVisibleAudio(),
-      scrollBy: (double dy) async =>
-          _topVisibleWebViewState?.scrollContentBy(dy),
+      scrollBy: (double dy) async {
+        _popupScroller.add(0, dy);
+      },
+      setAnalogScrollVelocity: _setTopPopupAnalogScrollVelocity,
+      onClearPendingScroll: () {
+        _popupScroller.clear();
+        _stopActivePopupAnalogScroll();
+      },
     );
     DictionaryPopupGamepadRegistry.push(_gamepadHooks);
   }
 
+  late final CoalescedAsyncScroller _popupScroller;
   late final DictionaryPopupGamepadHooks _gamepadHooks;
+  DictionaryPopupRealmState? _activeAnalogScrollTarget;
+
+  Future<void> _setTopPopupAnalogScrollVelocity(double vy) async {
+    final DictionaryPopupRealmState? top = _topVisibleWebViewState;
+    if (_activeAnalogScrollTarget != null &&
+        !identical(_activeAnalogScrollTarget, top)) {
+      final DictionaryPopupRealmState prev = _activeAnalogScrollTarget!;
+      _activeAnalogScrollTarget = null;
+      unawaited(prev.setAnalogScrollVelocity(0.0));
+    }
+    if (vy == 0.0) {
+      _activeAnalogScrollTarget = null;
+      if (top != null) {
+        await top.setAnalogScrollVelocity(0.0);
+      }
+      return;
+    }
+    if (top == null) return;
+    _activeAnalogScrollTarget = top;
+    await top.setAnalogScrollVelocity(vy);
+  }
+
+  void _stopActivePopupAnalogScroll() {
+    final DictionaryPopupRealmState? prev = _activeAnalogScrollTarget;
+    _activeAnalogScrollTarget = null;
+    if (prev != null) {
+      unawaited(prev.setAnalogScrollVelocity(0.0));
+    }
+  }
 
   /// 查词弹窗打开期间给宿主正文 WebView 开静态硬件层（Android Hybrid Composition；
   /// 其它平台 no-op）。宿主设 [PopupBodyStaticLayerGate.resolveBody]，正文 WebView
@@ -589,6 +629,7 @@ class DictionaryPopupController extends ChangeNotifier {
     List<FushiRubySpan> rubySpans = const <FushiRubySpan>[],
     String contextSentence = '',
   }) {
+    _stopActivePopupAnalogScroll();
     onLookupStarted?.call();
     final bool warmHit =
         reuseWarmSlot && _entries.isNotEmpty && _entries.first.isWarmSlot;
@@ -664,6 +705,7 @@ class DictionaryPopupController extends ChangeNotifier {
     List<FushiRubySpan> rubySpans = const <FushiRubySpan>[],
     String contextSentence = '',
   }) {
+    _stopActivePopupAnalogScroll();
     onLookupStarted?.call();
     truncateTo(parentIndex + 1);
     final DictionaryPopupEntry e = DictionaryPopupEntry(
@@ -684,6 +726,7 @@ class DictionaryPopupController extends ChangeNotifier {
   void truncateTo(int length) {
     if (length < 0) length = 0;
     if (_entries.length > length) {
+      _stopActivePopupAnalogScroll();
       _retireEntries(_entries.sublist(length));
       _entries.removeRange(length, _entries.length);
       notifyListeners();
@@ -695,6 +738,7 @@ class DictionaryPopupController extends ChangeNotifier {
   /// 对应 base_source_page 旧 `prunePopupStack(0)`。
   void pruneToWarmSlot() {
     if (_entries.isEmpty) return;
+    _stopActivePopupAnalogScroll();
     final DictionaryPopupEntry first = _entries.first;
     if (first.isWarmSlot && !lowMemory) {
       _cancelRevealTimer(first);
@@ -714,6 +758,7 @@ class DictionaryPopupController extends ChangeNotifier {
   /// 清空整个栈（宿主重置/销毁用；不保留热槽，也不保留停驻 realm）。
   void clear() {
     if (_entries.isEmpty && _parkedRealms.isEmpty) return;
+    _stopActivePopupAnalogScroll();
     // 在途的查词计时随栈一起收尾：不收，游标悬着，下一次别的宿主（阅读器家族
     // 不 begin）的 revealRendered 会把它当自己的收尾——打出一行「视频页旧词
     // total=几分钟」甚至假 warn，会撒谎的诊断比没有诊断更糟。
@@ -967,6 +1012,7 @@ class DictionaryPopupController extends ChangeNotifier {
   /// index>0：裁掉该层及之上，保留下层。
   void dismissAt(int index) {
     if (index < 0 || index >= _entries.length) return;
+    _stopActivePopupAnalogScroll();
     // 同 [clear]：fill 之后、popupRendered 之前被关掉（Esc / 点 barrier，冷建路径
     // 下这窗口有上百 ms ~ 1.8 s），既走不到 abandoned 也走不到 revealed。
     LookupPerfTrace.current?.finish('dismissed');
@@ -993,6 +1039,8 @@ class DictionaryPopupController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _popupScroller.clear();
+    _stopActivePopupAnalogScroll();
     DictionaryPopupGamepadRegistry.pop(_gamepadHooks);
     removeListener(_syncBodyStaticLayer);
     bodyStaticLayer.dispose();

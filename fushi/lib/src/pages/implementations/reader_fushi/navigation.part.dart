@@ -514,6 +514,7 @@ extension _ReaderNavigation on _ReaderFushiPageState {
     String? fragment,
     String? preciseLocateJs,
   }) {
+    _setEpubAnalogScrollVelocity(0.0, 0.0);
     _advanceNavigationGeneration();
     // BUG-2225 / BUG-2226：所有导航都经过这里，所以这也是「离开当前单元」的唯一
     // 采样点——翻走即计：此刻把用户正读的那页结算进账本，跳过的区间从未成为当前

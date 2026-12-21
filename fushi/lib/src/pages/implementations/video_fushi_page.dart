@@ -52,6 +52,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:fushi/src/shortcuts/context_menu_trigger.dart';
+import 'package:fushi/src/shortcuts/gamepad_analog_surface_registry.dart';
 import 'package:fushi/src/utils/misc/collection_exporter.dart';
 import 'package:fushi/src/utils/own_route_exit.dart';
 import 'package:fushi/src/utils/misc/fushi_share.dart';
@@ -4497,6 +4498,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     // 桌面控制通道遥控（`fushi_cli play`）：按路由压栈顺序登记，最上层的视频页优先。
     videoPlaybackRemotes.register(_playbackRemote);
     _attachControllerLookup();
+    VideoAnalogSurfaceRegistry.attach(_videoAnalogHost);
     // 不在 initState 读 appModel.lowMemoryMode（它读 prefsRepo，未初始化会抛；
     // 错误态 smoke 用未初始化 AppModel）。先建空 controller，真实 lowMemory 留到
     // _seedWarmPopup（成功路径、必已初始化）再设——与 base_source_page 同范式。
@@ -8482,6 +8484,9 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
   }
 
   /// 把本页路由登记成「播放页」：底下的浏览页据此让网页别跟着播（BUG-4084）。
+  late final VideoAnalogSurfaceHost _videoAnalogHost = _VideoPlayerAnalogHost(
+    this,
+  );
   final PlaybackRouteMark _playbackRouteMark = PlaybackRouteMark();
 
   @override
@@ -8503,6 +8508,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     _themeSongTracker.dispose();
     _themeSongChapters.dispose();
     _sidebarGamepadController.dispose();
+    VideoAnalogSurfaceRegistry.detach(_videoAnalogHost);
     sensorHousingEdge.removeListener(_onSensorHousingEdgeChanged);
     appFloatingBallPointerInside.removeListener(_onFloatingBallPointerChanged);
     _unregisterVideoRemote();
@@ -15289,4 +15295,27 @@ enum _ReviewChoiceKind {
   secondarySubtitle,
   primaryDelay,
   secondaryDelay,
+}
+
+class _VideoPlayerAnalogHost implements VideoAnalogSurfaceHost {
+  const _VideoPlayerAnalogHost(this._state);
+
+  final _VideoFushiPageState _state;
+
+  @override
+  bool get isCleanPlayback {
+    if (!_state.mounted) return false;
+    if (_state._hasVisiblePopup) return false;
+    if (_state._subtitleListVisible.value) return false;
+    if (_state._liveChatVisible.value) return false;
+    if (_state._episodeListVisible.value) return false;
+    if (_state._videoSidePanel.value != null) return false;
+    return true;
+  }
+
+  @override
+  void lookupAtViewportPoint(Offset logicalPoint) {
+    // Opt-in hover lookup hook on video surface stays intentionally quiet
+    // until subtitle hit-test point lookup is wired explicitly.
+  }
 }
