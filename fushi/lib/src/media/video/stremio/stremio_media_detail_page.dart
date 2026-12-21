@@ -36,7 +36,13 @@ library;
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/services.dart' show KeyDownEvent;
+import 'package:fushi/src/focus/fushi_focus_pane.dart';
+import 'package:fushi/src/focus/panel_focus_scope.dart';
 import 'package:fushi/src/media/video/stremio/stremio_episode_helpers.dart';
+import 'package:fushi/src/shortcuts/gamepad_service.dart'
+    show GamepadButtonIntent;
+import 'package:fushi/src/shortcuts/input_binding.dart' show GamepadButton;
 import 'package:fushi/src/media/video/stremio/stremio_prefs.dart';
 import 'package:fushi/src/media/video/stremio/stremio_source_memory.dart';
 import 'package:fushi/src/media/video/stremio/stremio_stream_resolver.dart';
@@ -1379,26 +1385,41 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
     final int selected = _effectiveSeason;
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(
-          children: <Widget>[
-            FushiSelectableChip(
-              label: StremioText.seasonAll,
-              selected: selected == _allSeasons,
-              allowLabelOverflow: true,
-              onSelected: (bool _) => setState(() => _season = _allSeasons),
+      child: FushiHorizontalFocusShelf(
+        itemCount: seasons.length + 1,
+        allowLeftExitToNavRail: false,
+        child: FocusTraversalGroup(
+          policy: ReadingOrderTraversalPolicy(),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: <Widget>[
+                FushiHorizontalFocusShelfItem(
+                  index: 0,
+                  child: FushiSelectableChip(
+                    label: StremioText.seasonAll,
+                    selected: selected == _allSeasons,
+                    allowLabelOverflow: true,
+                    onSelected: (bool _) =>
+                        setState(() => _season = _allSeasons),
+                  ),
+                ),
+                for (int i = 0; i < seasons.length; i++) ...<Widget>[
+                  const SizedBox(width: 8),
+                  FushiHorizontalFocusShelfItem(
+                    index: i + 1,
+                    child: FushiSelectableChip(
+                      label: StremioText.seasonLabel(seasons[i]),
+                      selected: selected == seasons[i],
+                      allowLabelOverflow: true,
+                      onSelected: (bool _) =>
+                          setState(() => _season = seasons[i]),
+                    ),
+                  ),
+                ],
+              ],
             ),
-            for (final int season in seasons) ...<Widget>[
-              const SizedBox(width: 8),
-              FushiSelectableChip(
-                label: StremioText.seasonLabel(season),
-                selected: selected == season,
-                allowLabelOverflow: true,
-                onSelected: (bool _) => setState(() => _season = season),
-              ),
-            ],
-          ],
+          ),
         ),
       ),
     );
@@ -1612,67 +1633,70 @@ class StremioSeasonSummaryBar extends StatelessWidget {
     final bool isGrid = layoutMode == StremioEpisodeLayoutMode.grid;
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
-      child: Row(
-        children: <Widget>[
-          Expanded(
-            child: Row(
-              children: <Widget>[
-                Flexible(
-                  child: Text(
-                    scopeTitle,
+      child: FocusTraversalGroup(
+        policy: ReadingOrderTraversalPolicy(),
+        child: Row(
+          children: <Widget>[
+            Expanded(
+              child: Row(
+                children: <Widget>[
+                  Flexible(
+                    child: Text(
+                      scopeTitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleMedium,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    StremioText.watchedProgress(watchedCount, totalCount),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.titleMedium,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: colors.onSurfaceVariant,
+                    ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  StremioText.watchedProgress(watchedCount, totalCount),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: colors.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          SizedBox(
-            width: 48,
-            height: 48,
-            child: Center(
-              child: FushiIconButton(
-                icon: isGrid ? FushiIcons.listView : FushiIcons.gridView,
-                tooltip: isGrid
-                    ? StremioText.switchToListView
-                    : StremioText.switchToGridView,
-                onTap: onToggleLayout,
+                ],
               ),
             ),
-          ),
-          if (batchBusy)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: SizedBox.square(
-                dimension: 18,
-                child: adaptiveIndicator(context: context, strokeWidth: 2),
-              ),
-            )
-          else
-            Builder(
-              builder: (BuildContext btnContext) => SizedBox(
-                width: 48,
-                height: 48,
-                child: Center(
-                  child: FushiIconButton(
-                    icon: FushiIcons.moreHoriz,
-                    tooltip: StremioText.moreActions,
-                    onTap: () => onOpenMenu(btnContext),
-                  ),
+            SizedBox(
+              width: 48,
+              height: 48,
+              child: Center(
+                child: FushiIconButton(
+                  icon: isGrid ? FushiIcons.listView : FushiIcons.gridView,
+                  tooltip: isGrid
+                      ? StremioText.switchToListView
+                      : StremioText.switchToGridView,
+                  onTap: onToggleLayout,
                 ),
               ),
             ),
-        ],
+            if (batchBusy)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: SizedBox.square(
+                  dimension: 18,
+                  child: adaptiveIndicator(context: context, strokeWidth: 2),
+                ),
+              )
+            else
+              Builder(
+                builder: (BuildContext btnContext) => SizedBox(
+                  width: 48,
+                  height: 48,
+                  child: Center(
+                    child: FushiIconButton(
+                      icon: FushiIcons.moreHoriz,
+                      tooltip: StremioText.moreActions,
+                      onTap: () => onOpenMenu(btnContext),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -1967,69 +1991,72 @@ class StremioEpisodeListCard extends StatelessWidget {
                     cardContext,
                     globalPosition: details.globalPosition,
                   ),
-            child: FushiCard(
-              color: cardColor,
-              onTap: picking ? null : onTap,
-              onLongPress: busy ? null : () => onOpenMenu(cardContext),
-              padding: EdgeInsets.all(wide ? 12 : 10),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: <Widget>[
-                  SizedBox(
-                    width: thumbWidth,
-                    child: StremioEpisodeThumbnail(
-                      item: item,
-                      video: video,
-                      logicalWidth: thumbWidth,
-                      upcoming: upcoming,
-                      watched: watched,
-                      fraction: fraction,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Opacity(
-                      opacity: dim,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          Text(
-                            stremioEpisodeTitle(item, video),
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.titleSmall?.copyWith(
-                              color: primaryText,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          StremioEpisodeMeta(
-                            video: video,
-                            watched: watched,
-                            upcoming: upcoming,
-                            released: released,
-                            now: now,
-                            secondaryColor: secondaryText,
-                            useContainerForeground: useContainerForeground,
-                          ),
-                          if (overview != null &&
-                              overview.isNotEmpty) ...<Widget>[
-                            const SizedBox(height: 4),
-                            Text(
-                              overview,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: secondaryText,
-                              ),
-                            ),
-                          ],
-                        ],
+            child: _StremioEpisodeGamepadMenuAction(
+              onOpenMenu: busy ? null : () => onOpenMenu(cardContext),
+              child: FushiCard(
+                color: cardColor,
+                onTap: picking ? null : onTap,
+                onLongPress: busy ? null : () => onOpenMenu(cardContext),
+                padding: EdgeInsets.all(wide ? 12 : 10),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: <Widget>[
+                    SizedBox(
+                      width: thumbWidth,
+                      child: StremioEpisodeThumbnail(
+                        item: item,
+                        video: video,
+                        logicalWidth: thumbWidth,
+                        upcoming: upcoming,
+                        watched: watched,
+                        fraction: fraction,
+                        borderRadius: BorderRadius.circular(10),
                       ),
                     ),
-                  ),
-                ],
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Opacity(
+                        opacity: dim,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Text(
+                              stremioEpisodeTitle(item, video),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.titleSmall?.copyWith(
+                                color: primaryText,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            StremioEpisodeMeta(
+                              video: video,
+                              watched: watched,
+                              upcoming: upcoming,
+                              released: released,
+                              now: now,
+                              secondaryColor: secondaryText,
+                              useContainerForeground: useContainerForeground,
+                            ),
+                            if (overview != null &&
+                                overview.isNotEmpty) ...<Widget>[
+                              const SizedBox(height: 4),
+                              Text(
+                                overview,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: secondaryText,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -2104,77 +2131,123 @@ class StremioEpisodeGridCard extends StatelessWidget {
                   cardContext,
                   globalPosition: details.globalPosition,
                 ),
-          child: FushiCard(
-            color: cardColor,
-            padding: EdgeInsets.zero,
-            onTap: picking ? null : onTap,
-            onLongPress: busy ? null : () => onOpenMenu(cardContext),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                StremioEpisodeThumbnail(
-                  item: item,
-                  video: video,
-                  logicalWidth: tileWidth,
-                  upcoming: upcoming,
-                  watched: watched,
-                  fraction: fraction,
-                ),
-                Expanded(
-                  child: Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      compact ? 10 : 12,
-                      compact ? 8 : 10,
-                      compact ? 10 : 12,
-                      compact ? 8 : 10,
-                    ),
-                    child: Opacity(
-                      opacity: dim,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          Text(
-                            stremioEpisodeTitle(item, video),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.titleSmall?.copyWith(
-                              color: primaryText,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          StremioEpisodeMeta(
-                            video: video,
-                            watched: watched,
-                            upcoming: upcoming,
-                            released: released,
-                            now: now,
-                            secondaryColor: secondaryText,
-                            useContainerForeground: useContainerForeground,
-                          ),
-                          if (overview != null &&
-                              overview.isNotEmpty) ...<Widget>[
-                            const SizedBox(height: 4),
-                            Expanded(
-                              child: Text(
-                                overview,
-                                maxLines: compact ? 1 : 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: secondaryText,
-                                ),
+          child: _StremioEpisodeGamepadMenuAction(
+            onOpenMenu: busy ? null : () => onOpenMenu(cardContext),
+            child: FushiCard(
+              color: cardColor,
+              padding: EdgeInsets.zero,
+              onTap: picking ? null : onTap,
+              onLongPress: busy ? null : () => onOpenMenu(cardContext),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  StremioEpisodeThumbnail(
+                    item: item,
+                    video: video,
+                    logicalWidth: tileWidth,
+                    upcoming: upcoming,
+                    watched: watched,
+                    fraction: fraction,
+                  ),
+                  Expanded(
+                    child: Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        compact ? 10 : 12,
+                        compact ? 8 : 10,
+                        compact ? 10 : 12,
+                        compact ? 8 : 10,
+                      ),
+                      child: Opacity(
+                        opacity: dim,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Text(
+                              stremioEpisodeTitle(item, video),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.titleSmall?.copyWith(
+                                color: primaryText,
                               ),
                             ),
+                            const SizedBox(height: 2),
+                            StremioEpisodeMeta(
+                              video: video,
+                              watched: watched,
+                              upcoming: upcoming,
+                              released: released,
+                              now: now,
+                              secondaryColor: secondaryText,
+                              useContainerForeground: useContainerForeground,
+                            ),
+                            if (overview != null &&
+                                overview.isNotEmpty) ...<Widget>[
+                              const SizedBox(height: 4),
+                              Expanded(
+                                child: Text(
+                                  overview,
+                                  maxLines: compact ? 1 : 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: secondaryText,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ],
-                        ],
+                        ),
                       ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// Lets gamepad X open an episode card's contextual menu without adding any
+/// visual buttons to the minimalist card surface (Hold A is handled by
+/// [FushiCard] via `GamepadLongPressActions`).
+class _StremioEpisodeGamepadMenuAction extends StatelessWidget {
+  const _StremioEpisodeGamepadMenuAction({
+    required this.onOpenMenu,
+    required this.child,
+  });
+
+  final VoidCallback? onOpenMenu;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final VoidCallback? open = onOpenMenu;
+    if (open == null) return child;
+    return Actions(
+      actions: <Type, Action<Intent>>{
+        GamepadButtonIntent: CallbackAction<GamepadButtonIntent>(
+          onInvoke: (GamepadButtonIntent intent) {
+            if (intent.button != GamepadButton.x) return false;
+            open();
+            return true;
+          },
+        ),
+      },
+      child: Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        onKeyEvent: (FocusNode node, KeyEvent event) {
+          if (event is! KeyDownEvent) return KeyEventResult.ignored;
+          if (GamepadButton.fromKeyEvent(event) != GamepadButton.x) {
+            return KeyEventResult.ignored;
+          }
+          open();
+          return KeyEventResult.handled;
+        },
+        child: child,
       ),
     );
   }
@@ -2683,28 +2756,38 @@ class _StreamPickerSheetState extends State<_StreamPickerSheet> {
 
   @override
   Widget build(BuildContext context) {
-    if (_autoConnecting) return _connecting(context);
+    if (_autoConnecting) {
+      return PanelFocusScope(
+        key: const ValueKey<String>('stream-picker-connecting'),
+        visible: true,
+        child: _connecting(context),
+      );
+    }
     // Filtered once per build and handed down (the controls only need the
     // count).
     final List<StremioClassifiedStream> visible = _visible;
-    return FushiModalSheetFrame(
-      title: StremioText.pickerTitle,
-      subtitle: widget.subtitle,
-      leadingIcon: FushiIcons.video,
-      maxHeightFactor: 0.9,
-      // The list is the body's own scroller (the frame bounds it); the
-      // controls are its first row so everything scrolls together.
-      body: ListView.builder(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-        itemCount: visible.length + 1,
-        itemBuilder: (BuildContext context, int index) {
-          if (index == 0) return _controls(context, visible.length);
-          final StremioClassifiedStream classified = visible[index - 1];
-          return _StreamCard(
-            classified: classified,
-            onTap: () => _select(classified),
-          );
-        },
+    return PanelFocusScope(
+      key: const ValueKey<String>('stream-picker-list'),
+      visible: true,
+      child: FushiModalSheetFrame(
+        title: StremioText.pickerTitle,
+        subtitle: widget.subtitle,
+        leadingIcon: FushiIcons.video,
+        maxHeightFactor: 0.9,
+        // The list is the body's own scroller (the frame bounds it); the
+        // controls are its first row so everything scrolls together.
+        body: ListView.builder(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+          itemCount: visible.length + 1,
+          itemBuilder: (BuildContext context, int index) {
+            if (index == 0) return _controls(context, visible.length);
+            final StremioClassifiedStream classified = visible[index - 1];
+            return _StreamCard(
+              classified: classified,
+              onTap: () => _select(classified),
+            );
+          },
+        ),
       ),
     );
   }

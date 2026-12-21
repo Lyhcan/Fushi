@@ -120,8 +120,18 @@ public class MainActivity extends AudioServiceActivity {
     // shortcut layer already binds and captures. Fed from
     // dispatchGenericMotionEvent, emits through dispatchKeyEvent so the
     // synthesized keys take the exact route a physical L2 / R2 button would.
+    private boolean dispatchingSynthesizedTriggerKey = false;
     private final GamepadTriggerKeySynthesizer gamepadTriggers =
-            new GamepadTriggerKeySynthesizer(this::dispatchKeyEvent);
+            new GamepadTriggerKeySynthesizer(this::dispatchSynthesizedTriggerKey);
+
+    private void dispatchSynthesizedTriggerKey(KeyEvent event) {
+        dispatchingSynthesizedTriggerKey = true;
+        try {
+            dispatchKeyEvent(event);
+        } finally {
+            dispatchingSynthesizedTriggerKey = false;
+        }
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -392,6 +402,19 @@ public class MainActivity extends AudioServiceActivity {
             adjustSystemVolume(code == KeyEvent.KEYCODE_VOLUME_UP);
             return true;
         }
+        // Bidirectional LT/RT dedup: if a physical BUTTON_L2/R2 arrives on a
+        // side whose analog axis already emitted a synthetic DOWN on this pull,
+        // swallow the duplicate DOWN; also mark that side native so analog
+        // synthesis stays silent from then on. Flutter redispatches unhandled
+        // keys asynchronously after dispatchSynthesizedTriggerKey() returns, so
+        // recognize our own in-flight synthesized events before deduping.
+        final boolean isSynthesizedRedispatch = !dispatchingSynthesizedTriggerKey
+                && gamepadTriggers.consumeSynthesizedRedispatch(event);
+        if (!dispatchingSynthesizedTriggerKey
+                && !isSynthesizedRedispatch
+                && gamepadTriggers.shouldConsumePhysicalKeyEvent(event)) {
+            return true;
+        }
         ensureKeyFocusTarget();
         // A controller's combined source (0x501 / 0x701) would reach Dart as a
         // keyboard event; see ControllerKeySource. Already-narrowed events
@@ -400,7 +423,13 @@ public class MainActivity extends AudioServiceActivity {
         if (flutterSource != event.getSource()) {
             final KeyEvent narrowed = new KeyEvent(event);
             narrowed.setSource(flutterSource);
+            if (dispatchingSynthesizedTriggerKey) {
+                gamepadTriggers.recordDispatchedSynthesizedKey(narrowed);
+            }
             return super.dispatchKeyEvent(narrowed);
+        }
+        if (dispatchingSynthesizedTriggerKey) {
+            gamepadTriggers.recordDispatchedSynthesizedKey(event);
         }
         return super.dispatchKeyEvent(event);
     }

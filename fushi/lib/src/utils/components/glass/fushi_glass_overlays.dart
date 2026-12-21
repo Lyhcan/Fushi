@@ -3,6 +3,7 @@ import 'dart:ui' show SemanticsRole, lerpDouble;
 
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:fushi/src/utils/components/menu_overlay_scroll_boundary.dart';
 import 'package:flutter/rendering.dart';
@@ -1951,18 +1952,26 @@ Future<T?> showFushiMenu<T>({
     // 取消（Esc / B / 点外面）后把焦点还给打开前的节点：路由出栈时
     // 下层作用域只会恢复「它记得的」焦点，触发器若是被代码 / 手柄聚焦的，
     // 这里显式补一次。选中某项后不抢焦点（选项可能已推了新页面）。
-    if (value == null) _restoreMenuReturnFocus(returnFocus);
+    if (value == null && keyboardOpened && !route.hadPointerInteraction) {
+      if (_restoreMenuReturnFocus(returnFocus)) {
+        FocusManager.instance.highlightStrategy =
+            FocusHighlightStrategy.alwaysTraditional;
+      }
+    } else if (value == null) {
+      _restoreMenuReturnFocus(returnFocus);
+    }
     return value;
   });
 }
 
-void _restoreMenuReturnFocus(FocusNode? node) {
+bool _restoreMenuReturnFocus(FocusNode? node) {
   final BuildContext? ctx = node?.context;
-  if (node == null || ctx == null || !ctx.mounted) return;
-  if (!node.canRequestFocus || node.hasFocus) return;
+  if (node == null || ctx == null || !ctx.mounted) return false;
+  if (!node.canRequestFocus) return false;
   final ModalRoute<Object?>? route = ModalRoute.of(ctx);
-  if (route != null && !route.isCurrent) return;
-  node.requestFocus();
+  if (route != null && !route.isCurrent) return false;
+  if (!node.hasFocus) node.requestFocus();
+  return true;
 }
 
 enum _FushiMenuMotion {
@@ -2005,6 +2014,7 @@ class _FushiMenuRoute<T> extends PopupRoute<T> {
 
   /// 打开时是否把焦点落进菜单项（当前项，否则第一项）。
   final bool focusItemOnOpen;
+  bool hadPointerInteraction = false;
   final RelativeRect? position;
   final PopupMenuPositionBuilder? positionBuilder;
   final List<PopupMenuEntry<T>> items;
@@ -2570,9 +2580,19 @@ class _FushiMenuBodyState<T> extends State<_FushiMenuBody<T>> {
       ),
   ];
 
+  bool _pointerInteracted = false;
+
+  void _onGlobalPointer(PointerEvent event) {
+    if (event is PointerDownEvent || event is PointerMoveEvent) {
+      _pointerInteracted = true;
+      widget.route.hadPointerInteraction = true;
+    }
+  }
+
   @override
   void initState() {
     super.initState();
+    GestureBinding.instance.pointerRouter.addGlobalRoute(_onGlobalPointer);
     WidgetsBinding.instance.addPostFrameCallback((_) => _focusInitial());
   }
 
@@ -2597,8 +2617,15 @@ class _FushiMenuBodyState<T> extends State<_FushiMenuBody<T>> {
         if (i != initial) i,
     ];
     for (final int i in order) {
+      final PopupMenuEntry<T> entry = widget.route.items[i];
+      if (entry is PopupMenuDivider) continue;
+      if (entry is PopupMenuItem<T> && !entry.enabled) continue;
       final Iterable<FocusNode> targets = _entryNodes[i].traversalDescendants;
       if (targets.isNotEmpty) {
+        if (!_pointerInteracted) {
+          FocusManager.instance.highlightStrategy =
+              FocusHighlightStrategy.alwaysTraditional;
+        }
         targets.first.requestFocus();
         return;
       }
@@ -2607,6 +2634,7 @@ class _FushiMenuBodyState<T> extends State<_FushiMenuBody<T>> {
 
   @override
   void dispose() {
+    GestureBinding.instance.pointerRouter.removeGlobalRoute(_onGlobalPointer);
     for (final FocusNode node in _entryNodes) {
       node.dispose();
     }

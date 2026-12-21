@@ -204,6 +204,8 @@ import 'package:fushi/src/utils/misc/platform_utils.dart';
 import 'package:fushi/src/utils/misc/show_app_dialog.dart';
 import 'package:fushi/src/utils/misc/update_checker.dart';
 import 'package:fushi/src/utils/adaptive/fushi_page_backdrop.dart';
+import 'package:fushi/src/focus/focus_geometry.dart';
+import 'package:fushi/src/focus/fushi_focus_pane.dart';
 import 'package:fushi/src/focus/fushi_focus_controller.dart'
     show FushiFocusController, FushiFocusRoot;
 import 'package:fushi/src/shortcuts/input_binding.dart'
@@ -538,6 +540,9 @@ class _HomePageState extends BasePageState<HomePage>
   /// 进入「设置」标签前的来源 tab，供设置全屏左上返回箭头切回。
   HomeTab _previousTab = HomeTab.home;
   final FocusNode _keyboardFocusNode = FocusNode();
+  final GlobalKey _portraitBottomNavKey = GlobalKey(
+    debugLabel: 'home-portrait-bottom-nav',
+  );
 
   /// 待消费的查词页聚焦请求（见 [DictionaryFocusRequest]）。查词页不保活，请求得
   /// 能挂着等页面挂载来取，故是可空值而不是 bump 计数。
@@ -1349,7 +1354,10 @@ class _HomePageState extends BasePageState<HomePage>
     // （根用 primaryFocus.context 仲裁）与重复沿（本页 context 仲裁）走成两条路。
     // 让六件套穿过来、与重复沿同走一条仲裁；用户改绑到其它动作的键仍照常先执行。
     if (action != null && pageScrollRequestFor(action) == null) {
-      return _executeShortcutAction(action);
+      return _executeShortcutAction(
+        action,
+        fromGamepad: GamepadButton.fromKeyEvent(event) != null,
+      );
     }
 
     // Arrow keys carry no home-scope binding, so drive robust directional focus
@@ -1481,7 +1489,10 @@ class _HomePageState extends BasePageState<HomePage>
   /// 键盘随焦点弹起。程序化路径继续走 [_selectTab]，不受影响（桌面取词正要把
   /// pending 的词填进去，清空会把它擦掉）。
   void _selectTabFromNav(HomeTab tab) {
-    _selectTab(tab);
+    final bool preserveHardwareHighlight =
+        !appModelNoUpdate.gamepadService.lastInputWasPointer &&
+        FocusManager.instance.highlightMode == FocusHighlightMode.traditional;
+    _selectTab(tab, preserveHardwareHighlight: preserveHardwareHighlight);
     if (tab != HomeTab.dictionaries) return;
     if (!_activeTabs().contains(HomeTab.dictionaries)) return;
     _dictFocusSignal.value = const DictionaryFocusRequest(
@@ -1494,7 +1505,7 @@ class _HomePageState extends BasePageState<HomePage>
   /// _previousTab 一致。目标 tab 已被「功能模块」隐藏时直接忽略：隐藏即该页
   /// 不可达，快捷键 / 「查看下载」/ 桌面查词请求都不该把用户莫名其妙甩到首页
   /// （旧行为：`_currentTab` 设成隐藏 tab 后由 [_visibleTab] 兜底成首页）。
-  void _selectTab(HomeTab tab) {
+  void _selectTab(HomeTab tab, {bool preserveHardwareHighlight = false}) {
     if (!_activeTabs().contains(tab)) {
       // 拒绝之后必须把共享 notifier 拨回真实选中态：外部写入方（dashboard 卡片、
       // galgame 浮窗、设置里的游戏入口）是**先写 notifier 再由 [_onShellTabRequested]
@@ -1508,11 +1519,14 @@ class _HomePageState extends BasePageState<HomePage>
     }
     // A same-route home-tab switch (IndexedStack, no route push/pop) still
     // changes the visible screen, so reset any focus ring lit on the old tab so
-    // it is not carried onto the new one (BUG-398). Route-based navigation is
-    // covered by AppModel.focusHighlightObserver; this handles the tab case the
-    // NavigatorObserver cannot see.
+    // it is not carried onto the new one (BUG-398). Gamepad/hardware switches
+    // (LT/RT, navRail via controller) opt into preserving traditional highlight.
     if (tab != _currentTab) {
-      appModelNoUpdate.gamepadService.resetHighlightForScreenSwitch();
+      if (preserveHardwareHighlight) {
+        appModelNoUpdate.gamepadService.preserveHighlightForNextScreenSwitch();
+      } else {
+        appModelNoUpdate.gamepadService.resetHighlightForScreenSwitch();
+      }
     }
     setState(() {
       if (tab == HomeTab.settings && _currentTab != HomeTab.settings) {
@@ -1563,11 +1577,14 @@ class _HomePageState extends BasePageState<HomePage>
   }
 
   /// next/prev 快捷键：在当前可见 tab 列表里环形步进（视频开关变化时自动适配长度）。
-  void _cycleTab(int delta) {
+  void _cycleTab(int delta, {bool preserveHardwareHighlight = false}) {
     final List<HomeTab> tabs = _activeTabs();
     final int current = tabs.indexOf(_visibleTab);
     final int next = (current + delta) % tabs.length;
-    _selectTab(tabs[(next + tabs.length) % tabs.length]);
+    _selectTab(
+      tabs[(next + tabs.length) % tabs.length],
+      preserveHardwareHighlight: preserveHardwareHighlight,
+    );
   }
 
   /// 首页鼠标通道的解析阶梯：**只有 home 自己的 scope**。
@@ -1613,16 +1630,25 @@ class _HomePageState extends BasePageState<HomePage>
   /// 差别是真实的：handled 会把按键**认领掉**，同一个物理键上绑的 universal /
   /// global 动作再也收不到它——于是「关掉书架后 Ctrl+1 既不切 tab、也不再冒泡」，
   /// 变成一个吃键的黑洞。不可达就等于本页没接，让它照常往上冒。
-  KeyEventResult _selectTabFromShortcut(HomeTab tab) {
+  KeyEventResult _selectTabFromShortcut(
+    HomeTab tab, {
+    bool preserveHardwareHighlight = false,
+  }) {
     if (!_activeTabs().contains(tab)) return KeyEventResult.ignored;
-    _selectTab(tab);
+    _selectTab(tab, preserveHardwareHighlight: preserveHardwareHighlight);
     return KeyEventResult.handled;
   }
 
-  KeyEventResult _executeShortcutAction(ShortcutAction action) {
+  KeyEventResult _executeShortcutAction(
+    ShortcutAction action, {
+    bool fromGamepad = false,
+  }) {
     switch (action) {
       case ShortcutAction.homeTabBooks:
-        return _selectTabFromShortcut(HomeTab.books);
+        return _selectTabFromShortcut(
+          HomeTab.books,
+          preserveHardwareHighlight: fromGamepad,
+        );
       case ShortcutAction.homeTabDict:
         if (!appModel.moduleVisibility.isEnabled(ModuleId.lookup)) {
           return KeyEventResult.ignored;
@@ -1631,12 +1657,15 @@ class _HomePageState extends BasePageState<HomePage>
         return KeyEventResult.handled;
       case ShortcutAction.homeTabSettings:
         // 设置恒在，不可能不可达；仍走同一条路保持形态一致。
-        return _selectTabFromShortcut(HomeTab.settings);
+        return _selectTabFromShortcut(
+          HomeTab.settings,
+          preserveHardwareHighlight: fromGamepad,
+        );
       case ShortcutAction.homeTabNext:
-        _cycleTab(1);
+        _cycleTab(1, preserveHardwareHighlight: fromGamepad);
         return KeyEventResult.handled;
       case ShortcutAction.homeTabPrev:
-        _cycleTab(-1);
+        _cycleTab(-1, preserveHardwareHighlight: fromGamepad);
         return KeyEventResult.handled;
       case ShortcutAction.homeFocusSearch:
         if (!appModel.moduleVisibility.isEnabled(ModuleId.lookup)) {
@@ -1645,6 +1674,10 @@ class _HomePageState extends BasePageState<HomePage>
         _revealDictionary(focus: DictionaryFocusIntent.keepQuery);
         return KeyEventResult.handled;
       case ShortcutAction.globalBack:
+        if (fromGamepad) {
+          appModelNoUpdate.gamepadService
+              .preserveHighlightForNextScreenSwitch();
+        }
         Navigator.of(context).maybePop();
         return KeyEventResult.handled;
       default:
@@ -1672,7 +1705,8 @@ class _HomePageState extends BasePageState<HomePage>
           scope: ShortcutScope.universal,
         );
     if (action == null) return false;
-    return _executeShortcutAction(action) == KeyEventResult.handled;
+    return _executeShortcutAction(action, fromGamepad: true) ==
+        KeyEventResult.handled;
   }
 
   @override
@@ -2262,30 +2296,34 @@ class _HomePageState extends BasePageState<HomePage>
                     // Each rail destination is its own gamepad/keyboard focus target,
                     // so the app focus ring hugs the single selected item; D-pad
                     // Up/Down steps between them and Left/Right leaves to the content.
-                    FocusTraversalGroup(
-                      child: ValueListenableBuilder<bool?>(
-                        valueListenable: appModel.navRailExpandedNotifier,
-                        builder: (BuildContext context, bool? userExpanded, _) {
-                          // 默认按尺寸档（expanded 档展开、medium 档收起）；MD3 下
-                          // rail 顶部菜单钮可手动切换并记住（M3E 展开 rail 取代旧侧边
-                          // 抽屉）。玻璃设计系统恒按尺寸档。
-                          final bool extended = adaptiveNavRailExtended(
-                            context,
-                            sizeClass: sizeClass,
-                            userExpanded: userExpanded,
-                          );
-                          return adaptiveNavRail(
-                            context: context,
-                            currentIndex: visualIndex,
-                            onTap: selectVisual,
-                            items: displayItems,
-                            leading: const NavRailBrandButton(),
-                            extended: extended,
-                            onToggleExtended: () => unawaited(
-                              appModel.setNavRailExpanded(!extended),
-                            ),
-                          );
-                        },
+                    FushiFocusPane(
+                      role: FushiFocusPaneRole.navRail,
+                      child: FocusTraversalGroup(
+                        child: ValueListenableBuilder<bool?>(
+                          valueListenable: appModel.navRailExpandedNotifier,
+                          builder:
+                              (BuildContext context, bool? userExpanded, _) {
+                                // 默认按尺寸档（expanded 档展开、medium 档收起）；MD3 下
+                                // rail 顶部菜单钮可手动切换并记住（M3E 展开 rail 取代旧侧边
+                                // 抽屉）。玻璃设计系统恒按尺寸档。
+                                final bool extended = adaptiveNavRailExtended(
+                                  context,
+                                  sizeClass: sizeClass,
+                                  userExpanded: userExpanded,
+                                );
+                                return adaptiveNavRail(
+                                  context: context,
+                                  currentIndex: visualIndex,
+                                  onTap: selectVisual,
+                                  items: displayItems,
+                                  leading: const NavRailBrandButton(),
+                                  extended: extended,
+                                  onToggleExtended: () => unawaited(
+                                    appModel.setNavRailExpanded(!extended),
+                                  ),
+                                );
+                              },
+                        ),
                       ),
                     ),
                     // 镂空脊：内容区起始边读成一块大圆角「舞台」。
@@ -2312,7 +2350,10 @@ class _HomePageState extends BasePageState<HomePage>
   /// 宽屏首页的内容区（rail / 侧栏右边那一块）。
   Widget _homeContentPane() => _GlassContentSurface(
     child: _withAppleScrollChrome(
-      FocusTraversalGroup(child: _bodyWithMiniBar()),
+      FushiFocusPane(
+        role: FushiFocusPaneRole.content,
+        child: FocusTraversalGroup(child: _bodyWithMiniBar()),
+      ),
     ),
   );
 
@@ -2362,7 +2403,7 @@ class _HomePageState extends BasePageState<HomePage>
             sizeClass: WindowSizeClass.expanded,
             userExpanded: userExpanded,
           );
-          return AppleSidebarTabsShell(
+          final Widget shell = AppleSidebarTabsShell(
             libraryHost: _sidebarLibraryHost,
             items: displayItems,
             currentIndex: visualIndex,
@@ -2387,6 +2428,8 @@ class _HomePageState extends BasePageState<HomePage>
               child: _homeContentPane(),
             ),
           );
+          if (tabBar) return shell;
+          return FushiFocusPane(role: FushiFocusPaneRole.navRail, child: shell);
         },
       ),
     );
@@ -2519,7 +2562,18 @@ class _HomePageState extends BasePageState<HomePage>
           child: SafeArea(
             bottom: false,
             child: _withAppleScrollChrome(
-              FocusTraversalGroup(child: _bodyWithMiniBar()),
+              FushiChromeOcclusionScope(
+                bottomOcclusionGlobalY: () {
+                  final BuildContext? ctx =
+                      _portraitBottomNavKey.currentContext;
+                  if (ctx == null) return null;
+                  return globalRectOfContext(ctx)?.top;
+                },
+                child: FushiFocusPane(
+                  role: FushiFocusPaneRole.content,
+                  child: FocusTraversalGroup(child: _bodyWithMiniBar()),
+                ),
+              ),
             ),
           ),
         ),
@@ -2528,45 +2582,52 @@ class _HomePageState extends BasePageState<HomePage>
       // traversal block (TODO-713).
       bottomNavigationBar: ListenableBuilder(
         listenable: _appleChrome,
-        builder: (BuildContext context, Widget? _) => FocusTraversalGroup(
-          child: adaptiveBottomBar(
-            context: context,
-            currentIndex: visualIndex,
-            onTap: (int index) {
-              _selectTabFromNav(
-                homeTabForVisualIndex(
-                  tabs: tabs,
-                  visualIndex: index,
-                  reversed: reversed,
-                ),
-              );
-            },
-            items: displayItems,
-            glassMinimized: _appleChrome.minimized,
-            onGlassExpand: _appleChrome.expand,
-            glassContentUnder: _appleChrome.contentUnderBottom,
-            glassSearchIndex: glassSearchIndex,
-            showLabels: appModel.navBarLabelsVisible,
-            barStyle: appModel.navBarStyle,
-            // 反转底栏方向：查词钮 / FAB 跟着翻到左侧，整条底栏镜像。
-            searchLeading: reversed,
-            // 按下横拖（或长按后拖）选中指示器到目标模块（MD3 悬浮底栏）：落地
-            // 走同一个切 tab 入口，再播一次与横滑同款的进场转场，方向按底栏视觉序。
-            onDragSelect: (int index) {
-              final HomeTab tab = homeTabForVisualIndex(
-                tabs: tabs,
-                visualIndex: index,
-                reversed: reversed,
-              );
-              if (tab == _visibleTab) return;
-              final bool towardEnd = index > visualIndex;
-              _selectTabFromNav(tab);
-              _moduleSwipe.playEnter(
-                fromScreenRight: Directionality.of(context) == TextDirection.ltr
-                    ? towardEnd
-                    : !towardEnd,
-              );
-            },
+        builder: (BuildContext context, Widget? _) => KeyedSubtree(
+          key: _portraitBottomNavKey,
+          child: FushiFocusPane(
+            role: FushiFocusPaneRole.bottomNav,
+            child: FocusTraversalGroup(
+              child: adaptiveBottomBar(
+                context: context,
+                currentIndex: visualIndex,
+                onTap: (int index) {
+                  _selectTabFromNav(
+                    homeTabForVisualIndex(
+                      tabs: tabs,
+                      visualIndex: index,
+                      reversed: reversed,
+                    ),
+                  );
+                },
+                items: displayItems,
+                glassMinimized: _appleChrome.minimized,
+                onGlassExpand: _appleChrome.expand,
+                glassContentUnder: _appleChrome.contentUnderBottom,
+                glassSearchIndex: glassSearchIndex,
+                showLabels: appModel.navBarLabelsVisible,
+                barStyle: appModel.navBarStyle,
+                // 反转底栏方向：查词钮 / FAB 跟着翻到左侧，整条底栏镜像。
+                searchLeading: reversed,
+                // 按下横拖（或长按后拖）选中指示器到目标模块（MD3 悬浮底栏）：落地
+                // 走同一个切 tab 入口，再播一次与横滑同款的进场转场，方向按底栏视觉序。
+                onDragSelect: (int index) {
+                  final HomeTab tab = homeTabForVisualIndex(
+                    tabs: tabs,
+                    visualIndex: index,
+                    reversed: reversed,
+                  );
+                  if (tab == _visibleTab) return;
+                  final bool towardEnd = index > visualIndex;
+                  _selectTabFromNav(tab);
+                  _moduleSwipe.playEnter(
+                    fromScreenRight:
+                        Directionality.of(context) == TextDirection.ltr
+                        ? towardEnd
+                        : !towardEnd,
+                  );
+                },
+              ),
+            ),
           ),
         ),
       ),

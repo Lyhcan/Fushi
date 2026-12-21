@@ -1,5 +1,6 @@
 package app.fushi.reader
 
+import android.view.KeyEvent
 import android.view.MotionEvent
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -231,5 +232,223 @@ class GamepadTriggerKeySynthesizerTest {
     fun deviceWithoutStickAxisIsNotBridged() {
         val t = GamepadTriggerKeySynthesizer.DeviceTriggers(layout(MotionEvent.AXIS_LTRIGGER to 0f))
         assertEquals(-1, t.stickAxis)
+    }
+
+    @Test
+    fun physicalThenAnalogSuppressesAnalogAndForwardsPhysical() {
+        val t = GamepadTriggerKeySynthesizer.DeviceTriggers(
+            layout(MotionEvent.AXIS_LTRIGGER to 0f, MotionEvent.AXIS_RTRIGGER to 0f),
+        )
+        // Physical RT DOWN arrives first: forwarded (1 DOWN).
+        assertFalse(t.onPhysicalTriggerKey(right, KeyEvent.ACTION_DOWN, 0))
+        assertTrue(t.nativeKeyObserved[right])
+        assertTrue(t.nativeKeyDown[right])
+        // Analog RT crosses 0.5f and later falls below 0.25f: completely suppressed.
+        assertContentEquals(intArrayOf(0, 0), t.step(floatArrayOf(0f, 0.8f), 10L))
+        assertContentEquals(intArrayOf(0, 0), t.step(floatArrayOf(0f, 0.1f), 11L))
+        // Physical RT UP arrives: forwarded (1 UP).
+        assertFalse(t.onPhysicalTriggerKey(right, KeyEvent.ACTION_UP, 0))
+        assertFalse(t.nativeKeyDown[right])
+        // Subsequent pull stays native-only.
+        assertFalse(t.onPhysicalTriggerKey(right, KeyEvent.ACTION_DOWN, 0))
+        assertContentEquals(intArrayOf(0, 0), t.step(floatArrayOf(0f, 1f), 12L))
+        assertFalse(t.onPhysicalTriggerKey(right, KeyEvent.ACTION_UP, 0))
+    }
+
+    @Test
+    fun analogThenPhysicalFirstPullSwallowsDuplicateDownAndDeliversOnePair() {
+        val t = GamepadTriggerKeySynthesizer.DeviceTriggers(
+            layout(MotionEvent.AXIS_LTRIGGER to 0f, MotionEvent.AXIS_RTRIGGER to 0f),
+        )
+        // Order A: analog crosses 0.5f first (synthetic DOWN), then physical DOWN
+        // (swallowed), then analog drops below 0.25f (silent), then physical UP (forwarded).
+        assertContentEquals(intArrayOf(0, 1), t.step(floatArrayOf(0f, 0.6f), 1L))
+        assertTrue(t.pressed[right])
+        assertTrue(t.onPhysicalTriggerKey(right, KeyEvent.ACTION_DOWN, 0))
+        assertFalse(t.pressed[right])
+        assertTrue(t.nativeKeyObserved[right])
+        assertTrue(t.nativeKeyDown[right])
+        assertContentEquals(intArrayOf(0, 0), t.step(floatArrayOf(0f, 0.1f), 2L))
+        assertFalse(t.onPhysicalTriggerKey(right, KeyEvent.ACTION_UP, 0))
+        assertFalse(t.nativeKeyDown[right])
+        // Subsequent pull: physical forwarded, analog stays suppressed.
+        assertContentEquals(intArrayOf(0, 0), t.step(floatArrayOf(0f, 0.9f), 3L))
+        assertFalse(t.onPhysicalTriggerKey(right, KeyEvent.ACTION_DOWN, 0))
+        assertFalse(t.onPhysicalTriggerKey(right, KeyEvent.ACTION_UP, 0))
+    }
+
+    @Test
+    fun analogThenPhysicalWithPhysicalUpBeforeAnalogDropDeliversOnePair() {
+        val t = GamepadTriggerKeySynthesizer.DeviceTriggers(
+            layout(MotionEvent.AXIS_LTRIGGER to 0f, MotionEvent.AXIS_RTRIGGER to 0f),
+        )
+        // Order B: analog DOWN -> physical DOWN (swallowed) -> physical UP (forwarded)
+        // -> analog drops below release depth (silent).
+        assertContentEquals(intArrayOf(0, 1), t.step(floatArrayOf(0f, 0.7f), 1L))
+        assertTrue(t.onPhysicalTriggerKey(right, KeyEvent.ACTION_DOWN, 0))
+        assertFalse(t.onPhysicalTriggerKey(right, KeyEvent.ACTION_UP, 0))
+        assertContentEquals(intArrayOf(0, 0), t.step(floatArrayOf(0f, 0.0f), 2L))
+        assertFalse(t.pressed[right])
+        assertFalse(t.nativeKeyDown[right])
+    }
+
+    @Test
+    fun leftAndRightDedupAreIndependent() {
+        val t = GamepadTriggerKeySynthesizer.DeviceTriggers(
+            layout(MotionEvent.AXIS_LTRIGGER to 0f, MotionEvent.AXIS_RTRIGGER to 0f),
+        )
+        // Physical RT marks only RIGHT as native.
+        assertFalse(t.onPhysicalTriggerKey(right, KeyEvent.ACTION_DOWN, 0))
+        assertFalse(t.onPhysicalTriggerKey(right, KeyEvent.ACTION_UP, 0))
+        // LT continues pure analog synthesis normally while RT stays suppressed.
+        assertContentEquals(intArrayOf(1, 0), t.step(floatArrayOf(0.8f, 0.9f), 10L))
+        assertContentEquals(intArrayOf(-1, 0), t.step(floatArrayOf(0.1f, 0.0f), 11L))
+        assertFalse(t.nativeKeyObserved[left])
+        assertTrue(t.nativeKeyObserved[right])
+    }
+
+    @Test
+    fun pureAnalogLtSurvivesFlutterAsyncRedispatchAcrossRepeatedPulls() {
+        val tracker = GamepadTriggerKeySynthesizer.SynthesizedKeyTracker()
+        val t = GamepadTriggerKeySynthesizer.DeviceTriggers(
+            layout(MotionEvent.AXIS_LTRIGGER to 0f, MotionEvent.AXIS_RTRIGGER to 0f),
+        )
+        for (pull in 1..4) {
+            val downTime = pull * 100L
+            val upTime = downTime + 40L
+            // Analog LT DOWN emitted and recorded in tracker before Flutter dispatch.
+            assertContentEquals(intArrayOf(1, 0), t.step(floatArrayOf(0.8f, 0f), downTime))
+            val downToken = Any()
+            tracker.record(
+                downToken,
+                7,
+                KeyEvent.KEYCODE_BUTTON_L2,
+                KeyEvent.ACTION_DOWN,
+                downTime,
+                downTime,
+                GamepadTriggerKeySynthesizer.SCAN_CODE_BTN_TL2,
+                0x401,
+            )
+            // Flutter asynchronously redispatches unhandled DOWN (e.g. exact token).
+            val downIsRedispatch = tracker.consumeIfTracked(
+                downToken,
+                7,
+                KeyEvent.KEYCODE_BUTTON_L2,
+                KeyEvent.ACTION_DOWN,
+                downTime,
+                downTime,
+                GamepadTriggerKeySynthesizer.SCAN_CODE_BTN_TL2,
+                0x401,
+            )
+            assertTrue(downIsRedispatch, "pull $pull: synthesized DOWN redispatch must be recognized")
+            // Because it was recognized as redispatch, onPhysicalTriggerKey is NOT called.
+            assertFalse(t.nativeKeyObserved[left])
+
+            // Analog LT UP emitted and recorded.
+            assertContentEquals(intArrayOf(-1, 0), t.step(floatArrayOf(0.1f, 0f), upTime))
+            val upToken = Any()
+            tracker.record(
+                upToken,
+                7,
+                KeyEvent.KEYCODE_BUTTON_L2,
+                KeyEvent.ACTION_UP,
+                downTime,
+                upTime,
+                GamepadTriggerKeySynthesizer.SCAN_CODE_BTN_TL2,
+                0x401,
+            )
+            // Simulate OEM-cloned object on Flutter async redispatch (different token, identical 7 fields).
+            val clonedUpToken = Any()
+            val upIsRedispatch = tracker.consumeIfTracked(
+                clonedUpToken,
+                7,
+                KeyEvent.KEYCODE_BUTTON_L2,
+                KeyEvent.ACTION_UP,
+                downTime,
+                upTime,
+                GamepadTriggerKeySynthesizer.SCAN_CODE_BTN_TL2,
+                0x401,
+            )
+            assertTrue(upIsRedispatch, "pull $pull: cloned synthesized UP redispatch must be recognized")
+            assertFalse(t.nativeKeyObserved[left])
+        }
+    }
+
+    @Test
+    fun mixedLtAnalogAndRtPhysicalWithAsyncRedispatchDeliverOneToOneInBothOrders() {
+        // Order 1: RT physical DOWN before analog; LT pure analog with async UP redispatch.
+        val tracker1 = GamepadTriggerKeySynthesizer.SynthesizedKeyTracker()
+        val t1 = GamepadTriggerKeySynthesizer.DeviceTriggers(
+            layout(MotionEvent.AXIS_LTRIGGER to 0f, MotionEvent.AXIS_RTRIGGER to 0f),
+        )
+        assertFalse(t1.onPhysicalTriggerKey(right, KeyEvent.ACTION_DOWN, 0))
+        assertContentEquals(intArrayOf(1, 0), t1.step(floatArrayOf(0.9f, 0.9f), 10L))
+        val ltDown = Any()
+        tracker1.record(ltDown, 9, KeyEvent.KEYCODE_BUTTON_L2, KeyEvent.ACTION_DOWN, 10L, 10L, 0x138, 0x401)
+        assertTrue(tracker1.consumeIfTracked(ltDown, 9, KeyEvent.KEYCODE_BUTTON_L2, KeyEvent.ACTION_DOWN, 10L, 10L, 0x138, 0x401))
+        assertFalse(t1.onPhysicalTriggerKey(right, KeyEvent.ACTION_UP, 0))
+        assertContentEquals(intArrayOf(-1, 0), t1.step(floatArrayOf(0.0f, 0.0f), 20L))
+        val ltUp = Any()
+        tracker1.record(ltUp, 9, KeyEvent.KEYCODE_BUTTON_L2, KeyEvent.ACTION_UP, 10L, 20L, 0x138, 0x401)
+        assertTrue(tracker1.consumeIfTracked(ltUp, 9, KeyEvent.KEYCODE_BUTTON_L2, KeyEvent.ACTION_UP, 10L, 20L, 0x138, 0x401))
+        assertFalse(t1.nativeKeyObserved[left])
+        assertTrue(t1.nativeKeyObserved[right])
+        // Second pull still works 1-to-1 on both sides.
+        assertContentEquals(intArrayOf(1, 0), t1.step(floatArrayOf(0.8f, 0.8f), 30L))
+        assertFalse(t1.onPhysicalTriggerKey(right, KeyEvent.ACTION_DOWN, 0))
+
+        // Order 2: RT analog before physical DOWN; duplicate physical DOWN swallowed; async UP ignored.
+        val tracker2 = GamepadTriggerKeySynthesizer.SynthesizedKeyTracker()
+        val t2 = GamepadTriggerKeySynthesizer.DeviceTriggers(
+            layout(MotionEvent.AXIS_LTRIGGER to 0f, MotionEvent.AXIS_RTRIGGER to 0f),
+        )
+        assertContentEquals(intArrayOf(1, 1), t2.step(floatArrayOf(0.8f, 0.8f), 100L))
+        val rtSynDown = Any()
+        tracker2.record(rtSynDown, 9, KeyEvent.KEYCODE_BUTTON_R2, KeyEvent.ACTION_DOWN, 100L, 100L, 0x139, 0x401)
+        // Genuine physical RT DOWN does NOT match tracker and IS swallowed because analog already fired.
+        assertFalse(tracker2.consumeIfTracked(Any(), 9, KeyEvent.KEYCODE_BUTTON_R2, KeyEvent.ACTION_DOWN, 100L, 101L, 0x139, 0x401))
+        assertTrue(t2.onPhysicalTriggerKey(right, KeyEvent.ACTION_DOWN, 0))
+        // Redispatched synthesized RT DOWN matches tracker and does NOT poison anything.
+        assertTrue(tracker2.consumeIfTracked(rtSynDown, 9, KeyEvent.KEYCODE_BUTTON_R2, KeyEvent.ACTION_DOWN, 100L, 100L, 0x139, 0x401))
+        assertFalse(t2.nativeKeyObserved[left])
+        assertTrue(t2.nativeKeyObserved[right])
+        // Physical RT UP forwarded; LT analog UP emitted.
+        assertFalse(t2.onPhysicalTriggerKey(right, KeyEvent.ACTION_UP, 0))
+        assertContentEquals(intArrayOf(-1, 0), t2.step(floatArrayOf(0.0f, 0.0f), 140L))
+    }
+
+    @Test
+    fun orphanPhysicalUpDoesNotDisableAnalogSynthesis() {
+        val t = GamepadTriggerKeySynthesizer.DeviceTriggers(
+            layout(MotionEvent.AXIS_LTRIGGER to 0f, MotionEvent.AXIS_RTRIGGER to 0f),
+        )
+        assertFalse(t.onPhysicalTriggerKey(left, KeyEvent.ACTION_UP, 0))
+        assertFalse(t.nativeKeyObserved[left])
+        assertContentEquals(intArrayOf(1, 0), t.step(floatArrayOf(0.9f, 0f), 10L))
+        assertContentEquals(intArrayOf(-1, 0), t.step(floatArrayOf(0.0f, 0f), 20L))
+    }
+
+    @Test
+    fun synthesizedKeyTrackerIsBoundedAndClearsOnPause() {
+        val tracker = GamepadTriggerKeySynthesizer.SynthesizedKeyTracker()
+        val first = Any()
+        tracker.record(first, 1, KeyEvent.KEYCODE_BUTTON_L2, KeyEvent.ACTION_DOWN, 0L, 0L, 0x138, 0x401)
+        for (i in 1..GamepadTriggerKeySynthesizer.SynthesizedKeyTracker.MAX_ENTRIES) {
+            tracker.record(
+                Any(),
+                1,
+                KeyEvent.KEYCODE_BUTTON_L2,
+                KeyEvent.ACTION_DOWN,
+                i.toLong(),
+                i.toLong(),
+                0x138,
+                0x401,
+            )
+        }
+        assertEquals(GamepadTriggerKeySynthesizer.SynthesizedKeyTracker.MAX_ENTRIES, tracker.size())
+        // Oldest entry was evicted when capacity was exceeded.
+        assertFalse(tracker.consumeIfTracked(first, 1, KeyEvent.KEYCODE_BUTTON_L2, KeyEvent.ACTION_DOWN, 0L, 0L, 0x138, 0x401))
+        tracker.clear()
+        assertEquals(0, tracker.size())
     }
 }

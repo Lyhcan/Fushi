@@ -4,7 +4,9 @@ import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -176,6 +178,10 @@ public final class GamepadTriggerKeySynthesizer {
         final int[][] axes = new int[2][];
         final boolean[] pressed = new boolean[2];
         final long[] downTime = new long[2];
+        /** True once a physical KEYCODE_BUTTON_L2 / R2 key event has been seen on this side. */
+        final boolean[] nativeKeyObserved = new boolean[2];
+        /** True while the physical KEYCODE_BUTTON_L2 / R2 is currently held down. */
+        final boolean[] nativeKeyDown = new boolean[2];
         /** Right-stick X axis, or {@code -1} when not bridged. */
         final int stickAxis;
         /** {@code -1} left held, {@code 0} neutral, {@code 1} right held. */
@@ -186,6 +192,35 @@ public final class GamepadTriggerKeySynthesizer {
             stickAxis = resolveRightStickXAxis(ranges);
             axes[SIDE_LEFT] = resolveTriggerAxes(ranges, SIDE_LEFT);
             axes[SIDE_RIGHT] = resolveTriggerAxes(ranges, SIDE_RIGHT);
+        }
+
+        /**
+         * Records a physical (non-synthesized) trigger key event on {@code side}.
+         * Returns {@code true} when the caller must swallow this event because
+         * analog synthesis already emitted {@code ACTION_DOWN} for this pull.
+         */
+        boolean onPhysicalTriggerKey(int side, int action, int repeatCount) {
+            if (action == KeyEvent.ACTION_DOWN) {
+                nativeKeyObserved[side] = true;
+                if (repeatCount == 0) {
+                    nativeKeyDown[side] = true;
+                    if (pressed[side]) {
+                        // Transfer release ownership to the physical ACTION_UP so
+                        // analog falling below RELEASE_DEPTH will not emit a second UP.
+                        pressed[side] = false;
+                        return true;
+                    }
+                }
+                return false;
+            }
+            if (action == KeyEvent.ACTION_UP) {
+                nativeKeyDown[side] = false;
+                if (pressed[side]) {
+                    pressed[side] = false;
+                }
+                return false;
+            }
+            return false;
         }
 
         /**
@@ -200,6 +235,7 @@ public final class GamepadTriggerKeySynthesizer {
         int[] step(float[] depths, long time) {
             final int[] edges = new int[2];
             for (int side = 0; side < 2; side++) {
+                if (nativeKeyObserved[side]) continue;
                 if (Float.isNaN(depths[side])) continue;
                 final int e = edge(pressed[side], depths[side]);
                 edges[side] = e;
@@ -240,12 +276,206 @@ public final class GamepadTriggerKeySynthesizer {
     };
     private static final int[] SCAN_CODES = {SCAN_CODE_BTN_TL2, SCAN_CODE_BTN_TR2};
 
+    /**
+     * Bounded FIFO tracker for synthesized trigger {@link KeyEvent}s handed to
+     * {@code super.dispatchKeyEvent(...)}. Flutter dispatches key events to Dart
+     * asynchronously and redispatches unhandled events (including every
+     * {@code ACTION_UP} and every {@code ACTION_DOWN} without a binding on the
+     * current screen) back into {@code Activity.dispatchKeyEvent} after the
+     * synchronous {@code finally} block has already returned. Matching by
+     * identity first and exact 7-field tuple second ensures our own synthesized
+     * key is never mistaken for a physical L2/R2 button.
+     */
+    static final class SynthesizedKeyTracker {
+        static final int MAX_ENTRIES = 64;
+
+        private static final class Entry {
+            final Object token;
+            final int deviceId;
+            final int keyCode;
+            final int action;
+            final long downTime;
+            final long eventTime;
+            final int scanCode;
+            final int source;
+
+            Entry(
+                    Object token,
+                    int deviceId,
+                    int keyCode,
+                    int action,
+                    long downTime,
+                    long eventTime,
+                    int scanCode,
+                    int source) {
+                this.token = token;
+                this.deviceId = deviceId;
+                this.keyCode = keyCode;
+                this.action = action;
+                this.downTime = downTime;
+                this.eventTime = eventTime;
+                this.scanCode = scanCode;
+                this.source = source;
+            }
+
+            boolean matchesFields(
+                    int deviceId,
+                    int keyCode,
+                    int action,
+                    long downTime,
+                    long eventTime,
+                    int scanCode,
+                    int source) {
+                return this.deviceId == deviceId
+                        && this.keyCode == keyCode
+                        && this.action == action
+                        && this.downTime == downTime
+                        && this.eventTime == eventTime
+                        && this.scanCode == scanCode
+                        && this.source == source;
+            }
+        }
+
+        private final List<Entry> entries = new ArrayList<>();
+
+        void record(
+                Object token,
+                int deviceId,
+                int keyCode,
+                int action,
+                long downTime,
+                long eventTime,
+                int scanCode,
+                int source) {
+            if (entries.size() >= MAX_ENTRIES) {
+                entries.remove(0);
+            }
+            entries.add(new Entry(
+                    token, deviceId, keyCode, action, downTime, eventTime, scanCode, source));
+        }
+
+        boolean consumeIfTracked(
+                Object token,
+                int deviceId,
+                int keyCode,
+                int action,
+                long downTime,
+                long eventTime,
+                int scanCode,
+                int source) {
+            for (int i = 0; i < entries.size(); i++) {
+                if (entries.get(i).token == token) {
+                    entries.remove(i);
+                    return true;
+                }
+            }
+            for (int i = 0; i < entries.size(); i++) {
+                if (entries.get(i).matchesFields(
+                        deviceId, keyCode, action, downTime, eventTime, scanCode, source)) {
+                    entries.remove(i);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        void clear() {
+            entries.clear();
+        }
+
+        int size() {
+            return entries.size();
+        }
+    }
+
     private final KeySink sink;
     private final Map<Integer, DeviceTriggers> devices = new HashMap<>();
     private final Map<Integer, Integer> sources = new HashMap<>();
+    private final Map<Integer, boolean[]> pendingNativeObserved = new HashMap<>();
+    private final SynthesizedKeyTracker synthesizedTracker = new SynthesizedKeyTracker();
 
     public GamepadTriggerKeySynthesizer(KeySink sink) {
         this.sink = sink;
+    }
+
+    /** Records a synthesized key event right before it enters {@code super.dispatchKeyEvent}. */
+    public void recordDispatchedSynthesizedKey(KeyEvent event) {
+        synthesizedTracker.record(
+                event,
+                event.getDeviceId(),
+                event.getKeyCode(),
+                event.getAction(),
+                event.getDownTime(),
+                event.getEventTime(),
+                event.getScanCode(),
+                event.getSource());
+    }
+
+    /**
+     * Returns {@code true} and removes the tracking entry if {@code event} is an
+     * asynchronous redispatch from Flutter of a key this synthesizer previously emitted.
+     */
+    public boolean consumeSynthesizedRedispatch(KeyEvent event) {
+        return synthesizedTracker.consumeIfTracked(
+                event,
+                event.getDeviceId(),
+                event.getKeyCode(),
+                event.getAction(),
+                event.getDownTime(),
+                event.getEventTime(),
+                event.getScanCode(),
+                event.getSource());
+    }
+
+    /**
+     * Observes a physical (non-synthesized) {@link KeyEvent} from the Activity.
+     * Returns {@code true} if the event is a duplicate {@code BUTTON_L2 / R2}
+     * {@code ACTION_DOWN} that must be swallowed because analog synthesis
+     * already fired {@code ACTION_DOWN} for the same pull.
+     */
+    public boolean shouldConsumePhysicalKeyEvent(KeyEvent event) {
+        final int code = event.getKeyCode();
+        final int side;
+        if (code == KeyEvent.KEYCODE_BUTTON_L2) {
+            side = SIDE_LEFT;
+        } else if (code == KeyEvent.KEYCODE_BUTTON_R2) {
+            side = SIDE_RIGHT;
+        } else {
+            return false;
+        }
+        final int deviceId = event.getDeviceId();
+        DeviceTriggers triggers = devices.get(deviceId);
+        if (triggers == null) {
+            final InputDevice device = event.getDevice();
+            if (device != null) {
+                triggers = new DeviceTriggers(rangesOf(device));
+                applyPendingNativeObserved(deviceId, triggers);
+                devices.put(deviceId, triggers);
+            } else {
+                // Only record pending native observation on ACTION_DOWN; an orphan
+                // ACTION_UP must never permanently disable analog synthesis.
+                if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                    boolean[] pending = pendingNativeObserved.get(deviceId);
+                    if (pending == null) {
+                        pending = new boolean[2];
+                        pendingNativeObserved.put(deviceId, pending);
+                    }
+                    pending[side] = true;
+                }
+                return false;
+            }
+        }
+        return triggers.onPhysicalTriggerKey(side, event.getAction(), event.getRepeatCount());
+    }
+
+    private void applyPendingNativeObserved(int deviceId, DeviceTriggers triggers) {
+        final boolean[] pending = pendingNativeObserved.remove(deviceId);
+        if (pending == null) return;
+        for (int side = 0; side < 2; side++) {
+            if (pending[side]) {
+                triggers.nativeKeyObserved[side] = true;
+            }
+        }
     }
 
     /**
@@ -263,6 +493,7 @@ public final class GamepadTriggerKeySynthesizer {
         DeviceTriggers triggers = devices.get(deviceId);
         if (triggers == null) {
             triggers = new DeviceTriggers(rangesOf(device));
+            applyPendingNativeObserved(deviceId, triggers);
             devices.put(deviceId, triggers);
         }
         sources.put(deviceId, event.getSource());
@@ -312,6 +543,8 @@ public final class GamepadTriggerKeySynthesizer {
         }
         devices.clear();
         sources.clear();
+        pendingNativeObserved.clear();
+        synthesizedTracker.clear();
     }
 
     /** Deepest pull across the side's resolved axes; {@code NaN} when the side has none. */

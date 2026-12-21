@@ -127,6 +127,13 @@ extension _VideoLiveChat on _VideoFushiPageState {
     if (_episodeListVisible.value) _closeEpisodeList();
     _liveChatVisible.value = true;
     if (_videoSidePanel.value != null) _hideVideoSidePanel();
+    if (FocusManager.instance.highlightMode == FocusHighlightMode.traditional) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _liveChatVisible.value) {
+          _sidebarGamepadController.enterGamepadMode();
+        }
+      });
+    }
     // 与字幕列表同理：聊天栏不领焦点，键盘 / 手柄照常控制画面。
     _focusOwnership.reclaim(FocusReclaimCause.overlayClosed);
   }
@@ -134,6 +141,7 @@ extension _VideoLiveChat on _VideoFushiPageState {
   /// 关闭聊天回放栏（头部 × / 控制条按钮两条路径的单一出口）。
   void _closeLiveChat() {
     if (!_liveChatVisible.value) return;
+    _sidebarGamepadController.exitGamepadMode();
     _liveChatVisible.value = false;
     _pokeControlsVisible();
     _focusOwnership.reclaim(FocusReclaimCause.overlayClosed);
@@ -289,13 +297,16 @@ extension _VideoLiveChat on _VideoFushiPageState {
         if (live == null) return const SizedBox.shrink();
         return _withSidePanelOpaqueCursor(
           _withSubtitleListCursorReveal(
-            _buildLiveChatPanel(
-              live,
-              key: const ValueKey<String>('video-live-chat-panel'),
-              width: panelWidth,
-              safeInsets: panelSafeInsets,
-              colorScheme: cs,
-              onClose: _closeLiveChat,
+            VideoSidebarGamepadHost.wrap(
+              controller: _sidebarGamepadController,
+              child: _buildLiveChatPanel(
+                live,
+                key: const ValueKey<String>('video-live-chat-panel'),
+                width: panelWidth,
+                safeInsets: panelSafeInsets,
+                colorScheme: cs,
+                onClose: _closeLiveChat,
+              ),
             ),
           ),
         );

@@ -2,8 +2,10 @@ import 'dart:math' as math;
 
 import 'package:flutter/rendering.dart';
 import 'package:fushi/i18n/strings.g.dart';
+import 'package:fushi/src/focus/fushi_focus_scroll.dart';
 import 'package:fushi/src/media/video/subtitle_transcript_text.dart';
 import 'package:fushi/src/media/video/video_live_chat_replay.dart';
+import 'package:fushi/src/media/video/video_sidebar_gamepad_host.dart';
 import 'package:fushi/src/media/video/video_subtitle_jump_panel.dart'
     show VideoSubtitleJumpPanel, formatCueTimestamp;
 import 'package:fushi/src/utils/adaptive/adaptive_platform.dart';
@@ -90,8 +92,11 @@ class VideoLiveChatPanel extends StatefulWidget {
     this.lookupHighlightOf,
     this.fontSize = 14,
     this.fontFamily,
+    this.gamepadController,
     super.key,
   });
+
+  final VideoSidebarGamepadController? gamepadController;
 
   final VideoLiveChatReplay chat;
 
@@ -136,6 +141,22 @@ class _VideoLiveChatPanelState extends State<VideoLiveChatPanel> {
 
   bool _following = true;
   int? _frozenAtMs;
+  int? _gamepadSelectedIndex;
+  final Map<String, GlobalKey> _rowKeys = <String, GlobalKey>{};
+
+  late final VideoSidebarGamepadDelegate _gamepadDelegate =
+      VideoSidebarGamepadDelegate(
+        onEnter: _onGamepadEnter,
+        onExit: _onGamepadExit,
+        onMove: _onGamepadMove,
+        onPage: _onGamepadPage,
+        onActivate: _onGamepadActivate,
+        onSecondaryAction: _onGamepadSecondaryAction,
+      );
+
+  VideoSidebarGamepadController? get _effectiveGamepadController =>
+      widget.gamepadController ?? VideoSidebarGamepadHost.maybeOf(context);
+  VideoSidebarGamepadController? _attachedGamepadController;
 
   /// 上次 build 用的「显示条数 / 高亮起点」：位置每 tick 都推，只在它们变了才重建。
   int _lastShownCount = -1;
@@ -151,8 +172,29 @@ class _VideoLiveChatPanelState extends State<VideoLiveChatPanel> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final VideoSidebarGamepadController? nextGamepad =
+        _effectiveGamepadController;
+    if (!identical(_attachedGamepadController, nextGamepad)) {
+      _attachedGamepadController?.detach(_gamepadDelegate);
+      _attachedGamepadController = nextGamepad;
+      nextGamepad?.attach(_gamepadDelegate);
+    }
+  }
+
+  @override
   void didUpdateWidget(VideoLiveChatPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.gamepadController, widget.gamepadController)) {
+      final VideoSidebarGamepadController? nextGamepad =
+          _effectiveGamepadController;
+      if (!identical(_attachedGamepadController, nextGamepad)) {
+        _attachedGamepadController?.detach(_gamepadDelegate);
+        _attachedGamepadController = nextGamepad;
+        nextGamepad?.attach(_gamepadDelegate);
+      }
+    }
     if (!identical(oldWidget.chat, widget.chat)) {
       oldWidget.chat.removeListener(_onChatChanged);
       oldWidget.chat.position.removeListener(_onPosition);
@@ -170,6 +212,8 @@ class _VideoLiveChatPanelState extends State<VideoLiveChatPanel> {
 
   @override
   void dispose() {
+    _attachedGamepadController?.detach(_gamepadDelegate);
+    _attachedGamepadController = null;
     widget.chat.removeListener(_onChatChanged);
     widget.chat.position.removeListener(_onPosition);
     widget.chat.detachViewer();
@@ -424,6 +468,7 @@ class _VideoLiveChatPanelState extends State<VideoLiveChatPanel> {
               m,
               textStyle,
               current: videoLiveChatIsCurrent(m, pos),
+              gamepadSelected: i == _gamepadSelectedIndex,
             );
           }),
         ),
@@ -440,14 +485,92 @@ class _VideoLiveChatPanelState extends State<VideoLiveChatPanel> {
     );
   }
 
+  void _onGamepadEnter() {
+    if (!mounted) return;
+    final int shown = _layoutKey().shown;
+    if (shown <= 0) return;
+    setState(() {
+      _gamepadSelectedIndex = 0;
+    });
+    _revealGamepadRow(0);
+  }
+
+  void _onGamepadExit() {
+    if (!mounted || _gamepadSelectedIndex == null) return;
+    setState(() => _gamepadSelectedIndex = null);
+  }
+
+  bool _onGamepadMove(int delta) {
+    if (!mounted) return false;
+    final int shown = _layoutKey().shown;
+    if (shown <= 0) return false;
+    // The list is reversed (index 0 = newest/bottom), so D-pad Up moves
+    // toward older messages (higher index) and Down toward newer messages.
+    final int current = _gamepadSelectedIndex ?? 0;
+    final int next = (current - delta).clamp(0, shown - 1);
+    setState(() {
+      _gamepadSelectedIndex = next;
+      if (_following && next > 0) {
+        _following = false;
+        _frozenAtMs = widget.chat.positionMs;
+      }
+    });
+    _revealGamepadRow(next);
+    return true;
+  }
+
+  bool _onGamepadPage(int delta) => _onGamepadMove(delta.sign * 5);
+
+  bool _onGamepadActivate() => _onGamepadSecondaryAction();
+
+  bool _onGamepadSecondaryAction() {
+    if (!mounted) return false;
+    final List<YoutubeChatMessage> messages = widget.chat.messages;
+    final int shown = _layoutKey().shown;
+    if (shown <= 0) return false;
+    final int idx = (_gamepadSelectedIndex ?? 0).clamp(0, shown - 1);
+    final YoutubeChatMessage m = messages[shown - 1 - idx];
+    if (m.text.trim().isEmpty) return false;
+    final RenderObject? ro = _textKeys[m.id]?.currentContext
+        ?.findRenderObject();
+    final Rect anchor = ro is RenderBox && ro.hasSize && ro.attached
+        ? ro.localToGlobal(Offset.zero) & ro.size
+        : const Rect.fromLTWH(0, 0, 1, 1);
+    final int firstGrapheme = m.text.characters.toList().indexWhere(
+      (String ch) => ch.trim().isNotEmpty,
+    );
+    widget.onLookup(m, firstGrapheme >= 0 ? firstGrapheme : 0, anchor);
+    return true;
+  }
+
+  void _revealGamepadRow(int index) {
+    final List<YoutubeChatMessage> messages = widget.chat.messages;
+    final int shown = _layoutKey().shown;
+    if (index < 0 || index >= shown) return;
+    final YoutubeChatMessage m = messages[shown - 1 - index];
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final BuildContext? ctx = _rowKeys[m.id]?.currentContext;
+      if (ctx != null) {
+        FushiFocusScroll.ensureVisible(
+          ctx,
+          duration: fushiMotionDuration(context, FushiMotion.short),
+          alignment: 0.5,
+        );
+      }
+    });
+  }
+
   Widget _buildRow(
     BuildContext context,
     ColorScheme cs,
     YoutubeChatMessage m,
     TextStyle baseStyle, {
     required bool current,
+    bool gamepadSelected = false,
   }) {
     final GlobalKey textKey = _textKeys.putIfAbsent(m.id, GlobalKey.new);
+    final GlobalKey rowKey = _rowKeys.putIfAbsent(m.id, GlobalKey.new);
     _keyedMessages[m.id] = m;
     final Color textColor = SubtitleTranscriptRow.textColorOf(
       context,
@@ -464,61 +587,74 @@ class _VideoLiveChatPanelState extends State<VideoLiveChatPanel> {
         (widget.showAuthor && m.author.isNotEmpty) || amount != null;
     return KeyedSubtree(
       key: ValueKey<String>('video-live-chat-row-${m.id}'),
-      child: SubtitleTranscriptRow(
-        colorScheme: cs,
-        selected: current,
-        leading: Text(
-          formatCueTimestamp(m.offsetMs),
-          maxLines: 1,
-          softWrap: false,
-          style: TextStyle(
-            color: secondary,
-            fontSize: widget.fontSize - 2,
-            fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+      child: DecoratedBox(
+        key: rowKey,
+        position: DecorationPosition.foreground,
+        decoration: gamepadSelected
+            ? BoxDecoration(
+                border: Border.all(
+                  color: current ? cs.onPrimaryContainer : cs.primary,
+                  width: 2,
+                ),
+                borderRadius: BorderRadius.circular(8),
+              )
+            : const BoxDecoration(),
+        child: SubtitleTranscriptRow(
+          colorScheme: cs,
+          selected: current,
+          leading: Text(
+            formatCueTimestamp(m.offsetMs),
+            maxLines: 1,
+            softWrap: false,
+            style: TextStyle(
+              color: secondary,
+              fontSize: widget.fontSize - 2,
+              fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+            ),
           ),
-        ),
-        text: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            if (showMeta)
-              Text.rich(
-                TextSpan(
-                  children: <InlineSpan>[
-                    if (widget.showAuthor && m.author.isNotEmpty)
-                      TextSpan(text: m.author),
-                    if (widget.showAuthor &&
-                        m.author.isNotEmpty &&
-                        amount != null)
-                      const TextSpan(text: '  '),
-                    if (amount != null)
-                      TextSpan(
-                        text: amount,
-                        style: TextStyle(
-                          color: cs.tertiary,
-                          fontWeight: FontWeight.w700,
+          text: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              if (showMeta)
+                Text.rich(
+                  TextSpan(
+                    children: <InlineSpan>[
+                      if (widget.showAuthor && m.author.isNotEmpty)
+                        TextSpan(text: m.author),
+                      if (widget.showAuthor &&
+                          m.author.isNotEmpty &&
+                          amount != null)
+                        const TextSpan(text: '  '),
+                      if (amount != null)
+                        TextSpan(
+                          text: amount,
+                          style: TextStyle(
+                            color: cs.tertiary,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
-                      ),
-                  ],
+                    ],
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: secondary,
+                    fontSize: widget.fontSize - 2,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: secondary,
-                  fontSize: widget.fontSize - 2,
-                  fontWeight: FontWeight.w600,
+              if (m.text.isNotEmpty)
+                SubtitleTranscriptText(
+                  text: m.text,
+                  style: baseStyle.copyWith(color: textColor),
+                  textKey: textKey,
+                  lookupHighlight: widget.lookupHighlightOf?.call(m),
+                  onLookup: (int index, Rect rect) =>
+                      widget.onLookup(m, index, rect),
                 ),
-              ),
-            if (m.text.isNotEmpty)
-              SubtitleTranscriptText(
-                text: m.text,
-                style: baseStyle.copyWith(color: textColor),
-                textKey: textKey,
-                lookupHighlight: widget.lookupHighlightOf?.call(m),
-                onLookup: (int index, Rect rect) =>
-                    widget.onLookup(m, index, rect),
-              ),
-          ],
+            ],
+          ),
         ),
       ),
     );

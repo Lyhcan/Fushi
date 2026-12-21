@@ -1,6 +1,11 @@
+import 'package:flutter/services.dart' show KeyDownEvent;
 import 'package:material_ui/material_ui.dart';
+import 'package:fushi/src/focus/fushi_focus_scroll.dart';
 import 'package:fushi/src/media/video/video_episode_rail.dart';
 import 'package:fushi/src/media/video/video_side_panel.dart';
+import 'package:fushi/src/shortcuts/gamepad_service.dart'
+    show GamepadButtonIntent;
+import 'package:fushi/src/shortcuts/input_binding.dart' show GamepadButton;
 import 'package:fushi/src/utils/components/fushi_horizontal_edge_fade.dart';
 import 'package:fushi/src/utils/components/fushi_placeholder_message.dart';
 import 'package:fushi/src/utils/components/fushi_typography.dart';
@@ -70,10 +75,10 @@ class VideoEpisodePanel extends StatefulWidget {
   final bool visible;
 
   @override
-  State<VideoEpisodePanel> createState() => _VideoEpisodePanelState();
+  State<VideoEpisodePanel> createState() => VideoEpisodePanelState();
 }
 
-class _VideoEpisodePanelState extends State<VideoEpisodePanel> {
+class VideoEpisodePanelState extends State<VideoEpisodePanel> {
   /// 按季切成的分节（元素是**全局下标**；季升序、PV/特典殿后，与合集详情页
   /// 季 tab 同序）。单季 → 1 节，不出 chip。
   List<CollectionSeasonSection<int>> _sections =
@@ -95,6 +100,12 @@ class _VideoEpisodePanelState extends State<VideoEpisodePanel> {
   void initState() {
     super.initState();
     _rebuildSections(followCurrent: true);
+    if (widget.visible) {
+      _claimFocusOnMount = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _claimFocusOnMount = false;
+      });
+    }
   }
 
   @override
@@ -205,52 +216,108 @@ class _VideoEpisodePanelState extends State<VideoEpisodePanel> {
     return fitted.clamp(minWidth, maxWidth);
   }
 
+  /// Public entry point for LB/RB shoulder routing from `video_fushi_page`.
+  bool handleGamepadShoulder(int delta) => _handleGamepadShoulder(delta);
+
+  bool _handleGamepadShoulder(int delta) {
+    if (_hasSeasonChips) {
+      final int next = (_selectedSection + delta).clamp(
+        0,
+        _sections.length - 1,
+      );
+      if (next == _selectedSection) return true;
+      setState(() => _selectedSection = next);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _railKey.currentState?.focusPrimaryOrFirst();
+      });
+      return true;
+    }
+    _railKey.currentState?.pageBy(delta);
+    return true;
+  }
+
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (BuildContext context, BoxConstraints constraints) {
-        final double available = constraints.maxWidth.isFinite
-            ? constraints.maxWidth
-            : MediaQuery.sizeOf(context).width;
-        final bool compact = available < 600;
-        final double margin = compact ? 8 : 16;
-        final double surfaceWidth = (available - margin * 2).clamp(0.0, 1440.0);
-        final double cardWidth = _cardWidthFor(
-          surfaceWidth - 40,
-          MediaQuery.textScalerOf(context).scale(widget.fontSize) /
-              widget.fontSize,
-        );
-        return Material(
-          type: MaterialType.transparency,
-          child: SizedBox(
-            width: widget.width,
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(margin, 0, margin, margin),
-              child: Align(
-                alignment: Alignment.bottomCenter,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 1440),
-                  child: VideoFloatingPanelSurface(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: <Widget>[
-                        _buildHeader(context, compact),
-                        if (_hasSeasonChips) _buildSeasonChips(),
-                        if (widget.episodes.isEmpty)
-                          _buildEmpty()
-                        else
-                          _buildRail(cardWidth),
-                        const SizedBox(height: 10),
-                      ],
+    return Actions(
+      actions: <Type, Action<Intent>>{
+        GamepadButtonIntent: CallbackAction<GamepadButtonIntent>(
+          onInvoke: (GamepadButtonIntent intent) {
+            if (intent.button == GamepadButton.lb) {
+              return _handleGamepadShoulder(-1);
+            }
+            if (intent.button == GamepadButton.rb) {
+              return _handleGamepadShoulder(1);
+            }
+            return false;
+          },
+        ),
+      },
+      child: Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        onKeyEvent: (FocusNode node, KeyEvent event) {
+          if (event is! KeyDownEvent) return KeyEventResult.ignored;
+          final GamepadButton? button = GamepadButton.fromKeyEvent(event);
+          if (button == GamepadButton.lb) {
+            _handleGamepadShoulder(-1);
+            return KeyEventResult.handled;
+          }
+          if (button == GamepadButton.rb) {
+            _handleGamepadShoulder(1);
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
+        },
+        child: LayoutBuilder(
+          builder: (BuildContext context, BoxConstraints constraints) {
+            final double available = constraints.maxWidth.isFinite
+                ? constraints.maxWidth
+                : MediaQuery.sizeOf(context).width;
+            final bool compact = available < 600;
+            final double margin = compact ? 8 : 16;
+            final double surfaceWidth = (available - margin * 2).clamp(
+              0.0,
+              1440.0,
+            );
+            final double cardWidth = _cardWidthFor(
+              surfaceWidth - 40,
+              MediaQuery.textScalerOf(context).scale(widget.fontSize) /
+                  widget.fontSize,
+            );
+            return Material(
+              type: MaterialType.transparency,
+              child: SizedBox(
+                width: widget.width,
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(margin, 0, margin, margin),
+                  child: Align(
+                    alignment: Alignment.bottomCenter,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 1440),
+                      child: VideoFloatingPanelSurface(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: <Widget>[
+                            _buildHeader(context, compact),
+                            if (_hasSeasonChips) _buildSeasonChips(),
+                            if (widget.episodes.isEmpty)
+                              _buildEmpty()
+                            else
+                              _buildRail(cardWidth),
+                            const SizedBox(height: 10),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
-          ),
-        );
-      },
+            );
+          },
+        ),
+      ),
     );
   }
 
@@ -399,30 +466,53 @@ class _VideoEpisodePanelState extends State<VideoEpisodePanel> {
         height:
             MediaQuery.textScalerOf(context).scale(widget.fontSize) * 2 + 20,
         child: FushiHorizontalEdgeFade(
-          child: HorizontalDragScrollable(
-            child: ListView.separated(
-              key: const ValueKey<String>('video-episode-season-chips'),
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsetsDirectional.only(
-                start: 20,
-                end: 20,
-                bottom: 8,
+          child: FocusTraversalGroup(
+            policy: ReadingOrderTraversalPolicy(),
+            child: HorizontalDragScrollable(
+              child: ListView.separated(
+                key: const ValueKey<String>('video-episode-season-chips'),
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsetsDirectional.only(
+                  start: 20,
+                  end: 20,
+                  bottom: 8,
+                ),
+                itemCount: _sections.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 8),
+                itemBuilder: (BuildContext context, int i) {
+                  final String key = _sections[i].groupKey;
+                  return Builder(
+                    builder: (BuildContext chipContext) => Focus(
+                      canRequestFocus: false,
+                      skipTraversal: true,
+                      onFocusChange: (bool hasFocus) {
+                        if (hasFocus &&
+                            FocusManager.instance.highlightMode ==
+                                FocusHighlightMode.traditional) {
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            if (chipContext.mounted) {
+                              FushiFocusScroll.ensureVisible(
+                                chipContext,
+                                alignment: 0.5,
+                              );
+                            }
+                          });
+                        }
+                      },
+                      child: FushiChoiceChip(
+                        key: ValueKey<String>('video-episode-season-chip-$key'),
+                        label: Text(_labelOf(key)),
+                        labelStyle: TextStyle(fontSize: widget.fontSize - 1),
+                        selected: i == _selectedSection,
+                        onSelected: (bool _) {
+                          if (i == _selectedSection) return;
+                          setState(() => _selectedSection = i);
+                        },
+                      ),
+                    ),
+                  );
+                },
               ),
-              itemCount: _sections.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 8),
-              itemBuilder: (BuildContext context, int i) {
-                final String key = _sections[i].groupKey;
-                return FushiChoiceChip(
-                  key: ValueKey<String>('video-episode-season-chip-$key'),
-                  label: Text(_labelOf(key)),
-                  labelStyle: TextStyle(fontSize: widget.fontSize - 1),
-                  selected: i == _selectedSection,
-                  onSelected: (bool _) {
-                    if (i == _selectedSection) return;
-                    setState(() => _selectedSection = i);
-                  },
-                );
-              },
             ),
           ),
         ),

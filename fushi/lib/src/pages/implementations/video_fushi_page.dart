@@ -426,6 +426,7 @@ import 'package:fushi/src/utils/window_caption_channel.dart';
 import 'package:fushi/src/focus/page_focus_ownership.dart';
 import 'package:fushi/src/focus/panel_focus_scope.dart';
 import 'package:fushi/src/media/video/video_player_shortcuts.dart';
+import 'package:fushi/src/media/video/video_sidebar_gamepad_host.dart';
 // TODO-1342：视频播放器手柄映射。GamepadButtonIntent（桌面轮询派发）+ GamepadButton
 // （原生按键归一）+ ShortcutAction/ShortcutScope（video 作用域绑定解析）。
 import 'package:fushi/src/shortcuts/dictionary_caret_controller.dart'
@@ -2600,6 +2601,8 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
   /// 本页 setState 重建（与标题 [_titleNotifier] 同源，BUG-120）。监听 notifier 才能
   /// 让窗口与全屏两种场景都随 L 键 / 入口按钮翻转可见。
   final ValueNotifier<bool> _subtitleListVisible = ValueNotifier<bool>(false);
+  final VideoSidebarGamepadController _sidebarGamepadController =
+      VideoSidebarGamepadController();
 
   /// BUG-1907：请求字幕列表面板展开搜索框的计数器（每 +1 一次请求）。
   /// 见 `_requestSubtitleListSearch`——整表快捷键够不到面板，只能这样递话。
@@ -2624,6 +2627,10 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
   /// 同样用 [ValueNotifier]（全屏路由也响应，与 [_subtitleListVisible] 同源，BUG-120）。
   /// 与字幕列表互斥：同一时刻右栏只占其一，开一个先关另一个（避免两侧栏分占右栏）。
   final ValueNotifier<bool> _episodeListVisible = ValueNotifier<bool>(false);
+  final GlobalKey<VideoEpisodePanelState> _episodePanelKey =
+      GlobalKey<VideoEpisodePanelState>(
+        debugLabel: 'video-episode-panel-state',
+      );
 
   /// YouTube 聊天回放栏（横屏推挤式侧栏）可见性（拍板台 zTedU_pOQF）。与字幕列表 /
   /// 选集轨道 / 浮层面板互斥，用 [ValueNotifier] 的理由同 [_subtitleListVisible]。
@@ -8495,6 +8502,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     _subtitleMaskDraft.dispose();
     _themeSongTracker.dispose();
     _themeSongChapters.dispose();
+    _sidebarGamepadController.dispose();
     sensorHousingEdge.removeListener(_onSensorHousingEdgeChanged);
     appFloatingBallPointerInside.removeListener(_onFloatingBallPointerChanged);
     _unregisterVideoRemote();
@@ -10563,6 +10571,32 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
           button,
           scope: ShortcutScope.universal,
         );
+    // While the Episodes panel is open, allow B (globalBack) to close it and
+    // swallow all other video actions (X/Y/LT/RT/LB/RB) so nothing leaks to
+    // playback underneath.
+    if (_episodeListVisible.value && !_hasVisiblePopup) {
+      if (action == ShortcutAction.globalBack) {
+        _handleVideoEscapeAction();
+      } else if (button == GamepadButton.lb) {
+        _episodePanelKey.currentState?.handleGamepadShoulder(-1);
+      } else if (button == GamepadButton.rb) {
+        _episodePanelKey.currentState?.handleGamepadShoulder(1);
+      }
+      return true;
+    }
+    // While a push-aside player sidebar (subtitles, live chat, future
+    // comments/chat tabs) is open and no dictionary popup covers it, route
+    // controller input through the sidebar host (even when a button has no
+    // video binding) without touching desktop keyboard focus (BUG-2040).
+    if (!_hasVisiblePopup &&
+        (_subtitleListVisible.value || _liveChatVisible.value) &&
+        _sidebarGamepadController.isAttached) {
+      if (action == ShortcutAction.globalBack) {
+        _handleVideoEscapeAction();
+        return true;
+      }
+      return _handleVideoSidebarGamepadButton(button);
+    }
     if (action == null) return false;
     // 手柄重设计 P2：浮层可见时先给浮层自己的 dictionaryPopup 绑定一次消费机会，再落到
     // 下面的「已绑键 = 关浮层」。少了这一步，dpad 上下 / X / Y 在 video scope 全都
@@ -10598,8 +10632,46 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
       _buildVideoShortcutActions(controller),
     )[action];
     if (callback == null) return false;
+    final bool wasSidebarVisible =
+        _subtitleListVisible.value || _liveChatVisible.value;
     callback();
+    if (!wasSidebarVisible &&
+        (_subtitleListVisible.value || _liveChatVisible.value)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            (_subtitleListVisible.value || _liveChatVisible.value) &&
+            _sidebarGamepadController.isAttached) {
+          _sidebarGamepadController.enterGamepadMode();
+        }
+      });
+    }
     return true;
+  }
+
+  bool _handleVideoSidebarGamepadButton(GamepadButton button) {
+    switch (button) {
+      case GamepadButton.dpadUp:
+        _sidebarGamepadController.moveSelection(-1);
+        return true;
+      case GamepadButton.dpadDown:
+        _sidebarGamepadController.moveSelection(1);
+        return true;
+      case GamepadButton.lb:
+        _sidebarGamepadController.pageSelection(-1);
+        return true;
+      case GamepadButton.rb:
+        _sidebarGamepadController.pageSelection(1);
+        return true;
+      case GamepadButton.a:
+        _sidebarGamepadController.activateSelection();
+        return true;
+      case GamepadButton.x:
+        _sidebarGamepadController.openSelectionAction();
+        return true;
+      default:
+        // Swallow remaining buttons so no stray action leaks to playback.
+        return true;
+    }
   }
 
   /// 手柄按钮松开沿（BUG-3330）：桌面轮询经 [GamepadButtonReleaseIntent]、Android
@@ -10644,10 +10716,14 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
       KeyDownEvent() => _handleVideoGamepadButton(button),
       // BUG-3330：按住类动作要松开沿与重复沿（重复沿只在按住中被吞掉，其余放行）。
       KeyUpEvent() => _handleVideoGamepadButtonRelease(button),
-      KeyRepeatEvent() => _handleHoldSpeedGamepadEdge(
-        HoldSpeedEdge.repeat,
-        button,
-      ),
+      KeyRepeatEvent() =>
+        (!_hasVisiblePopup &&
+                (_subtitleListVisible.value || _liveChatVisible.value) &&
+                _sidebarGamepadController.isAttached &&
+                (button == GamepadButton.dpadUp ||
+                    button == GamepadButton.dpadDown))
+            ? _handleVideoSidebarGamepadButton(button)
+            : _handleHoldSpeedGamepadEdge(HoldSpeedEdge.repeat, button),
       _ => false,
     };
     return handled ? KeyEventResult.handled : KeyEventResult.ignored;
@@ -10891,6 +10967,13 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
         canRequestFocus: false,
         skipTraversal: true,
         onKeyEvent: (FocusNode node, KeyEvent event) {
+          // Route Android/native controller keys exclusively through the gamepad
+          // pipeline BEFORE keyboard shortcut resolution so D-pad events never
+          // leak into volume/seek/dismissPopup while keeping PC keyboard
+          // shortcuts (BUG-2040) completely untouched.
+          if (GamepadButton.fromKeyEvent(event) != null) {
+            return _handleVideoGamepadNativeKey(node, event);
+          }
           if (_handleDiscMenuKey(event)) return KeyEventResult.handled;
           // videoEnterCaret：选词光标激活期，光标键（方向 / Enter / Esc / Tab /
           // [ ] / , .）先于注册表解析被截获——选词是模态操作，裸方向键在这时是移动
@@ -10918,7 +11001,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
           if (_handleVideoKeyboardShortcut(event)) {
             return KeyEventResult.handled;
           }
-          return _handleVideoGamepadNativeKey(node, event);
+          return KeyEventResult.ignored;
         },
         // BUG-880：页面根持续记录全局指针位置（不消费、不影响下层控制条 / 查词手势），供
         // Shift 按下时反查。浮层打开后 barrier 盖住这里收不到 hover，由 [_onDismissBarrierHover]

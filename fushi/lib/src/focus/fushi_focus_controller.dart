@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/scheduler.dart' show SchedulerPhase;
 import 'package:fushi/src/focus/focus_geometry.dart';
+import 'package:fushi/src/focus/fushi_focus_pane.dart';
 import 'package:fushi/src/focus/main_window_focus_gate.dart';
 import 'package:fushi/src/focus/fushi_focus_scroll.dart';
 import 'package:fushi/src/sync/desktop_foreground_guard.dart';
@@ -419,8 +420,13 @@ class FushiFocusController extends ChangeNotifier {
         targets: targets,
       );
     }
-    final _FocusCandidate? target = geometric.target;
-    return target != null && _focusCandidate(target);
+    return _applyGeometricOrShelfMove(
+      active: active,
+      targets: targets,
+      direction: direction,
+      geometric: geometric,
+      focusTarget: _focusCandidate,
+    );
   }
 
   /// 方向引擎的候选集：当前焦点作用域里所有可聚焦叶子，受管目标带上登记信息。
@@ -544,8 +550,14 @@ class FushiFocusController extends ChangeNotifier {
   _FocusCandidate _readOrderHome(List<_FocusCandidate> targets) {
     final List<_FocusCandidate> ordered = _sortedByReadOrder(targets);
     return ordered.firstWhere(
-      (_FocusCandidate candidate) => candidate.autoHome,
-      orElse: () => ordered.first,
+      (_FocusCandidate candidate) =>
+          candidate.autoHome &&
+          FushiFocusPane.roleOf(candidate.context) ==
+              FushiFocusPaneRole.content,
+      orElse: () => ordered.firstWhere(
+        (_FocusCandidate candidate) => candidate.autoHome,
+        orElse: () => ordered.first,
+      ),
     );
   }
 
@@ -791,186 +803,7 @@ class FushiFocusController extends ChangeNotifier {
     _FocusCandidate active,
     List<_FocusCandidate> targets,
     FushiFocusDirection direction,
-  ) {
-    final Rect? activeRect = globalRectOfContext(active.context);
-    if (activeRect == null) return const _GeometricMoveResult.noGeometry();
-    // 面板身份：方向导航优先停留在同一视觉面板。主边界是最近的
-    // FocusTraversalGroup —— home 外壳把侧栏 rail、正文 body、设置各包进独立
-    // 的 group，所以无 Scrollable 的页头按钮与同样无 Scrollable 的 rail 仍判异
-    // 面板（Down/Up 不会从内容/chrome 误入 rail）。同一 group 内再用非空
-    // Scrollable 细分：宽屏设置主从布局里导航栏与详情各是独立 ListView，没有这条
-    // 细分，详情里「设计系统」段控按 Down 会被纵向更近的左侧导航项「阅读」抢走。
-    final ScrollableState? activeScrollable = Scrollable.maybeOf(
-      active.context,
-    );
-    final Element? activeGroup = _nearestTraversalGroup(active.context);
-    final Offset activeCenter = activeRect.center;
-    _FocusCandidate? best;
-    int bestSamePane = -1;
-    int bestClears = -1;
-    int bestBeam = -1;
-    double bestAlong = double.infinity;
-    double bestCross = double.infinity;
-    const double epsilon = 2;
-
-    for (final _FocusCandidate target in targets) {
-      if (identical(target.node, active.node)) continue;
-      final Rect? targetRect = globalRectOfContext(target.context);
-      if (targetRect == null) continue;
-      final bool samePane = _isSamePane(
-        target.context,
-        activeGroup: activeGroup,
-        activeScrollable: activeScrollable,
-      );
-      final Offset targetCenter = targetRect.center;
-      final double dx = targetCenter.dx - activeCenter.dx;
-      final double dy = targetCenter.dy - activeCenter.dy;
-
-      final bool ahead;
-      final double along;
-      final double cross;
-      final bool beam;
-      // `clears`: the candidate lies ENTIRELY past the source along the press
-      // axis (its near edge is at/after the source's far edge). This separates
-      // a genuine next-row/next-column target from one that merely sits beside
-      // the source and is barely past its centre — e.g. on a keyboard, the key
-      // directly BELOW `q` (`a`) overlaps `q` horizontally, so for a RIGHT
-      // press it does NOT clear, while the same-row `w` does. Used as the top
-      // ranking tier below so a barely-ahead, axis-overlapping diagonal never
-      // beats the same-row neighbour.
-      final bool clears;
-      switch (direction) {
-        case FushiFocusDirection.up:
-          ahead = dy < -epsilon;
-          along = -dy;
-          cross = dx.abs();
-          beam = _overlap(
-            activeRect.left,
-            activeRect.right,
-            targetRect.left,
-            targetRect.right,
-          );
-          clears = targetRect.bottom <= activeRect.top + epsilon;
-          break;
-        case FushiFocusDirection.down:
-          ahead = dy > epsilon;
-          along = dy;
-          cross = dx.abs();
-          beam = _overlap(
-            activeRect.left,
-            activeRect.right,
-            targetRect.left,
-            targetRect.right,
-          );
-          clears = targetRect.top >= activeRect.bottom - epsilon;
-          break;
-        case FushiFocusDirection.left:
-          ahead = dx < -epsilon;
-          along = -dx;
-          cross = dy.abs();
-          beam = _overlap(
-            activeRect.top,
-            activeRect.bottom,
-            targetRect.top,
-            targetRect.bottom,
-          );
-          clears = targetRect.right <= activeRect.left + epsilon;
-          break;
-        case FushiFocusDirection.right:
-          ahead = dx > epsilon;
-          along = dx;
-          cross = dy.abs();
-          beam = _overlap(
-            activeRect.top,
-            activeRect.bottom,
-            targetRect.top,
-            targetRect.bottom,
-          );
-          clears = targetRect.left >= activeRect.right - epsilon;
-          break;
-      }
-      if (!ahead) continue;
-
-      final int beamScore = beam ? 1 : 0;
-      final int clearsScore = clears ? 1 : 0;
-      final int samePaneScore = samePane ? 1 : 0;
-      // Ranking, in priority order:
-      //  0. `clears` — a candidate that lies ENTIRELY past the source on the press
-      //     axis (a genuine next-row/next-column neighbour) beats one that merely
-      //     sits diagonally beside the source. This MUST outrank `samePane`:
-      //     pressing Left/Right on a full-width row (e.g. a settings switch) has
-      //     no in-row same-pane neighbour, so its only same-pane "ahead"
-      //     candidates are DIAGONAL (a swatch/segment a row up or down). A real
-      //     directional neighbour in the OTHER pane — the nav rail, directly to
-      //     the side and clearing the source — must win over that diagonal;
-      //     otherwise Left on the switch jumps UP to the 主题 swatch row instead
-      //     of escaping to the nav pane (BUG-015).
-      //  1. `samePane` — among equally-clearing candidates, one in the SAME nearest
-      //     Scrollable (same visual pane) beats a cross-pane one. In the wide
-      //     settings list-detail the nav pane and the detail pane are separate
-      //     ListViews; without this a Down press from a detail control lands on
-      //     the vertically-closer nav item in the OTHER pane (both clear, so this
-      //     tier keeps focus in-pane). Both-null (no Scrollable) counts as same,
-      //     so scrollable-free pages keep the original behaviour.
-      //  2. `along` — the immediately-next row/column wins even if cross-offset.
-      //  3. `beam` — perpendicular overlap breaks an `along` tie.
-      //  4. `cross` — centre offset breaks any remaining tie.
-      final bool better =
-          best == null ||
-          clearsScore > bestClears ||
-          (clearsScore == bestClears &&
-              (samePaneScore > bestSamePane ||
-                  (samePaneScore == bestSamePane &&
-                      (along < bestAlong - epsilon ||
-                          ((along - bestAlong).abs() <= epsilon &&
-                              (beamScore > bestBeam ||
-                                  (beamScore == bestBeam &&
-                                      cross < bestCross)))))));
-      if (better) {
-        best = target;
-        bestSamePane = samePaneScore;
-        bestClears = clearsScore;
-        bestBeam = beamScore;
-        bestAlong = along;
-        bestCross = cross;
-      }
-    }
-    return _GeometricMoveResult(target: best, hasGeometry: true);
-  }
-
-  /// 目标是否与当前项同面板：① 必须同一最近 [FocusTraversalGroup]（不同组即异
-  /// 面板，例如侧栏 rail vs 正文 body——两者都可能没有 Scrollable）；② 同一组内若
-  /// 两者都在非空 Scrollable 且不同，则异面板（宽屏设置主从布局的导航栏与详情两条
-  /// 独立 ListView）；任一方无 Scrollable（页头 chrome）时只看组，让无滚动的 chrome
-  /// 与同组内容算同面板。两者皆无 FTG、皆无 Scrollable 时退化为旧行为（恒同面板，
-  /// 纯展示页/无分栏页该档恒等，与改动前一致）。
-  bool _isSamePane(
-    BuildContext targetContext, {
-    required Element? activeGroup,
-    required ScrollableState? activeScrollable,
-  }) {
-    if (!identical(_nearestTraversalGroup(targetContext), activeGroup)) {
-      return false;
-    }
-    final ScrollableState? targetScrollable = Scrollable.maybeOf(targetContext);
-    if (activeScrollable == null || targetScrollable == null) return true;
-    return identical(targetScrollable, activeScrollable);
-  }
-
-  /// 最近的 [FocusTraversalGroup] 元素（无则 null）——方向导航「面板」身份的主边界。
-  /// 用 Element 标识（跨重建稳定，且一次 move() 内整棵树不会重建）而非 widget 实例。
-  Element? _nearestTraversalGroup(BuildContext context) {
-    if (!_isLiveContext(context)) return null;
-    Element? group;
-    context.visitAncestorElements((Element element) {
-      if (element.widget is FocusTraversalGroup) {
-        group = element;
-        return false;
-      }
-      return true;
-    });
-    return group;
-  }
+  ) => _computeGeometricTarget(active, targets, direction);
 
   bool _moveByReadingOrder({
     required _FocusCandidate active,
@@ -987,10 +820,6 @@ class FushiFocusController extends ChangeNotifier {
       count: ordered.length,
     );
     return _focusCandidate(ordered[nextIndex]);
-  }
-
-  static bool _overlap(double aStart, double aEnd, double bStart, double bEnd) {
-    return math.min(aEnd, bEnd) - math.max(aStart, bStart) > 0;
   }
 
   int _nextIndex({
@@ -1154,4 +983,783 @@ bool _isLiveContext(BuildContext context) {
   if (!context.mounted) return false;
   final RenderObject? renderObject = (context as Element).renderObject;
   return renderObject != null && renderObject.attached;
+}
+
+bool _isCurrentRouteContext(BuildContext context) {
+  if (!_isLiveContext(context)) return false;
+  final ModalRoute<dynamic>? route = ModalRoute.of(context);
+  return route == null || route.isCurrent;
+}
+
+bool _rectsOverlap(double aStart, double aEnd, double bStart, double bEnd) {
+  return math.min(aEnd, bEnd) - math.max(aStart, bStart) > 0;
+}
+
+int _compareCandidateContextsByReadOrder(BuildContext a, BuildContext b) {
+  final Rect? aRect = globalRectOfContext(a);
+  final Rect? bRect = globalRectOfContext(b);
+  if (aRect == null || bRect == null) {
+    if (aRect == null && bRect == null) return 0;
+    return aRect == null ? 1 : -1;
+  }
+  const double epsilon = 2;
+  final double topDelta = aRect.top - bRect.top;
+  if (topDelta.abs() > epsilon) return topDelta.sign.toInt();
+  final double leftDelta = aRect.left - bRect.left;
+  if (leftDelta.abs() > epsilon) return leftDelta.sign.toInt();
+  return 0;
+}
+
+Element? _nearestTraversalGroupElement(BuildContext context) {
+  if (!_isLiveContext(context)) return null;
+  Element? group;
+  context.visitAncestorElements((Element element) {
+    if (element.widget is FocusTraversalGroup) {
+      group = element;
+      return false;
+    }
+    return true;
+  });
+  return group;
+}
+
+ScrollableState? _nearestVerticalScrollable(BuildContext context) {
+  if (!_isLiveContext(context)) return null;
+  ScrollableState? found;
+  context.visitAncestorElements((Element element) {
+    if (element is StatefulElement && element.state is ScrollableState) {
+      final ScrollableState state = element.state as ScrollableState;
+      if (state.widget.axis == Axis.vertical) {
+        found = state;
+        return false;
+      }
+    }
+    return true;
+  });
+  return found;
+}
+
+bool _isSameFocusPane(
+  BuildContext targetContext, {
+  required FushiFocusPaneRole? activePane,
+  required Element? activeGroup,
+  required ScrollableState? activeVerticalScrollable,
+}) {
+  final FushiFocusPaneRole? targetPane = FushiFocusPane.roleOf(targetContext);
+  if (activePane != null || targetPane != null) {
+    if (activePane != targetPane) return false;
+    final ScrollableState? targetVertical = _nearestVerticalScrollable(
+      targetContext,
+    );
+    if (activeVerticalScrollable == null || targetVertical == null) {
+      return true;
+    }
+    if (identical(activeVerticalScrollable, targetVertical)) return true;
+    final Rect? aRect = globalRectOfContext(activeVerticalScrollable.context);
+    final Rect? bRect = globalRectOfContext(targetVertical.context);
+    if (aRect != null &&
+        bRect != null &&
+        !_rectsOverlap(aRect.left, aRect.right, bRect.left, bRect.right)) {
+      return false;
+    }
+    return true;
+  }
+  if (!identical(_nearestTraversalGroupElement(targetContext), activeGroup)) {
+    return false;
+  }
+  final ScrollableState? targetVertical = _nearestVerticalScrollable(
+    targetContext,
+  );
+  if (activeVerticalScrollable == null || targetVertical == null) {
+    return true;
+  }
+  return identical(targetVertical, activeVerticalScrollable);
+}
+
+bool _violatesPaneWall({
+  required FushiFocusPaneRole? activePane,
+  required FushiFocusPaneRole? targetPane,
+  required int activeTopChromeDepth,
+  required int targetTopChromeDepth,
+  required FushiFocusDirection direction,
+}) {
+  if (direction == FushiFocusDirection.up ||
+      direction == FushiFocusDirection.down) {
+    if (activePane == FushiFocusPaneRole.content) {
+      if (targetPane == FushiFocusPaneRole.navRail) return true;
+      if (direction == FushiFocusDirection.down &&
+          targetPane == FushiFocusPaneRole.topChrome) {
+        return true;
+      }
+      if (direction == FushiFocusDirection.up &&
+          targetPane == FushiFocusPaneRole.bottomNav) {
+        return true;
+      }
+    }
+    if (activePane == FushiFocusPaneRole.topChrome) {
+      if (targetPane == FushiFocusPaneRole.navRail) return true;
+      if (direction == FushiFocusDirection.up &&
+          (targetPane == FushiFocusPaneRole.content ||
+              targetPane == FushiFocusPaneRole.bottomNav)) {
+        return true;
+      }
+    }
+    if (activePane == FushiFocusPaneRole.navRail &&
+        targetPane != FushiFocusPaneRole.navRail) {
+      return true;
+    }
+    if (activePane == FushiFocusPaneRole.bottomNav) {
+      if (direction == FushiFocusDirection.down &&
+          targetPane != FushiFocusPaneRole.bottomNav) {
+        return true;
+      }
+      if (direction == FushiFocusDirection.up &&
+          targetPane == FushiFocusPaneRole.navRail) {
+        return true;
+      }
+    }
+  } else {
+    if (activePane == FushiFocusPaneRole.content) {
+      if (targetPane == FushiFocusPaneRole.topChrome ||
+          targetPane == FushiFocusPaneRole.bottomNav) {
+        return true;
+      }
+      if (direction == FushiFocusDirection.right &&
+          targetPane == FushiFocusPaneRole.navRail) {
+        return true;
+      }
+    }
+    if (activePane == FushiFocusPaneRole.topChrome) {
+      if (targetPane == FushiFocusPaneRole.content ||
+          targetPane == FushiFocusPaneRole.bottomNav) {
+        return true;
+      }
+      if (direction == FushiFocusDirection.right &&
+          targetPane == FushiFocusPaneRole.navRail) {
+        return true;
+      }
+      if (targetPane == FushiFocusPaneRole.topChrome &&
+          targetTopChromeDepth != activeTopChromeDepth) {
+        return true;
+      }
+    }
+    if (activePane == FushiFocusPaneRole.navRail &&
+        direction == FushiFocusDirection.left &&
+        targetPane != FushiFocusPaneRole.navRail) {
+      return true;
+    }
+    if (activePane == FushiFocusPaneRole.bottomNav &&
+        targetPane != FushiFocusPaneRole.bottomNav) {
+      return true;
+    }
+  }
+  return false;
+}
+
+_GeometricMoveResult _computeGeometricTarget(
+  _FocusCandidate active,
+  List<_FocusCandidate> targets,
+  FushiFocusDirection direction,
+) {
+  final Rect? activeRect = globalRectOfContext(active.context);
+  if (activeRect == null) return const _GeometricMoveResult.noGeometry();
+  final FushiFocusPaneRole? activePane = FushiFocusPane.roleOf(active.context);
+  final int activeTopChromeDepth = FushiFocusPane.topChromeDepthOf(
+    active.context,
+  );
+  final Element? activeShelfElement = FushiHorizontalFocusShelf.elementOf(
+    active.context,
+  );
+  final ScrollableState? activeVerticalScrollable = _nearestVerticalScrollable(
+    active.context,
+  );
+  final Element? activeGroup = _nearestTraversalGroupElement(active.context);
+  final Offset activeCenter = activeRect.center;
+  _FocusCandidate? best;
+  int bestSamePane = -1;
+  int bestClears = -1;
+  int bestBeam = -1;
+  int bestChromeDepthPref = -1;
+  double bestAlong = double.infinity;
+  double bestCross = double.infinity;
+  const double epsilon = 2;
+
+  for (final _FocusCandidate target in targets) {
+    if (identical(target.node, active.node)) continue;
+    // Prevent diagonal sideways drift into sibling items of the same
+    // horizontal shelf when navigating vertically.
+    if ((direction == FushiFocusDirection.up ||
+            direction == FushiFocusDirection.down) &&
+        activeShelfElement != null &&
+        identical(
+          FushiHorizontalFocusShelf.elementOf(target.context),
+          activeShelfElement,
+        )) {
+      continue;
+    }
+    final Rect? targetRect = globalRectOfContext(target.context);
+    if (targetRect == null) continue;
+    final FushiFocusPaneRole? targetPane = FushiFocusPane.roleOf(
+      target.context,
+    );
+    final int targetTopChromeDepth = FushiFocusPane.topChromeDepthOf(
+      target.context,
+    );
+    if (_violatesPaneWall(
+      activePane: activePane,
+      targetPane: targetPane,
+      activeTopChromeDepth: activeTopChromeDepth,
+      targetTopChromeDepth: targetTopChromeDepth,
+      direction: direction,
+    )) {
+      continue;
+    }
+
+    final Offset targetCenter = targetRect.center;
+    final double dx = targetCenter.dx - activeCenter.dx;
+    final double dy = targetCenter.dy - activeCenter.dy;
+
+    bool ahead;
+    double along;
+    double cross;
+    bool beam;
+    bool clears;
+    switch (direction) {
+      case FushiFocusDirection.up:
+        ahead = dy < -epsilon;
+        along = -dy;
+        cross = dx.abs();
+        beam = _rectsOverlap(
+          activeRect.left,
+          activeRect.right,
+          targetRect.left,
+          targetRect.right,
+        );
+        clears = targetRect.bottom <= activeRect.top + epsilon;
+        break;
+      case FushiFocusDirection.down:
+        ahead = dy > epsilon;
+        along = dy;
+        cross = dx.abs();
+        beam = _rectsOverlap(
+          activeRect.left,
+          activeRect.right,
+          targetRect.left,
+          targetRect.right,
+        );
+        clears = targetRect.top >= activeRect.bottom - epsilon;
+        break;
+      case FushiFocusDirection.left:
+        ahead = dx < -epsilon;
+        along = -dx;
+        cross = dy.abs();
+        beam = _rectsOverlap(
+          activeRect.top,
+          activeRect.bottom,
+          targetRect.top,
+          targetRect.bottom,
+        );
+        clears = targetRect.right <= activeRect.left + epsilon;
+        break;
+      case FushiFocusDirection.right:
+        ahead = dx > epsilon;
+        along = dx;
+        cross = dy.abs();
+        beam = _rectsOverlap(
+          activeRect.top,
+          activeRect.bottom,
+          targetRect.top,
+          targetRect.bottom,
+        );
+        clears = targetRect.left >= activeRect.right - epsilon;
+        break;
+    }
+
+    // Handle stacked topChrome rows that momentarily overlap in Y while
+    // animating down from hidden state.
+    if (activePane == FushiFocusPaneRole.topChrome &&
+        targetPane == FushiFocusPaneRole.topChrome &&
+        direction == FushiFocusDirection.up &&
+        targetTopChromeDepth < activeTopChromeDepth) {
+      ahead = true;
+      clears = true;
+      along = (activeTopChromeDepth - targetTopChromeDepth) * 40.0;
+    } else if (activePane == FushiFocusPaneRole.topChrome &&
+        targetPane == FushiFocusPaneRole.topChrome &&
+        direction == FushiFocusDirection.down &&
+        targetTopChromeDepth > activeTopChromeDepth) {
+      ahead = true;
+      clears = true;
+      along = (targetTopChromeDepth - activeTopChromeDepth) * 40.0;
+    }
+
+    if (!ahead) continue;
+
+    final bool samePane = _isSameFocusPane(
+      target.context,
+      activePane: activePane,
+      activeGroup: activeGroup,
+      activeVerticalScrollable: activeVerticalScrollable,
+    );
+
+    final int samePaneScore = samePane ? 1 : 0;
+    final int clearsScore = clears ? 1 : 0;
+    final int beamScore = beam ? 1 : 0;
+    // When climbing up from content into stacked topChrome, prefer the
+    // innermost/bottommost bar (highest depth) even if both were hidden at
+    // similar off-screen Y coordinates.
+    final int chromeDepthPref =
+        (activePane == FushiFocusPaneRole.content &&
+            targetPane == FushiFocusPaneRole.topChrome &&
+            direction == FushiFocusDirection.up)
+        ? targetTopChromeDepth
+        : 0;
+    final bool isHorizontal =
+        direction == FushiFocusDirection.left ||
+        direction == FushiFocusDirection.right;
+    final bool better;
+    if (best == null) {
+      better = true;
+    } else if (isHorizontal) {
+      // Horizontal: clears -> same-row beam (prevents diagonal jump to other
+      // rows while allowing leftmost edge to cross into navRail) -> samePane
+      // -> along -> cross.
+      better =
+          clearsScore > bestClears ||
+          (clearsScore == bestClears &&
+              (beamScore > bestBeam ||
+                  (beamScore == bestBeam &&
+                      (samePaneScore > bestSamePane ||
+                          (samePaneScore == bestSamePane &&
+                              (along < bestAlong - epsilon ||
+                                  ((along - bestAlong).abs() <= epsilon &&
+                                      cross < bestCross)))))));
+    } else {
+      // Vertical: samePane -> clears -> innermost topChrome row when crossing
+      // up from content -> raw vertical distance (immediately-next row is
+      // never skipped) -> beam -> cross.
+      better =
+          samePaneScore > bestSamePane ||
+          (samePaneScore == bestSamePane &&
+              (clearsScore > bestClears ||
+                  (clearsScore == bestClears &&
+                      (chromeDepthPref > bestChromeDepthPref ||
+                          (chromeDepthPref == bestChromeDepthPref &&
+                              (along < bestAlong - epsilon ||
+                                  ((along - bestAlong).abs() <= epsilon &&
+                                      (beamScore > bestBeam ||
+                                          (beamScore == bestBeam &&
+                                              cross < bestCross)))))))));
+    }
+    if (better) {
+      best = target;
+      bestSamePane = samePaneScore;
+      bestClears = clearsScore;
+      bestBeam = beamScore;
+      bestChromeDepthPref = chromeDepthPref;
+      bestAlong = along;
+      bestCross = cross;
+    }
+  }
+  return _GeometricMoveResult(target: best, hasGeometry: true);
+}
+
+bool _applyGeometricOrShelfMove({
+  required _FocusCandidate active,
+  required List<_FocusCandidate> targets,
+  required FushiFocusDirection direction,
+  required _GeometricMoveResult geometric,
+  required bool Function(_FocusCandidate target) focusTarget,
+}) {
+  final Element? shelfElement = FushiHorizontalFocusShelf.elementOf(
+    active.context,
+  );
+  if (shelfElement != null &&
+      (direction == FushiFocusDirection.left ||
+          direction == FushiFocusDirection.right)) {
+    return _moveInHorizontalShelf(
+      active: active,
+      allTargets: targets,
+      shelfElement: shelfElement,
+      direction: direction,
+      focusTarget: focusTarget,
+    );
+  }
+
+  final FushiFocusPaneRole? activePane = FushiFocusPane.roleOf(active.context);
+  final _FocusCandidate? target = geometric.target;
+  final FushiFocusPaneRole? targetPane = target == null
+      ? null
+      : FushiFocusPane.roleOf(target.context);
+
+  // Micro-blindagem #1: when climbing Up from content and no content candidate
+  // exists above, first pre-scroll if recycled vertical content sits above,
+  // otherwise synchronously reveal hidden topChrome and focus it cleanly.
+  if (activePane == FushiFocusPaneRole.content &&
+      direction == FushiFocusDirection.up &&
+      (target == null || targetPane == FushiFocusPaneRole.topChrome)) {
+    final ScrollableState? vertical = Scrollable.maybeOf(
+      active.context,
+      axis: Axis.vertical,
+    );
+    final ScrollPosition? vPos = vertical?.position;
+    if (vPos != null &&
+        vPos.hasPixels &&
+        vPos.hasContentDimensions &&
+        vPos.pixels > vPos.minScrollExtent + 200.0) {
+      final double step = vPos.viewportDimension * 0.5;
+      final double nextPixels = (vPos.pixels - step).clamp(
+        vPos.minScrollExtent,
+        vPos.maxScrollExtent,
+      );
+      if ((vPos.pixels - nextPixels).abs() >= 0.5) {
+        vPos.jumpTo(nextPixels);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!_isLiveContext(active.context)) return;
+          final FocusScopeNode? scope =
+              active.node.enclosingScope ?? _topRouteFocusScope();
+          if (scope == null) return;
+          final List<_FocusCandidate> refreshed = _collectNativeScopeCandidates(
+            scope,
+            alwaysInclude: active.node,
+          );
+          final _GeometricMoveResult retry = _computeGeometricTarget(
+            active,
+            refreshed,
+            FushiFocusDirection.up,
+          );
+          final _FocusCandidate? next = retry.target;
+          if (next != null &&
+              FushiFocusPane.roleOf(next.context) !=
+                  FushiFocusPaneRole.topChrome) {
+            focusTarget(next);
+          } else if (next != null) {
+            FushiChromeOcclusionScope.revealTopChromeOf(active.context);
+            FushiFocusPane.revealChromeOf(next.context);
+            FushiFocusScroll.scrollVerticalToStartIfScrolled(active.context);
+            focusTarget(next);
+          } else if (target != null && _isLiveContext(target.context)) {
+            FushiChromeOcclusionScope.revealTopChromeOf(active.context);
+            FushiFocusPane.revealChromeOf(target.context);
+            FushiFocusScroll.scrollVerticalToStartIfScrolled(active.context);
+            focusTarget(target);
+          }
+        });
+        return true;
+      }
+    }
+    if (target != null && targetPane == FushiFocusPaneRole.topChrome) {
+      FushiChromeOcclusionScope.revealTopChromeOf(active.context);
+      FushiFocusPane.revealChromeOf(target.context);
+      FushiFocusScroll.scrollVerticalToStartIfScrolled(active.context);
+      return focusTarget(target);
+    }
+  }
+
+  if (target == null) return false;
+  if (targetPane == FushiFocusPaneRole.topChrome) {
+    FushiFocusPane.revealChromeOf(target.context);
+  }
+  return focusTarget(target);
+}
+
+bool _moveInHorizontalShelf({
+  required _FocusCandidate active,
+  required List<_FocusCandidate> allTargets,
+  required Element shelfElement,
+  required FushiFocusDirection direction,
+  required bool Function(_FocusCandidate target) focusTarget,
+}) {
+  final bool towardEnd = direction == FushiFocusDirection.right;
+  final FushiHorizontalFocusShelf shelf =
+      shelfElement.widget as FushiHorizontalFocusShelf;
+  final List<_FocusCandidate> shelfCandidates = allTargets
+      .where(
+        (_FocusCandidate c) =>
+            !identical(c.node, active.node) &&
+            identical(
+              FushiHorizontalFocusShelf.elementOf(c.context),
+              shelfElement,
+            ),
+      )
+      .toList(growable: false);
+  final int? activeIdx = FushiHorizontalFocusShelfItem.indexOf(active.context);
+
+  _FocusCandidate? pickMountedNeighbor(
+    List<_FocusCandidate> candidates,
+    int? fromIndex,
+  ) {
+    if (fromIndex != null) {
+      final int wanted = fromIndex + (towardEnd ? 1 : -1);
+      for (final _FocusCandidate c in candidates) {
+        if (FushiHorizontalFocusShelfItem.indexOf(c.context) == wanted) {
+          return c;
+        }
+      }
+      _FocusCandidate? nearest;
+      int? nearestIdx;
+      for (final _FocusCandidate c in candidates) {
+        final int? idx = FushiHorizontalFocusShelfItem.indexOf(c.context);
+        if (idx == null) continue;
+        if (towardEnd ? idx > fromIndex : idx < fromIndex) {
+          if (nearestIdx == null ||
+              (towardEnd ? idx < nearestIdx : idx > nearestIdx)) {
+            nearest = c;
+            nearestIdx = idx;
+          }
+        }
+      }
+      return nearest;
+    }
+    return _computeGeometricTarget(active, candidates, direction).target;
+  }
+
+  final _FocusCandidate? direct = pickMountedNeighbor(
+    shelfCandidates,
+    activeIdx,
+  );
+  if (direct != null) {
+    return focusTarget(direct);
+  }
+
+  // Try lazy horizontal pre-scroll if unmaterialized items remain.
+  final ScrollPosition? hPos =
+      (shelf.controller != null && shelf.controller!.positions.length == 1)
+      ? shelf.controller!.position
+      : Scrollable.maybeOf(active.context, axis: Axis.horizontal)?.position;
+  final bool moreByCount = towardEnd
+      ? (shelf.itemCount != null &&
+            activeIdx != null &&
+            activeIdx + 1 < shelf.itemCount!)
+      : (activeIdx != null && activeIdx > 0);
+  final bool moreByScroll =
+      hPos != null &&
+      FushiFocusScroll.canScrollToward(hPos, towardEnd: towardEnd);
+  if ((moreByCount || moreByScroll) &&
+      hPos != null &&
+      hPos.hasPixels &&
+      hPos.hasContentDimensions) {
+    final double step = shelf.itemExtent ?? (hPos.viewportDimension * 0.45);
+    final double targetPixels = (hPos.pixels + (towardEnd ? step : -step))
+        .clamp(hPos.minScrollExtent, hPos.maxScrollExtent);
+    if ((targetPixels - hPos.pixels).abs() >= 0.5) {
+      hPos.jumpTo(targetPixels);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!shelfElement.mounted) return;
+        final FocusScopeNode? scope =
+            active.node.enclosingScope ?? _topRouteFocusScope();
+        if (scope == null) return;
+        final List<_FocusCandidate> refreshed =
+            _collectNativeScopeCandidates(scope, alwaysInclude: active.node)
+                .where(
+                  (_FocusCandidate c) =>
+                      !identical(c.node, active.node) &&
+                      identical(
+                        FushiHorizontalFocusShelf.elementOf(c.context),
+                        shelfElement,
+                      ),
+                )
+                .toList(growable: false);
+        final _FocusCandidate? loaded = pickMountedNeighbor(
+          refreshed,
+          activeIdx,
+        );
+        if (loaded != null) {
+          focusTarget(loaded);
+        }
+      });
+      return true;
+    }
+  }
+
+  // Leftmost edge: allow crossing to navRail only when enabled.
+  if (!towardEnd && shelf.allowLeftExitToNavRail) {
+    final List<_FocusCandidate> railTargets = allTargets
+        .where(
+          (_FocusCandidate c) =>
+              FushiFocusPane.roleOf(c.context) == FushiFocusPaneRole.navRail,
+        )
+        .toList(growable: false);
+    if (railTargets.isNotEmpty) {
+      final _FocusCandidate? rail = _computeGeometricTarget(
+        active,
+        railTargets,
+        FushiFocusDirection.left,
+      ).target;
+      if (rail != null) return focusTarget(rail);
+    }
+  }
+  return false;
+}
+
+FocusScopeNode? _topRouteFocusScope() {
+  final Map<ModalRoute<dynamic>, FocusScopeNode> firstScopeOfRoute =
+      <ModalRoute<dynamic>, FocusScopeNode>{};
+  ModalRoute<dynamic>? lastRoute;
+  for (final FocusNode node in FocusManager.instance.rootScope.descendants) {
+    if (node is! FocusScopeNode) continue;
+    final BuildContext? context = node.context;
+    if (context == null || !_isCurrentRouteContext(context)) continue;
+    final ModalRoute<dynamic>? route = ModalRoute.of(context);
+    if (route == null || !route.isCurrent) continue;
+    firstScopeOfRoute.putIfAbsent(route, () => node);
+    lastRoute = route;
+  }
+  return lastRoute == null ? null : firstScopeOfRoute[lastRoute];
+}
+
+List<_FocusCandidate> _collectNativeScopeCandidates(
+  FocusScopeNode scope, {
+  FocusNode? alwaysInclude,
+}) {
+  final List<_FocusCandidate> raw = <_FocusCandidate>[];
+  for (final FocusNode node in scope.descendants) {
+    if (node is FocusScopeNode) continue;
+    if (!node.canRequestFocus || node.skipTraversal) continue;
+    final BuildContext? context = node.context;
+    if (context == null || !_isCurrentRouteContext(context)) continue;
+    bool traversable = true;
+    for (final FocusNode ancestor in node.ancestors) {
+      if (identical(ancestor, scope)) break;
+      if (!ancestor.descendantsAreTraversable) {
+        traversable = false;
+        break;
+      }
+    }
+    if (!traversable) continue;
+    final Rect? rect = globalRectOfContext(context);
+    if (rect == null || rect.isEmpty) continue;
+    raw.add(_FocusCandidate(node: node, context: context));
+  }
+  final Set<FocusNode> containers = <FocusNode>{};
+  for (final _FocusCandidate candidate in raw) {
+    for (final FocusNode ancestor in candidate.node.ancestors) {
+      if (identical(ancestor, scope)) break;
+      containers.add(ancestor);
+    }
+  }
+  if (containers.isEmpty) return raw;
+  return raw
+      .where(
+        (_FocusCandidate candidate) =>
+            identical(candidate.node, alwaysInclude) ||
+            !containers.contains(candidate.node),
+      )
+      .toList(growable: false);
+}
+
+void _scheduleNativeFocusReveal(BuildContext context, FocusNode node) {
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (_isLiveContext(context) && node.hasFocus) {
+      FushiFocusScroll.ensureVisible(context);
+    }
+  });
+}
+
+/// Moves focus geometrically across native focusables using the same
+/// [FushiFocusPane] console walls and pane locality rules as
+/// [FushiFocusController], even when `experimentalFocusNavigationEnabled` is
+/// disabled (the default install).
+bool moveNativeDirectionalFocus(
+  BuildContext context,
+  TraversalDirection direction, {
+  required bool allowBootstrap,
+  required bool allowReadingOrderFallback,
+}) {
+  final FocusNode? primary = FocusManager.instance.primaryFocus;
+  final FocusNode? origin =
+      (primary != null &&
+          primary is! FocusScopeNode &&
+          primary.canRequestFocus &&
+          !primary.skipTraversal &&
+          primary.context != null &&
+          _isCurrentRouteContext(primary.context!))
+      ? primary
+      : null;
+
+  FocusScopeNode? scope;
+  if (origin != null) {
+    scope = origin.enclosingScope;
+  } else if (primary is FocusScopeNode &&
+      !identical(primary, FocusManager.instance.rootScope) &&
+      primary.context != null &&
+      _isCurrentRouteContext(primary.context!)) {
+    scope = primary;
+  } else {
+    scope = _topRouteFocusScope();
+  }
+  if (scope == null ||
+      identical(scope, FocusManager.instance.rootScope) ||
+      scope.context == null ||
+      !_isCurrentRouteContext(scope.context!)) {
+    scope = _topRouteFocusScope();
+  }
+  if (scope == null) return false;
+
+  final List<_FocusCandidate> candidates = _collectNativeScopeCandidates(
+    scope,
+    alwaysInclude: origin,
+  );
+  if (origin == null) {
+    if (!allowBootstrap) return false;
+    if (candidates.isEmpty) {
+      return allowReadingOrderFallback && scope.nextFocus();
+    }
+    final List<_FocusCandidate> ordered = List<_FocusCandidate>.of(candidates)
+      ..sort(
+        (_FocusCandidate a, _FocusCandidate b) =>
+            _compareCandidateContextsByReadOrder(a.context, b.context),
+      );
+    final _FocusCandidate landing = ordered.firstWhere(
+      (_FocusCandidate c) =>
+          FushiFocusPane.roleOf(c.context) == FushiFocusPaneRole.content,
+      orElse: () => ordered.first,
+    );
+    landing.node.requestFocus();
+    _scheduleNativeFocusReveal(landing.context, landing.node);
+    return true;
+  }
+
+  final BuildContext originContext = origin.context!;
+  final _FocusCandidate active = _FocusCandidate(
+    node: origin,
+    context: originContext,
+  );
+  final FushiFocusDirection focusDirection = fushiFocusDirectionFromTraversal(
+    direction,
+  );
+  final _GeometricMoveResult geometric = _computeGeometricTarget(
+    active,
+    candidates,
+    focusDirection,
+  );
+  bool focusNativeTarget(_FocusCandidate target) {
+    target.node.requestFocus();
+    if (FushiFocusPane.roleOf(target.context) != FushiFocusPaneRole.topChrome) {
+      _scheduleNativeFocusReveal(target.context, target.node);
+    }
+    return true;
+  }
+
+  final bool moved = _applyGeometricOrShelfMove(
+    active: active,
+    targets: candidates,
+    direction: focusDirection,
+    geometric: geometric,
+    focusTarget: focusNativeTarget,
+  );
+  if (moved) return true;
+  if (FushiFocusPane.roleOf(originContext) != null ||
+      FushiHorizontalFocusShelf.elementOf(originContext) != null) {
+    return false;
+  }
+  if (!allowReadingOrderFallback) return false;
+  switch (direction) {
+    case TraversalDirection.down:
+    case TraversalDirection.right:
+      return origin.nextFocus();
+    case TraversalDirection.up:
+    case TraversalDirection.left:
+      return origin.previousFocus();
+  }
 }

@@ -3771,6 +3771,9 @@ class _FushiReaderAppState extends ConsumerState<FushiReaderApp>
                             openPendingCards: () => openPendingMinesPage(
                               appModel.navigatorKey.currentState,
                             ),
+                            onHardwareRouteTransition: appModel
+                                .gamepadService
+                                .preserveHighlightForNextScreenSwitch,
 
                             // BUG-1349（第二处根因）：焦点导航层（FushiFocusRoot 的
                             // fallbackNode）必须在全局导航层**之内**。键事件沿焦点树
@@ -4017,6 +4020,6 @@ class _FushiReaderAppState extends ConsumerState<FushiReaderApp>
 Widget _wrapFocusNavigation({required bool enabled, required Widget child}) {
   return FushiFocusRoot(
     enabled: enabled,
-    child: FushiFocusRing(enabled: enabled, child: child),
+    child: FushiFocusRing(enabled: true, child: child),
   );
 }

@@ -590,6 +590,7 @@ class GamepadService {
         ShortcutAction.globalBack) {
       // BUG-2953：查词浮层自带导航层里开着菜单时只关菜单（菜单不在根栈上）。
       if (LookupOverlayNavigator.popActiveMenu()) return;
+      preserveHighlightForNextScreenSwitch();
       navigatorKey.currentState?.maybePop();
       return;
     }
@@ -611,6 +612,7 @@ class GamepadService {
       return;
     }
     if (focusAction == ShortcutAction.focusActivate) {
+      preserveHighlightForNextScreenSwitch();
       Actions.maybeInvoke<ActivateIntent>(ctx, const ActivateIntent());
       return;
     }
@@ -619,6 +621,7 @@ class GamepadService {
     // 按物理方向移焦——用户把 dpad 改绑走 / 清空也不会让手柄整个失去导航能力。
     switch (button) {
       case GamepadButton.a:
+        preserveHighlightForNextScreenSwitch();
         Actions.maybeInvoke<ActivateIntent>(ctx, const ActivateIntent());
         return;
       case GamepadButton.dpadUp:
@@ -749,9 +752,43 @@ class GamepadService {
   // pointer route + a key handler are installed (on ALL platforms incl. Android,
   // TODO-939): clicking/tapping/swiping should NOT leave a focus ring behind
   // ("点击正常使用不需要焦点"), while keyboard / gamepad navigation should.
+  bool _lastInputWasPointer = true;
+  bool _preserveHighlightOnce = false;
+
+  /// True when the most recent user interaction came from a pointer (touch,
+  /// mouse, trackpad). Reset to `false` on gamepad or focus-navigation keys.
+  bool get lastInputWasPointer => _lastInputWasPointer;
+
   void _setHighlightForHardwareNav() {
+    _lastInputWasPointer = false;
     FocusManager.instance.highlightStrategy =
         FocusHighlightStrategy.alwaysTraditional;
+  }
+
+  /// Preserves `alwaysTraditional` across one imminent route/tab transition
+  /// initiated by gamepad/hardware navigation (e.g. A opening details, B
+  /// popping back, LT/RT switching tabs). Auto-clears at end of frame so
+  /// subsequent touch/mouse or programmatic transitions always reset to
+  /// `alwaysTouch` (BUG-398).
+  void preserveHighlightForNextScreenSwitch() {
+    _preserveHighlightOnce = true;
+    _setHighlightForHardwareNav();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _preserveHighlightOnce = false;
+    });
+  }
+
+  /// Wired into [AppModel.focusHighlightObserver]. Resets to `alwaysTouch`
+  /// for all touch/mouse/programmatic transitions (BUG-398), and preserves
+  /// `alwaysTraditional` ONLY when [preserveHighlightForNextScreenSwitch]
+  /// was armed on the initiating hardware event.
+  void handleRouteTransitionHighlight() {
+    if (_preserveHighlightOnce) {
+      _preserveHighlightOnce = false;
+      _setHighlightForHardwareNav();
+      return;
+    }
+    resetHighlightForScreenSwitch();
   }
 
   /// 手柄按键 / 摇杆 / 长按进入 app 派发：点亮焦点环并发出 [gamepadInputActivity]。
@@ -767,6 +804,7 @@ class GamepadService {
         event is PointerHoverEvent ||
         event is PointerMoveEvent ||
         event is PointerPanZoomStartEvent) {
+      _lastInputWasPointer = true;
       // TODO-1113 P3: when focus navigation is enabled, a mouse DOWN carries
       // directional focus to the clicked target (FushiFocusTarget), so the ring
       // must stay lit on that press to show where focus landed. Hover/move/pan
@@ -796,6 +834,16 @@ class GamepadService {
       : KeyEventResult.ignored;
 
   bool _onKey(KeyEvent event) {
+    if ((event is KeyDownEvent || event is KeyRepeatEvent) &&
+        GamepadButton.fromKeyEvent(event) != null) {
+      _lastInputWasPointer = false;
+    } else if (event is KeyDownEvent &&
+        (event.logicalKey == LogicalKeyboardKey.enter ||
+            event.logicalKey == LogicalKeyboardKey.numpadEnter ||
+            event.logicalKey == LogicalKeyboardKey.space) &&
+        FocusManager.instance.highlightMode == FocusHighlightMode.traditional) {
+      _lastInputWasPointer = false;
+    }
     // Only ACTUAL focus navigation (arrow keys / Tab) should light the ring.
     // Typing a letter, Esc, a shortcut, or any release edge previously flipped
     // the strategy to alwaysTraditional, leaving a residual ring on the default
@@ -1016,9 +1064,10 @@ bool gamepadMoveFocusInDirection(
     return false;
   }
 
-  return _movePrimaryFocusInDirection(
+  return moveNativeDirectionalFocus(
     context,
     direction,
+    allowBootstrap: true,
     allowReadingOrderFallback: true,
   );
 }
@@ -1051,8 +1100,12 @@ bool arrowKeyClaimedByFocus(
   if (controller != null && controller.hasFocusableTargets) {
     return gamepadMoveFocusInDirection(context, direction);
   }
-  final FocusNode? origin = directionalFocusOrigin();
-  return origin != null && origin.focusInDirection(direction);
+  return moveNativeDirectionalFocus(
+    context,
+    direction,
+    allowBootstrap: false,
+    allowReadingOrderFallback: false,
+  );
 }
 
 /// 当前主焦点若是一个能作为方向移焦起点的真实控件就返回它；null、scope、不可
@@ -1067,31 +1120,6 @@ FocusNode? directionalFocusOrigin() {
     return null;
   }
   return primary;
-}
-
-bool _movePrimaryFocusInDirection(
-  BuildContext context,
-  TraversalDirection direction, {
-  required bool allowReadingOrderFallback,
-}) {
-  // Bootstrap when nothing is usefully focused: null, a scope, a non-focusable
-  // node, or a skip-traversal wrapper (e.g. a full-page key-event sink — moving
-  // "in a direction" from its whole-screen rect is meaningless, so jump to the
-  // first real control instead).
-  final FocusNode? primary = directionalFocusOrigin();
-  if (primary == null) {
-    return allowReadingOrderFallback && FocusScope.of(context).nextFocus();
-  }
-  if (primary.focusInDirection(direction)) return true;
-  if (!allowReadingOrderFallback) return false;
-  switch (direction) {
-    case TraversalDirection.down:
-    case TraversalDirection.right:
-      return primary.nextFocus();
-    case TraversalDirection.up:
-    case TraversalDirection.left:
-      return primary.previousFocus();
-  }
 }
 
 /// Pure, platform-free normalization of controller frames into Fushi

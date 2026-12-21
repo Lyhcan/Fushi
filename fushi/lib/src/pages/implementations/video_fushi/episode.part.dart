@@ -858,18 +858,21 @@ extension _VideoEpisode on _VideoFushiPageState {
                   restoreFocus: () =>
                       _focusOwnership.reclaim(FocusReclaimCause.overlayClosed),
                   child: VideoM3ePanelTheme(
-                    child: VideoEpisodePanel(
+                    child: KeyedSubtree(
                       key: const ValueKey<String>('video-episode-panel'),
-                      episodes: _episodePanelEntries(),
-                      currentIndex: _currentEpisode,
-                      onTapEpisode: _handleEpisodeListTap,
-                      onClose: _closeEpisodeList,
-                      colorScheme: cs,
-                      title: t.video_episode_list,
-                      emptyHint: t.video_episode_list_empty,
-                      seasonLabelOf: _episodeSeasonLabel,
-                      fontSize: _episodePanelFontSize,
-                      visible: visible,
+                      child: VideoEpisodePanel(
+                        key: _episodePanelKey,
+                        episodes: _episodePanelEntries(),
+                        currentIndex: _currentEpisode,
+                        onTapEpisode: _handleEpisodeListTap,
+                        onClose: _closeEpisodeList,
+                        colorScheme: cs,
+                        title: t.video_episode_list,
+                        emptyHint: t.video_episode_list_empty,
+                        seasonLabelOf: _episodeSeasonLabel,
+                        fontSize: _episodePanelFontSize,
+                        visible: visible,
+                      ),
                     ),
                   ),
                 ),

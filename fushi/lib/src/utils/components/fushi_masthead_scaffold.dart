@@ -22,6 +22,8 @@ import 'dart:ui' show lerpDouble;
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
 
+import 'package:fushi/src/focus/focus_geometry.dart';
+import 'package:fushi/src/focus/fushi_focus_pane.dart';
 import 'package:fushi/src/focus/page_scroll_registry.dart';
 import 'package:fushi/src/utils/adaptive/adaptive_platform.dart'
     show isGlassDesign;
@@ -840,6 +842,16 @@ class _FushiMastheadFrameState extends State<FushiMastheadFrame> {
         : _buildAppleLargeTitle(context, media, bar, body, band);
   }
 
+  final GlobalKey _m3eBackdropKey = GlobalKey(
+    debugLabel: 'fushi-masthead-m3e-backdrop',
+  );
+  final GlobalKey _appleBarKey = GlobalKey(
+    debugLabel: 'fushi-masthead-apple-bar',
+  );
+  final GlobalKey _appleBottomKey = GlobalKey(
+    debugLabel: 'fushi-masthead-apple-bottom',
+  );
+
   /// [FushiMastheadFrame.titleInBody]：正文（自带大标题 / hero）铺到透明栏底下，
   /// 栏浮在上面；滚动后栏区垫 soft scroll edge。
   Widget _buildAppleTitleInBody(
@@ -859,7 +871,14 @@ class _FushiMastheadFrameState extends State<FushiMastheadFrame> {
               padding: media.padding.copyWith(top: barBottom),
               viewPadding: media.viewPadding.copyWith(top: barBottom),
             ),
-            child: body,
+            child: FushiChromeOcclusionScope(
+              topOcclusionGlobalY: () {
+                final BuildContext? ctx = _appleBarKey.currentContext;
+                if (ctx == null) return null;
+                return globalRectOfContext(ctx)?.bottom;
+              },
+              child: body,
+            ),
           ),
         ),
         Positioned(
@@ -889,7 +908,15 @@ class _FushiMastheadFrameState extends State<FushiMastheadFrame> {
             ),
           ),
         ),
-        Positioned(top: statusTop, left: 0, right: 0, child: bar),
+        Positioned(
+          top: statusTop,
+          left: 0,
+          right: 0,
+          child: FushiFocusPane(
+            role: FushiFocusPaneRole.topChrome,
+            child: KeyedSubtree(key: _appleBarKey, child: bar),
+          ),
+        ),
       ],
     );
   }
@@ -978,13 +1005,20 @@ class _FushiMastheadFrameState extends State<FushiMastheadFrame> {
           );
     final Widget? below = bottom == null
         ? null
-        : Padding(
-            padding: EdgeInsets.fromLTRB(side, 0, side, 8),
-            child: Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: FushiMastheadScope(
-                role: FushiMastheadRole.secondary,
-                child: bottom,
+        : FushiFocusPane(
+            role: FushiFocusPaneRole.topChrome,
+            topChromeDepth: 1,
+            child: KeyedSubtree(
+              key: _appleBottomKey,
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(side, 0, side, 8),
+                child: Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: FushiMastheadScope(
+                    role: FushiMastheadRole.secondary,
+                    child: bottom,
+                  ),
+                ),
               ),
             ),
           );
@@ -1003,6 +1037,25 @@ class _FushiMastheadFrameState extends State<FushiMastheadFrame> {
               final double inset = constraints is _MastheadBodyConstraints
                   ? constraints.topInset
                   : 0;
+              final Widget bodyChild = extend
+                  ? FushiChromeOcclusionScope(
+                      topOcclusionGlobalY: () {
+                        final BuildContext? bottomCtx =
+                            _appleBottomKey.currentContext;
+                        final BuildContext? barCtx =
+                            _appleBarKey.currentContext;
+                        final double? b = bottomCtx == null
+                            ? null
+                            : globalRectOfContext(bottomCtx)?.bottom;
+                        final double? t = barCtx == null
+                            ? null
+                            : globalRectOfContext(barCtx)?.bottom;
+                        if (b != null && t != null) return math.max(b, t);
+                        return b ?? t;
+                      },
+                      child: body,
+                    )
+                  : body;
               return SizedBox.fromSize(
                 size: constraints.biggest,
                 child: MediaQuery(
@@ -1010,7 +1063,7 @@ class _FushiMastheadFrameState extends State<FushiMastheadFrame> {
                     padding: media.padding.copyWith(top: inset),
                     viewPadding: media.viewPadding.copyWith(top: inset),
                   ),
-                  child: body,
+                  child: bodyChild,
                 ),
               );
             },
@@ -1048,7 +1101,15 @@ class _FushiMastheadFrameState extends State<FushiMastheadFrame> {
       child: Stack(
         children: <Widget>[
           Positioned.fill(child: content),
-          Positioned(top: statusTop, left: 0, right: 0, child: bar),
+          Positioned(
+            top: statusTop,
+            left: 0,
+            right: 0,
+            child: FushiFocusPane(
+              role: FushiFocusPaneRole.topChrome,
+              child: KeyedSubtree(key: _appleBarKey, child: bar),
+            ),
+          ),
         ],
       ),
     );
@@ -1112,7 +1173,17 @@ class _FushiMastheadFrameState extends State<FushiMastheadFrame> {
                       padding: media.padding.copyWith(top: inset),
                       viewPadding: media.viewPadding.copyWith(top: inset),
                     ),
-                    child: body,
+                    child: extend
+                        ? FushiChromeOcclusionScope(
+                            topOcclusionGlobalY: () {
+                              final BuildContext? ctx =
+                                  _m3eBackdropKey.currentContext;
+                              if (ctx == null) return null;
+                              return globalRectOfContext(ctx)?.bottom;
+                            },
+                            child: body,
+                          )
+                        : body,
                   ),
                 );
               },
@@ -1120,53 +1191,60 @@ class _FushiMastheadFrameState extends State<FushiMastheadFrame> {
           ),
           LayoutId(
             id: _MastheadSlot.backdrop,
-            child: IgnorePointer(
-              child: LayoutBuilder(
-                builder: (BuildContext context, BoxConstraints constraints) =>
-                    ValueListenableBuilder<double>(
-                      valueListenable: _offset,
-                      builder:
-                          (BuildContext context, double offset, Widget? _) {
-                            final double p = extend
-                                ? _progress(context, offset)
-                                : 0;
-                            final double height = constraints.maxHeight;
-                            return Stack(
-                              fit: StackFit.expand,
-                              children: <Widget>[
-                                if (extra != null) extra(context, height, p),
-                                // 底板高度由版面给（紧约束），这里不另给数。
-                                FushiMastheadPanel(
-                                  height: double.infinity,
-                                  progress: p,
-                                ),
-                              ],
-                            );
-                          },
-                    ),
+            child: KeyedSubtree(
+              key: _m3eBackdropKey,
+              child: IgnorePointer(
+                child: LayoutBuilder(
+                  builder: (BuildContext context, BoxConstraints constraints) =>
+                      ValueListenableBuilder<double>(
+                        valueListenable: _offset,
+                        builder:
+                            (BuildContext context, double offset, Widget? _) {
+                              final double p = extend
+                                  ? _progress(context, offset)
+                                  : 0;
+                              final double height = constraints.maxHeight;
+                              return Stack(
+                                fit: StackFit.expand,
+                                children: <Widget>[
+                                  if (extra != null) extra(context, height, p),
+                                  // 底板高度由版面给（紧约束），这里不另给数。
+                                  FushiMastheadPanel(
+                                    height: double.infinity,
+                                    progress: p,
+                                  ),
+                                ],
+                              );
+                            },
+                      ),
+                ),
               ),
             ),
           ),
           LayoutId(
             id: _MastheadSlot.header,
-            child: ListenableBuilder(
-              listenable: Listenable.merge(<Listenable>[_offset, _reveal]),
-              builder: (BuildContext context, Widget? _) => FushiMastheadHeader(
-                title: widget.title,
-                progress: _progress(context, _offset.value),
-                titleReveal: widget.titleRevealOffset == null
-                    ? null
-                    : _reveal.value,
-                titleInBody: widget.titleInBody,
-                inCaption: inCaption,
-                onBack: onBack,
-                leading: widget.leading,
-                backKey: widget.backKey,
-                dragKey: widget.dragKey,
-                actions: widget.actions,
-                badge: widget.badge,
-                subtitle: widget.subtitle,
-                bottom: widget.bottom,
+            child: FushiFocusPane(
+              role: FushiFocusPaneRole.topChrome,
+              child: ListenableBuilder(
+                listenable: Listenable.merge(<Listenable>[_offset, _reveal]),
+                builder: (BuildContext context, Widget? _) =>
+                    FushiMastheadHeader(
+                      title: widget.title,
+                      progress: _progress(context, _offset.value),
+                      titleReveal: widget.titleRevealOffset == null
+                          ? null
+                          : _reveal.value,
+                      titleInBody: widget.titleInBody,
+                      inCaption: inCaption,
+                      onBack: onBack,
+                      leading: widget.leading,
+                      backKey: widget.backKey,
+                      dragKey: widget.dragKey,
+                      actions: widget.actions,
+                      badge: widget.badge,
+                      subtitle: widget.subtitle,
+                      bottom: widget.bottom,
+                    ),
               ),
             ),
           ),

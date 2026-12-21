@@ -119,6 +119,16 @@ extension _VideoSubtitle on _VideoFushiPageState {
       if (_videoSidePanel.value != null) {
         _hideVideoSidePanel();
       }
+      // If opened while navigating by controller / keyboard, land row selection
+      // on the active cue without stealing desktop keyboard focus (BUG-2040).
+      if (FocusManager.instance.highlightMode ==
+          FocusHighlightMode.traditional) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _subtitleListVisible.value) {
+            _sidebarGamepadController.enterGamepadMode();
+          }
+        });
+      }
       // TODO-566：打开字幕列表时不再异步整表重查收藏 DB。收藏缓存
       // _favoritedVideoSentences 是单一真相源：视频 load 时由收藏缓存刷新方法预填
       // 一次，之后列表行 toggle / 查词浮层 toggle 都增量维护它。原先打开面板时再异步
@@ -142,6 +152,7 @@ extension _VideoSubtitle on _VideoFushiPageState {
   /// （[_pokeControlsVisible]）、把焦点归还视频（[_focusOwnership]，否则键盘 / 手柄
   /// 后续失焦）。
   void _closeSubtitleJumpList() {
+    _sidebarGamepadController.exitGamepadMode();
     _subtitleListVisible.value = false;
     _pokeControlsVisible();
     _focusOwnership.reclaim(FocusReclaimCause.overlayClosed);
@@ -5537,13 +5548,16 @@ extension _VideoSubtitle on _VideoFushiPageState {
           // 改宽度并持久化；Stack 让把手浮在面板左边缘、不占面板内容宽度。
           Stack(
             children: <Widget>[
-              _buildSubtitleJumpPanel(
-                controller,
-                key: const ValueKey<String>('video-subtitle-jump-panel'),
-                width: panelWidth,
-                safeInsets: panelSafeInsets,
-                colorScheme: cs,
-                onClose: _closeSubtitleJumpList,
+              VideoSidebarGamepadHost.wrap(
+                controller: _sidebarGamepadController,
+                child: _buildSubtitleJumpPanel(
+                  controller,
+                  key: const ValueKey<String>('video-subtitle-jump-panel'),
+                  width: panelWidth,
+                  safeInsets: panelSafeInsets,
+                  colorScheme: cs,
+                  onClose: _closeSubtitleJumpList,
+                ),
               ),
               Positioned(
                 left: 0,

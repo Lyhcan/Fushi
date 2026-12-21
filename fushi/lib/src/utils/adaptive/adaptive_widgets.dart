@@ -1,4 +1,5 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter/gestures.dart';
 import 'package:fushi/src/utils/components/fushi_pill_segmented_button.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:macos_ui/macos_ui.dart'
@@ -363,11 +364,40 @@ Future<T?> adaptiveModalSheet<T>({
   // 弹层承接来源组件的配色（色块卡等，见 fushi_popup_origin.dart）：context 在
   // 色块里时由主题捕获带进路由；经页面 State 转弹时按点按来源补包一层。
   final FushiPopupOrigin? origin = fushiPopupOriginFor(context);
-  final WidgetBuilder sourceBuilder = builder;
+  final FocusNode? returnFocus = FocusManager.instance.primaryFocus;
+  final bool keyboardOpened =
+      FocusManager.instance.highlightMode == FocusHighlightMode.traditional &&
+      returnFocus != null &&
+      returnFocus is! FocusScopeNode;
+  final _SheetPointerFlag hadPointer = _SheetPointerFlag();
+  final WidgetBuilder baseBuilder = builder;
   builder = (BuildContext sheetContext) {
-    final Widget sheet = sourceBuilder(sheetContext);
-    return origin == null ? sheet : origin.wrap(sheet);
+    final Widget sheet = baseBuilder(sheetContext);
+    final Widget withOrigin = origin == null ? sheet : origin.wrap(sheet);
+    if (!keyboardOpened) return withOrigin;
+    return _PreserveTraditionalHighlightOnSheetOpen(
+      hadPointer: hadPointer,
+      child: withOrigin,
+    );
   };
+  Future<T?> restoreIfCancelled(Future<T?> future) {
+    if (!keyboardOpened) return future;
+    return future.then<T?>((T? value) {
+      if (value == null && !hadPointer.value) {
+        final BuildContext? ctx = returnFocus.context;
+        if (ctx != null && ctx.mounted && returnFocus.canRequestFocus) {
+          final ModalRoute<Object?>? route = ModalRoute.of(ctx);
+          if (route == null || route.isCurrent) {
+            if (!returnFocus.hasFocus) returnFocus.requestFocus();
+            FocusManager.instance.highlightStrategy =
+                FocusHighlightStrategy.alwaysTraditional;
+          }
+        }
+      }
+      return value;
+    });
+  }
+
   Widget themed(Widget child) =>
       sheetTheme == null ? child : Theme(data: sheetTheme, child: child);
   // showCupertinoModalPopup / showGeneralDialog 不捕获 InheritedTheme（Material
@@ -382,13 +412,15 @@ Future<T?> adaptiveModalSheet<T>({
   );
   if (isCupertinoPlatform(context)) {
     final CapturedThemes themes = captureFor(useRootNavigator ?? true);
-    return showCupertinoModalPopup<T>(
-      context: context,
-      useRootNavigator: useRootNavigator ?? true,
-      barrierDismissible: isDismissible,
-      routeSettings: routeSettings,
-      builder: (BuildContext sheetContext) =>
-          themes.wrap(builder(sheetContext)),
+    return restoreIfCancelled(
+      showCupertinoModalPopup<T>(
+        context: context,
+        useRootNavigator: useRootNavigator ?? true,
+        barrierDismissible: isDismissible,
+        routeSettings: routeSettings,
+        builder: (BuildContext sheetContext) =>
+            themes.wrap(builder(sheetContext)),
+      ),
     );
   }
   final bool noMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
@@ -403,44 +435,47 @@ Future<T?> adaptiveModalSheet<T>({
       // 很淡的投影），淡入 + 轻微放大，不是底部抽屉也不再从顶部垂下。走 RawDialogRoute：Esc（DismissIntent）
       // 关闭、点遮罩关闭、独立焦点作用域、pop 返回值与底部弹层一致。
       final CapturedThemes themes = captureFor(useRootNavigator ?? true);
-      return showGeneralDialog<T>(
-        context: context,
-        useRootNavigator: useRootNavigator ?? true,
-        barrierDismissible: isDismissible,
-        barrierLabel: MaterialLocalizations.of(
-          context,
-        ).modalBarrierDismissLabel,
-        barrierColor: Colors.black.withValues(alpha: 0.18),
-        routeSettings: routeSettings,
-        transitionDuration: noMotion
-            ? Duration.zero
-            : const Duration(milliseconds: 260),
-        pageBuilder:
-            (
-              BuildContext sheetContext,
-              Animation<double> animation,
-              Animation<double> secondaryAnimation,
-            ) => themes.wrap(_AppleDesktopSheet(child: builder(sheetContext))),
-        transitionBuilder:
-            (
-              BuildContext context,
-              Animation<double> animation,
-              Animation<double> secondaryAnimation,
-              Widget child,
-            ) {
-              final Animation<double> curved = CurvedAnimation(
-                parent: animation,
-                curve: Curves.easeOutCubic,
-                reverseCurve: Curves.easeInCubic,
-              );
-              return FadeTransition(
-                opacity: curved,
-                child: ScaleTransition(
-                  scale: Tween<double>(begin: 0.96, end: 1).animate(curved),
-                  child: child,
-                ),
-              );
-            },
+      return restoreIfCancelled(
+        showGeneralDialog<T>(
+          context: context,
+          useRootNavigator: useRootNavigator ?? true,
+          barrierDismissible: isDismissible,
+          barrierLabel: MaterialLocalizations.of(
+            context,
+          ).modalBarrierDismissLabel,
+          barrierColor: Colors.black.withValues(alpha: 0.18),
+          routeSettings: routeSettings,
+          transitionDuration: noMotion
+              ? Duration.zero
+              : const Duration(milliseconds: 260),
+          pageBuilder:
+              (
+                BuildContext sheetContext,
+                Animation<double> animation,
+                Animation<double> secondaryAnimation,
+              ) =>
+                  themes.wrap(_AppleDesktopSheet(child: builder(sheetContext))),
+          transitionBuilder:
+              (
+                BuildContext context,
+                Animation<double> animation,
+                Animation<double> secondaryAnimation,
+                Widget child,
+              ) {
+                final Animation<double> curved = CurvedAnimation(
+                  parent: animation,
+                  curve: Curves.easeOutCubic,
+                  reverseCurve: Curves.easeInCubic,
+                );
+                return FadeTransition(
+                  opacity: curved,
+                  child: ScaleTransition(
+                    scale: Tween<double>(begin: 0.96, end: 1).animate(curved),
+                    child: child,
+                  ),
+                );
+              },
+        ),
       );
     }
     // iOS 26 sheet：四周内缩的悬浮液态玻璃面板（左右下留 8、圆角 34），拖动条
@@ -448,24 +483,26 @@ Future<T?> adaptiveModalSheet<T>({
     // 下拉回到 medium / 关闭。BottomSheet 只剩路由 / 拖拽关闭职责，自身透明。
     // 不用库的 GlassModalSheet：它按固定 detent 高度排版（短确认框也会被撑到
     // 45%），且自带路由，Esc / 焦点作用域 / isScrollControlled 语义都要重接。
-    return showModalBottomSheet<T>(
-      context: context,
-      useRootNavigator: useRootNavigator ?? false,
-      routeSettings: routeSettings,
-      isScrollControlled: isScrollControlled,
-      useSafeArea: useSafeArea,
-      showDragHandle: false,
-      backgroundColor: Colors.transparent,
-      elevation: 0,
-      constraints: const BoxConstraints(),
-      barrierColor: Colors.black.withValues(alpha: 0.2),
-      sheetAnimationStyle: sheetMotion,
-      isDismissible: isDismissible,
-      enableDrag: isDismissible,
-      builder: (BuildContext sheetContext) => _LiquidSheetBody(
-        showDragHandle: showDragHandle,
-        dragToDismiss: isDismissible,
-        child: builder(sheetContext),
+    return restoreIfCancelled(
+      showModalBottomSheet<T>(
+        context: context,
+        useRootNavigator: useRootNavigator ?? false,
+        routeSettings: routeSettings,
+        isScrollControlled: isScrollControlled,
+        useSafeArea: useSafeArea,
+        showDragHandle: false,
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        constraints: const BoxConstraints(),
+        barrierColor: Colors.black.withValues(alpha: 0.2),
+        sheetAnimationStyle: sheetMotion,
+        isDismissible: isDismissible,
+        enableDrag: isDismissible,
+        builder: (BuildContext sheetContext) => _LiquidSheetBody(
+          showDragHandle: showDragHandle,
+          dragToDismiss: isDismissible,
+          child: builder(sheetContext),
+        ),
       ),
     );
   }
@@ -475,17 +512,22 @@ Future<T?> adaptiveModalSheet<T>({
       context,
       rootNavigator: useRootNavigator ?? false,
     );
-    return navigator.push<T>(
-      FushiDialogRoute<T>(
-        context: context,
-        themes: InheritedTheme.capture(from: context, to: navigator.context),
-        barrierColor: fushiModalScrimColor(context),
-        barrierDismissible: isDismissible,
-        traversalEdgeBehavior: TraversalEdgeBehavior.closedLoop,
-        reduceMotion: noMotion || !fushiMotionEnabled(context),
-        settings: routeSettings,
-        builder: (BuildContext sheetContext) => themed(
-          FushiM3eFloatingSheet(frosted: frosted, child: builder(sheetContext)),
+    return restoreIfCancelled(
+      navigator.push<T>(
+        FushiDialogRoute<T>(
+          context: context,
+          themes: InheritedTheme.capture(from: context, to: navigator.context),
+          barrierColor: fushiModalScrimColor(context),
+          barrierDismissible: isDismissible,
+          traversalEdgeBehavior: TraversalEdgeBehavior.closedLoop,
+          reduceMotion: noMotion || !fushiMotionEnabled(context),
+          settings: routeSettings,
+          builder: (BuildContext sheetContext) => themed(
+            FushiM3eFloatingSheet(
+              frosted: frosted,
+              child: builder(sheetContext),
+            ),
+          ),
         ),
       ),
     );
@@ -494,52 +536,104 @@ Future<T?> adaptiveModalSheet<T>({
     // 毛玻璃：BottomSheet 自己的底色让位，表面交给 FushiGlassSurface。拖动条
     // 由 BottomSheet 画在 child 之外，底色透明后会悬在未模糊的内容上，所以这里
     // 关掉它、在玻璃里按 M3 同一几何（48 高交互区 + 32x4 横条）自己画。
-    return showModalBottomSheet<T>(
-      context: context,
-      useRootNavigator: useRootNavigator ?? false,
-      routeSettings: routeSettings,
-      isScrollControlled: isScrollControlled,
-      useSafeArea: useSafeArea,
-      showDragHandle: false,
-      backgroundColor: Colors.transparent,
-      elevation: 0,
-      sheetAnimationStyle: sheetMotion,
-      isDismissible: isDismissible,
-      enableDrag: isDismissible,
-      builder: (BuildContext sheetContext) => themed(
-        _GlassSheetBody(
-          showDragHandle: showDragHandle,
-          child: FushiM3eSheetBody(
-            showDragHandle: false,
-            expandable: false,
-            dragToDismiss: isDismissible,
-            child: builder(sheetContext),
+    return restoreIfCancelled(
+      showModalBottomSheet<T>(
+        context: context,
+        useRootNavigator: useRootNavigator ?? false,
+        routeSettings: routeSettings,
+        isScrollControlled: isScrollControlled,
+        useSafeArea: useSafeArea,
+        showDragHandle: false,
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        sheetAnimationStyle: sheetMotion,
+        isDismissible: isDismissible,
+        enableDrag: isDismissible,
+        builder: (BuildContext sheetContext) => themed(
+          _GlassSheetBody(
+            showDragHandle: showDragHandle,
+            child: FushiM3eSheetBody(
+              showDragHandle: false,
+              expandable: false,
+              dragToDismiss: isDismissible,
+              child: builder(sheetContext),
+            ),
           ),
         ),
       ),
     );
   }
-  return showModalBottomSheet<T>(
-    context: context,
-    useRootNavigator: useRootNavigator ?? false,
-    routeSettings: routeSettings,
-    isScrollControlled: isScrollControlled,
-    useSafeArea: useSafeArea,
-    // 拖动条由 [FushiM3eSheetBody] 自绘（同 M3 几何），两档高度要接它的手势。
-    showDragHandle: false,
-    backgroundColor: sheetTheme?.colorScheme.surfaceContainerLow,
-    sheetAnimationStyle: sheetMotion,
-    isDismissible: isDismissible,
-    enableDrag: isDismissible,
-    builder: (BuildContext sheetContext) => themed(
-      FushiM3eSheetBody(
-        showDragHandle: showDragHandle,
-        expandable: expandable,
-        dragToDismiss: isDismissible,
-        child: builder(sheetContext),
+  return restoreIfCancelled(
+    showModalBottomSheet<T>(
+      context: context,
+      useRootNavigator: useRootNavigator ?? false,
+      routeSettings: routeSettings,
+      isScrollControlled: isScrollControlled,
+      useSafeArea: useSafeArea,
+      // 拖动条由 [FushiM3eSheetBody] 自绘（同 M3 几何），两档高度要接它的手势。
+      showDragHandle: false,
+      backgroundColor: sheetTheme?.colorScheme.surfaceContainerLow,
+      sheetAnimationStyle: sheetMotion,
+      isDismissible: isDismissible,
+      enableDrag: isDismissible,
+      builder: (BuildContext sheetContext) => themed(
+        FushiM3eSheetBody(
+          showDragHandle: showDragHandle,
+          expandable: expandable,
+          dragToDismiss: isDismissible,
+          child: builder(sheetContext),
+        ),
       ),
     ),
   );
+}
+
+class _SheetPointerFlag {
+  bool value = false;
+}
+
+class _PreserveTraditionalHighlightOnSheetOpen extends StatefulWidget {
+  const _PreserveTraditionalHighlightOnSheetOpen({
+    required this.hadPointer,
+    required this.child,
+  });
+
+  final _SheetPointerFlag hadPointer;
+  final Widget child;
+
+  @override
+  State<_PreserveTraditionalHighlightOnSheetOpen> createState() =>
+      _PreserveTraditionalHighlightOnSheetOpenState();
+}
+
+class _PreserveTraditionalHighlightOnSheetOpenState
+    extends State<_PreserveTraditionalHighlightOnSheetOpen> {
+  void _onGlobalPointer(PointerEvent event) {
+    if (event is PointerDownEvent || event is PointerMoveEvent) {
+      widget.hadPointer.value = true;
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    GestureBinding.instance.pointerRouter.addGlobalRoute(_onGlobalPointer);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !widget.hadPointer.value) {
+        FocusManager.instance.highlightStrategy =
+            FocusHighlightStrategy.alwaysTraditional;
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    GestureBinding.instance.pointerRouter.removeGlobalRoute(_onGlobalPointer);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 /// Apple 设计系统的移动端底部弹层（iOS 26 sheet）。

@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:fushi/src/focus/focus_geometry.dart';
 import 'package:fushi/src/focus/fushi_focus_controller.dart';
+import 'package:fushi/src/focus/fushi_focus_pane.dart';
 import 'package:fushi/src/focus/fushi_focus_scroll.dart';
 import 'package:fushi/src/utils/app_ui_scale.dart';
 import 'package:fushi/src/utils/adaptive/adaptive_platform.dart';
@@ -46,6 +47,7 @@ class _FushiFocusRingState extends State<FushiFocusRing>
   // element"). On desktop the keyboard highlight mode is on from launch, so
   // that path runs immediately — which is why this only ever crashed there.
   Rect? _rect;
+  Rect? _clipRect;
   bool _recomputeScheduled = false;
   bool _ensureVisibleScheduled = false;
 
@@ -118,7 +120,10 @@ class _FushiFocusRingState extends State<FushiFocusRing>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.enabled && !widget.enabled) {
       // 关闭时立刻收掉残留的环（不等下一次焦点事件）。
-      setState(() => _rect = null);
+      setState(() {
+        _rect = null;
+        _clipRect = null;
+      });
     } else if (!oldWidget.enabled && widget.enabled) {
       _scheduleRecompute();
     }
@@ -159,9 +164,12 @@ class _FushiFocusRingState extends State<FushiFocusRing>
         _recomputeScheduled = false;
         return;
       }
-      final Rect? next = _computeFocusRect();
-      if (next != _rect) {
-        setState(() => _rect = next);
+      final ({Rect rect, Rect? clipRect})? next = _computeFocusGeometry();
+      if (next?.rect != _rect || next?.clipRect != _clipRect) {
+        setState(() {
+          _rect = next?.rect;
+          _clipRect = next?.clipRect;
+        });
       }
       // Clear at the end so the "scheduled" window spans the whole read, not
       // just up to entry — independent of when focus changes are delivered.
@@ -197,9 +205,12 @@ class _FushiFocusRingState extends State<FushiFocusRing>
           _fm.highlightMode != FocusHighlightMode.traditional) {
         return; // 事件路径（_onHighlight / didUpdateWidget）负责后续重新起臂。
       }
-      final Rect? next = _computeFocusRect();
-      if (next != _rect) {
-        setState(() => _rect = next);
+      final ({Rect rect, Rect? clipRect})? next = _computeFocusGeometry();
+      if (next?.rect != _rect || next?.clipRect != _clipRect) {
+        setState(() {
+          _rect = next?.rect;
+          _clipRect = next?.clipRect;
+        });
       }
       _armFrameTracker();
     });
@@ -260,21 +271,29 @@ class _FushiFocusRingState extends State<FushiFocusRing>
     FushiFocusScroll.ensureVisibleIfHidden(ctx);
   }
 
-  Rect? _computeFocusRect() {
-    if (_fm.highlightMode != FocusHighlightMode.traditional) return null;
+  ({Rect rect, Rect? clipRect})? _computeFocusGeometry() {
+    // Micro-blindagem #2: zero extra work in touch mode (including 120 Hz
+    // touch scrolling). Neither FushiChromeOcclusionScope nor Scrollable is
+    // subscribed to during build()/didChangeDependencies().
+    if (!widget.enabled ||
+        _fm.highlightMode != FocusHighlightMode.traditional) {
+      return null;
+    }
     // Registered controls expose a render anchor around their whole visual
     // surface. FocusNode.context can instead point at a framework-internal,
     // inset child of composite inputs (SearchBar/TextFormField), which made the
     // global ring frame the wrong rectangle across discovery and settings.
     final BuildContext? ctx = _focusGeometryContext();
-    if (ctx == null) return null;
+    if (ctx == null || !ctx.mounted) return null;
+    final RenderObject? targetObject = ctx.findRenderObject();
+    if (targetObject is! RenderBox ||
+        !targetObject.hasSize ||
+        !targetObject.attached) {
+      return null;
+    }
     // ON-SCREEN (view-coord) rect of the focused control: globalRectOfBox maps
     // both corners through localToGlobal so the rect carries the SCALED size.
-    // `topLeft & size` would pair a scaled position with an unscaled size, and
-    // build() (which divides by the live scale) would then shrink the ring on
-    // zoom-in instead of growing it with the control. See focus_geometry.dart.
-    final Rect? rect = globalRectOfContext(ctx);
-    if (rect == null) return null;
+    final Rect rect = globalRectOfBox(targetObject);
     _updateTargetShape(ctx);
     // Don't ring a (near) full-screen focusable: the ring would sit at/beyond the
     // window edge — clipped, and occluded by any overlaid chrome (e.g. a reader
@@ -287,13 +306,7 @@ class _FushiFocusRingState extends State<FushiFocusRing>
       if (rect.width >= sw * 0.92 && rect.height >= sh * 0.92) return null;
     }
 
-    // BUG-1963: the ring Stack is not guaranteed to start at the view origin.
-    // The Windows custom title bar wraps the scaled app and places this Stack
-    // below its caption row. Treating [rect]'s global coordinates as local ones
-    // therefore added the title-bar height a second time and drew the ring one
-    // row below the focused subtitle-toolbar button. Convert both corners into
-    // the actual Stack coordinate space; this also preserves any transform
-    // between the view and the Stack instead of assuming scale is the only one.
+    // BUG-1963: convert both corners into the actual Stack coordinate space.
     final BuildContext? stackContext = _stackKey.currentContext;
     if (stackContext == null || !stackContext.mounted) return null;
     final RenderObject? stackObject = stackContext.findRenderObject();
@@ -302,10 +315,85 @@ class _FushiFocusRingState extends State<FushiFocusRing>
         !stackObject.attached) {
       return null;
     }
-    return Rect.fromPoints(
+    final Rect localRect = Rect.fromPoints(
       stackObject.globalToLocal(rect.topLeft),
       stackObject.globalToLocal(rect.bottomRight),
     );
+
+    final double scaleX = targetObject.size.width > 0
+        ? rect.width / targetObject.size.width
+        : 1.0;
+    final double effectiveScale = scaleX > 0 ? scaleX : 1.0;
+    final double ringOutsetGlobal = (2.0 + _kRingWidth) * effectiveScale;
+    final double ringOutsetLocal = (2.0 + _kRingWidth) / effectiveScale;
+
+    // Intersect ancestor Scrollable viewports (allowing cross-axis ring outset
+    // so horizontal shelf rings aren't shaved on top/bottom edges) and clamp
+    // strictly below visible floating top chrome / above bottom nav.
+    Rect? globalClip;
+    ctx.visitAncestorElements((Element element) {
+      if (element is StatefulElement && element.state is ScrollableState) {
+        final ScrollableState scrollable = element.state as ScrollableState;
+        final Rect? vp = globalRectOfContext(scrollable.context);
+        if (vp != null && !vp.isEmpty) {
+          final Rect expanded = scrollable.position.axis == Axis.horizontal
+              ? Rect.fromLTRB(
+                  vp.left,
+                  vp.top - ringOutsetGlobal,
+                  vp.right,
+                  vp.bottom + ringOutsetGlobal,
+                )
+              : Rect.fromLTRB(
+                  vp.left - ringOutsetGlobal,
+                  vp.top,
+                  vp.right + ringOutsetGlobal,
+                  vp.bottom,
+                );
+          globalClip = globalClip == null
+              ? expanded
+              : globalClip!.intersect(expanded);
+        }
+      }
+      return true;
+    });
+
+    final FushiFocusPaneRole? role = FushiFocusPane.roleOf(ctx);
+    final double? topOcc = role == FushiFocusPaneRole.topChrome
+        ? null
+        : FushiChromeOcclusionScope.topOcclusionGlobalYOf(ctx);
+    final double? bottomOcc = role == FushiFocusPaneRole.bottomNav
+        ? null
+        : FushiChromeOcclusionScope.bottomOcclusionGlobalYOf(ctx);
+
+    if (topOcc != null || bottomOcc != null) {
+      final Rect base = globalClip ?? globalRectOfBox(stackObject);
+      final double clippedTop = topOcc != null
+          ? (topOcc > base.top ? topOcc : base.top)
+          : base.top;
+      final double clippedBottom = bottomOcc != null
+          ? (bottomOcc < base.bottom ? bottomOcc : base.bottom)
+          : base.bottom;
+      globalClip = Rect.fromLTRB(
+        base.left,
+        clippedTop,
+        base.right,
+        clippedBottom,
+      );
+    }
+
+    Rect? localClip;
+    if (globalClip != null) {
+      localClip = Rect.fromPoints(
+        stackObject.globalToLocal(globalClip!.topLeft),
+        stackObject.globalToLocal(globalClip!.bottomRight),
+      );
+      if (localClip.isEmpty ||
+          !localClip.overlaps(localRect.inflate(ringOutsetLocal))) {
+        return null;
+      }
+    }
+
+    return (rect: localRect, clipRect: localClip);
   }
 
   /// 焦点控件自身的外形（只换算一次：同一节点、同一尺寸时沿用缓存，逐帧跟踪
@@ -342,18 +430,13 @@ class _FushiFocusRingState extends State<FushiFocusRing>
     final double scale = FushiAppUiScale.of(context);
     final double gap = 2 / scale;
     final Rect? localRect = widget.enabled ? _rect : null;
+    final Rect? clipRect = widget.enabled ? _clipRect : null;
     // 环的定位矩形 = 控件外框外扩 2px 间隙；2px 线描在矩形外侧
     // （strokeAlignOutside），于是线与控件轮廓之间恰好空出 2px。
     final Rect? ringRect = localRect?.inflate(gap);
-    return Stack(
-      key: _stackKey,
-      children: <Widget>[
-        // 滚动 / 动画 / 数据加载 reflow 期间环不滞后：traditional 模式下
-        // [_armFrameTracker] 逐帧跟踪焦点控件几何（BUG-1300），旧的
-        // ScrollNotification 监听特例已被它吸收（滚动帧就是帧）。
-        widget.child,
-        if (ringRect != null)
-          Positioned.fromRect(
+    final Widget? ringOverlay = ringRect == null
+        ? null
+        : Positioned.fromRect(
             rect: ringRect,
             child: IgnorePointer(
               child: DecoratedBox(
@@ -369,10 +452,41 @@ class _FushiFocusRingState extends State<FushiFocusRing>
                 ),
               ),
             ),
-          ),
+          );
+    return Stack(
+      key: _stackKey,
+      children: <Widget>[
+        // 滚动 / 动画 / 数据加载 reflow 期间环不滞后：traditional 模式下
+        // [_armFrameTracker] 逐帧跟踪焦点控件几何（BUG-1300），旧的
+        // ScrollNotification 监听特例已被它吸收（滚动帧就是帧）。
+        widget.child,
+        if (ringOverlay != null && clipRect != null)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: ClipRect(
+                clipper: _FocusRingRectClipper(clipRect),
+                child: Stack(children: <Widget>[ringOverlay]),
+              ),
+            ),
+          )
+        else if (ringOverlay != null)
+          ringOverlay,
       ],
     );
   }
+}
+
+class _FocusRingRectClipper extends CustomClipper<Rect> {
+  const _FocusRingRectClipper(this.clipRect);
+
+  final Rect clipRect;
+
+  @override
+  Rect getClip(Size size) => clipRect;
+
+  @override
+  bool shouldReclip(_FocusRingRectClipper oldClipper) =>
+      clipRect != oldClipper.clipRect;
 }
 
 /// 焦点环线宽（逻辑像素，MD3 焦点指示器 2dp）。

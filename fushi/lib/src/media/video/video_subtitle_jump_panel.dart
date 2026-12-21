@@ -11,6 +11,7 @@ import 'package:fushi/src/focus/fushi_focus_scroll.dart';
 import 'package:fushi/src/media/media_search_text.dart';
 import 'package:fushi/src/media/video/video_m3e_panel_theme.dart';
 import 'package:fushi/src/media/video/video_player_controller.dart';
+import 'package:fushi/src/media/video/video_sidebar_gamepad_host.dart';
 import 'package:fushi/src/shortcuts/context_menu_trigger.dart';
 import 'package:fushi/src/shortcuts/platform_modifier_state.dart';
 import 'package:fushi/src/utils/components/fushi_adaptive_action_strip.dart';
@@ -661,7 +662,13 @@ class VideoSubtitleJumpPanel extends StatefulWidget {
     this.searchActivators = const <ShortcutActivator>[],
     this.searchRequests,
     this.layout = VideoSubtitleListLayout.auto,
+    this.gamepadController,
   });
+
+  /// Optional controller allowing a game controller to browse lines, page,
+  /// jump (A), and open lookup / row actions (X) without stealing desktop
+  /// keyboard focus from the video surface (preserving BUG-2040).
+  final VideoSidebarGamepadController? gamepadController;
 
   /// 见 [VideoSubtitleListLayout]。
   final VideoSubtitleListLayout layout;
@@ -874,6 +881,28 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
   /// M3E：焦点落在哪一行（含行内动作钮）——聚焦时行尾动作叠层常显，手柄 / Tab 能
   /// 走到它们（BUG-2040 之后列表只在用户把焦点带进来时才有焦点）。
   int _focusWithinIndex = -1;
+
+  /// Gamepad row cursor index in the currently visible filtered list.
+  /// Null whenever gamepad browsing is inactive (touch / mouse mode).
+  int? _gamepadSelectedIndex;
+
+  /// Temporarily pauses playback auto-scroll while the user steps through
+  /// lines with a controller so the playing cue does not yank focus away.
+  bool _gamepadBrowsing = false;
+
+  late final VideoSidebarGamepadDelegate _gamepadDelegate =
+      VideoSidebarGamepadDelegate(
+        onEnter: _onGamepadEnter,
+        onExit: _onGamepadExit,
+        onMove: _onGamepadMove,
+        onPage: _onGamepadPage,
+        onActivate: _onGamepadActivate,
+        onSecondaryAction: _onGamepadSecondaryAction,
+      );
+
+  VideoSidebarGamepadController? get _effectiveGamepadController =>
+      widget.gamepadController ?? VideoSidebarGamepadHost.maybeOf(context);
+  VideoSidebarGamepadController? _attachedGamepadController;
 
   /// 本帧是否走 M3E 中性深色面板（[videoM3ePanelNeutral]），测量与渲染同源。
   bool _m3e = false;
@@ -1316,6 +1345,13 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final VideoSidebarGamepadController? nextGamepad =
+        _effectiveGamepadController;
+    if (!identical(_attachedGamepadController, nextGamepad)) {
+      _attachedGamepadController?.detach(_gamepadDelegate);
+      _attachedGamepadController = nextGamepad;
+      nextGamepad?.attach(_gamepadDelegate);
+    }
     if (_scrollControllerCreated) return;
     _scrollControllerCreated = true;
     // 反馈 C9uvk6cMxF（字幕栏打开卡）：初始偏移以前在 initState 里按默认的经典行
@@ -1406,6 +1442,15 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
   @override
   void didUpdateWidget(covariant VideoSubtitleJumpPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.gamepadController, widget.gamepadController)) {
+      final VideoSidebarGamepadController? nextGamepad =
+          _effectiveGamepadController;
+      if (!identical(_attachedGamepadController, nextGamepad)) {
+        _attachedGamepadController?.detach(_gamepadDelegate);
+        _attachedGamepadController = nextGamepad;
+        nextGamepad?.attach(_gamepadDelegate);
+      }
+    }
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller.removeListener(_onControllerChanged);
       widget.controller.addListener(_onControllerChanged);
@@ -1437,6 +1482,8 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
 
   @override
   void dispose() {
+    _attachedGamepadController?.detach(_gamepadDelegate);
+    _attachedGamepadController = null;
     // BUG-874：面板卸载（侧栏隐藏）时解绑命中句柄，避免 barrier 调到已失效的实现。
     widget.hitTester?.unbind();
     // BUG-2093：回落定时器随面板一起死，否则到点 setState 打到已 dispose 的 State。
@@ -1528,8 +1575,162 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
     if (followChanged || cuesChanged) _scheduleScrollToCurrentCue();
   }
 
+  void _onGamepadEnter() {
+    if (!mounted) return;
+    final List<AudioCue> cues = widget.controller.cues;
+    final List<int> visibleIndexes = _visibleCueIndexes(cues);
+    if (visibleIndexes.isEmpty) return;
+    final int currentRaw = _representativeRaw(_followCueIndex());
+    final int targetVisible = _visibleIndexForRawIndex(
+      currentRaw,
+      visibleIndexes,
+    );
+    final int initial = targetVisible >= 0 ? targetVisible : 0;
+    setState(() {
+      _gamepadSelectedIndex = initial;
+      _gamepadBrowsing = true;
+    });
+    _scrollGamepadSelectionIntoView(cues, visibleIndexes, initial);
+  }
+
+  void _onGamepadExit() {
+    if (!mounted) return;
+    if (_gamepadSelectedIndex == null && !_gamepadBrowsing) return;
+    setState(() {
+      _gamepadSelectedIndex = null;
+      _gamepadBrowsing = false;
+    });
+  }
+
+  bool _onGamepadMove(int delta) {
+    if (!mounted) return false;
+    final List<AudioCue> cues = widget.controller.cues;
+    final List<int> visibleIndexes = _visibleCueIndexes(cues);
+    if (visibleIndexes.isEmpty) return false;
+    final int current = _gamepadSelectedIndex ?? 0;
+    final int next = (current + delta).clamp(0, visibleIndexes.length - 1);
+    setState(() {
+      _gamepadSelectedIndex = next;
+      _gamepadBrowsing = true;
+    });
+    _scrollGamepadSelectionIntoView(cues, visibleIndexes, next);
+    return true;
+  }
+
+  static const int _kGamepadPageLineStep = 5;
+
+  bool _onGamepadPage(int delta) {
+    if (!mounted) return false;
+    final List<AudioCue> cues = widget.controller.cues;
+    final List<int> visibleIndexes = _visibleCueIndexes(cues);
+    if (visibleIndexes.isEmpty) return false;
+    return _onGamepadMove(delta.sign * _kGamepadPageLineStep);
+  }
+
+  void _scrollGamepadSelectionIntoView(
+    List<AudioCue> cues,
+    List<int> visibleIndexes,
+    int visibleIndex,
+  ) {
+    if (visibleIndex < 0 || visibleIndex >= visibleIndexes.length) return;
+    final int rawIndex = visibleIndexes[visibleIndex];
+    _scrollTargetRawIndex = rawIndex;
+    _retainRowKeyFor(rawIndex);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          !_scrollControllerCreated ||
+          !_scrollController.hasClients) {
+        return;
+      }
+      final Duration duration = fushiMotionDuration(context, FushiMotion.short);
+      final BuildContext? rowContext = _rowKeys[rawIndex]?.currentContext;
+      if (rowContext != null) {
+        FushiFocusScroll.ensureVisible(
+          rowContext,
+          duration: duration,
+          alignment: 0.5,
+        );
+        return;
+      }
+      final double viewport = _scrollController.position.viewportDimension;
+      final double rowOffset = _estimatedScrollOffsetForVisibleIndex(
+        visibleIndex,
+        visibleIndexes,
+        cues,
+        _listRowWidth,
+      );
+      final double rowExtent = _visibleRowExtent(
+        cues,
+        visibleIndexes,
+        visibleIndex,
+        _listRowWidth,
+      );
+      final double target = (rowOffset - (viewport / 2) + (rowExtent / 2))
+          .clamp(0.0, _scrollController.position.maxScrollExtent);
+      _scrollController.jumpTo(target);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final BuildContext? settled = _rowKeys[rawIndex]?.currentContext;
+        if (settled != null) {
+          FushiFocusScroll.ensureVisible(
+            settled,
+            duration: duration,
+            alignment: 0.5,
+          );
+        }
+      });
+    });
+  }
+
+  bool _onGamepadActivate() {
+    if (!mounted) return false;
+    final List<AudioCue> cues = widget.controller.cues;
+    final List<int> visibleIndexes = _visibleCueIndexes(cues);
+    if (visibleIndexes.isEmpty) return false;
+    final int idx = (_gamepadSelectedIndex ?? 0).clamp(
+      0,
+      visibleIndexes.length - 1,
+    );
+    final int rawIndex = visibleIndexes[idx];
+    widget.onTapCue(_rowCue(cues, rawIndex));
+    return true;
+  }
+
+  bool _onGamepadSecondaryAction() {
+    if (!mounted) return false;
+    final List<AudioCue> cues = widget.controller.cues;
+    final List<int> visibleIndexes = _visibleCueIndexes(cues);
+    if (visibleIndexes.isEmpty) return false;
+    final int idx = (_gamepadSelectedIndex ?? 0).clamp(
+      0,
+      visibleIndexes.length - 1,
+    );
+    final int rawIndex = visibleIndexes[idx];
+    final AudioCue cue = _rowCue(cues, rawIndex);
+    final Rect anchorRect = _anchorRectForRawIndex(rawIndex);
+    final void Function(AudioCue, int, Rect)? onLookup = _lookupCue;
+    if (onLookup != null && cue.text.trim().isNotEmpty) {
+      final int firstGrapheme = cue.text.characters.toList().indexWhere(
+        (String ch) => ch.trim().isNotEmpty,
+      );
+      onLookup(cue, firstGrapheme >= 0 ? firstGrapheme : 0, anchorRect);
+      return true;
+    }
+    unawaited(_showM3eRowMenu(context, cue, rawIndex, anchorRect.center));
+    return true;
+  }
+
+  Rect _anchorRectForRawIndex(int rawIndex) {
+    final RenderObject? ro = _rowKeys[rawIndex]?.currentContext
+        ?.findRenderObject();
+    if (ro is RenderBox && ro.hasSize && ro.attached) {
+      return ro.localToGlobal(Offset.zero) & ro.size;
+    }
+    return const Rect.fromLTWH(0, 0, 1, 1);
+  }
+
   void _scheduleScrollToCurrentCue() {
-    if (!_autoScroll) return;
+    if (!_autoScroll || _gamepadBrowsing) return;
     if (_scrollPostFrameScheduled) return;
     _scrollPostFrameScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1539,7 +1740,7 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
   }
 
   void _scrollToCurrentCueIfNeeded() {
-    if (!_autoScroll) return;
+    if (!_autoScroll || _gamepadBrowsing) return;
     final int rawIndex = _followCueIndex();
     final List<AudioCue> cues = widget.controller.cues;
     if (rawIndex < 0 || rawIndex >= cues.length) return;
@@ -2057,8 +2258,12 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
                           final int rawIndex = visibleIndexes[i];
                           final AudioCue cue = _rowCue(cues, rawIndex);
                           final bool selected = rawIndex == currentIndex;
+                          final bool gamepadSelected =
+                              i == _gamepadSelectedIndex;
                           final bool trackKey =
-                              selected || rawIndex == _scrollTargetRawIndex;
+                              selected ||
+                              gamepadSelected ||
+                              rawIndex == _scrollTargetRawIndex;
                           final Key rowKey = trackKey
                               ? _rowKeys.putIfAbsent(rawIndex, GlobalKey.new)
                               : ValueKey<int>(rawIndex);
@@ -2439,6 +2644,7 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
         : _rowTextKeys.putIfAbsent(index, GlobalKey.new);
     if (textKey != null) _rowHitCues[index] = cue;
     final bool hovered = index == _hoveredIndex;
+    final bool gamepadSelected = index == _gamepadSelectedIndex;
     // 收藏（[favorited]）是持久属性，不抢「正在播 / hover」的背景色：用左侧竖色条 +
     // 行内实心星标记，与两种瞬态背景正交叠加（BUG-264）。背景优先级仍为
     // current > hover。
@@ -2468,35 +2674,53 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
           // 叠加的 translucent hit-test 层承载（[onLookupCue] 非 null 时），它赢手势竞技场、
           // 截断本 InkWell，故点字查词、点空白 / 时间戳 seek，两不冲突（BUG-263）。
           onTap: () => widget.onTapCue(cue),
-          child: SubtitleTranscriptRow(
-            colorScheme: cs,
-            selected: selected,
-            hovered: hovered,
-            favorited: favorited,
-            leading: SizedBox(
-              width: _timestampColumnWidth,
-              child: Text(
-                formatCueTimestamp(cue.startMs),
-                maxLines: 1,
-                softWrap: false,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: tsColor,
-                  fontSize: _effectiveFontSize - 1,
-                  fontFeatures: const <FontFeature>[
-                    FontFeature.tabularFigures(),
-                  ],
+          child: DecoratedBox(
+            position: DecorationPosition.foreground,
+            decoration: gamepadSelected
+                ? BoxDecoration(
+                    border: Border.all(
+                      color: selected ? cs.onPrimaryContainer : cs.primary,
+                      width: 2,
+                    ),
+                    borderRadius: BorderRadius.circular(8),
+                  )
+                : const BoxDecoration(),
+            child: SubtitleTranscriptRow(
+              colorScheme: cs,
+              selected: selected,
+              hovered: hovered,
+              favorited: favorited,
+              leading: SizedBox(
+                width: _timestampColumnWidth,
+                child: Text(
+                  formatCueTimestamp(cue.startMs),
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: tsColor,
+                    fontSize: _effectiveFontSize - 1,
+                    fontFeatures: const <FontFeature>[
+                      FontFeature.tabularFigures(),
+                    ],
+                  ),
                 ),
               ),
+              text: _buildRowText(
+                cue,
+                textColor,
+                selected,
+                textKey,
+                effectSpan: _effectSpanForRow(widget.controller.cues, rawIndex),
+              ),
+              trailing: _buildRowActions(
+                cs,
+                cue,
+                rawIndex,
+                selected,
+                favorited,
+              ),
             ),
-            text: _buildRowText(
-              cue,
-              textColor,
-              selected,
-              textKey,
-              effectSpan: _effectSpanForRow(widget.controller.cues, rawIndex),
-            ),
-            trailing: _buildRowActions(cs, cue, rawIndex, selected, favorited),
           ),
         ),
       ),
@@ -2652,7 +2876,9 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
           final int rawIndex = visibleIndexes[i];
           final AudioCue cue = _rowCue(cues, rawIndex);
           final bool selected = rawIndex == currentIndex;
-          final bool trackKey = selected || rawIndex == _scrollTargetRawIndex;
+          final bool gamepadSelected = i == _gamepadSelectedIndex;
+          final bool trackKey =
+              selected || gamepadSelected || rawIndex == _scrollTargetRawIndex;
           final Key rowKey = trackKey
               ? _rowKeys.putIfAbsent(rawIndex, GlobalKey.new)
               : ValueKey<int>(rawIndex);
@@ -3113,6 +3339,7 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
         : _rowTextKeys.putIfAbsent(index, GlobalKey.new);
     if (textKey != null) _rowHitCues[index] = cue;
     final bool hovered = index == _hoveredIndex;
+    final bool gamepadSelected = index == _gamepadSelectedIndex;
     final bool focusWithin = index == _focusWithinIndex;
     final bool favorited = widget.isCueFavorited(cue);
     final bool copied = rawIndex == _copiedRawIndex;
@@ -3270,90 +3497,102 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
                 color: background,
                 borderRadius: radius,
               ),
-              child: Material(
-                type: MaterialType.transparency,
-                child: InkWell(
-                  onTap: () => widget.onTapCue(cue),
-                  child: Stack(
-                    children: <Widget>[
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(
-                          _kM3eRowPadLeft,
-                          _kM3eRowPadVertical / 2,
-                          _kM3eRowPadRight,
-                          _kM3eRowPadVertical / 2,
+              child: DecoratedBox(
+                position: DecorationPosition.foreground,
+                decoration: gamepadSelected
+                    ? BoxDecoration(
+                        borderRadius: radius,
+                        border: Border.all(
+                          color: selected ? cs.onPrimaryContainer : cs.primary,
+                          width: 2,
                         ),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            leading,
-                            const SizedBox(width: kSubtitleRowTimestampGap),
-                            Expanded(
-                              child: _buildRowText(
-                                cue,
-                                textColor,
-                                selected,
-                                textKey,
-                                effectSpan: _effectSpanForRow(
-                                  widget.controller.cues,
-                                  rawIndex,
+                      )
+                    : const BoxDecoration(),
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: InkWell(
+                    onTap: () => widget.onTapCue(cue),
+                    child: Stack(
+                      children: <Widget>[
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(
+                            _kM3eRowPadLeft,
+                            _kM3eRowPadVertical / 2,
+                            _kM3eRowPadRight,
+                            _kM3eRowPadVertical / 2,
+                          ),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              leading,
+                              const SizedBox(width: kSubtitleRowTimestampGap),
+                              Expanded(
+                                child: _buildRowText(
+                                  cue,
+                                  textColor,
+                                  selected,
+                                  textKey,
+                                  effectSpan: _effectSpanForRow(
+                                    widget.controller.cues,
+                                    rawIndex,
+                                  ),
                                 ),
                               ),
-                            ),
-                            // 已收藏：行尾常驻实心星（正文为它让位，测量同源）。
-                            if (favorited) ...<Widget>[
-                              const SizedBox(width: _kM3eStarGap),
-                              FushiIcon(
-                                FushiIcons.filled(FushiIcons.star),
-                                size: _m3eStarSize,
-                                color: selected
-                                    ? cs.onPrimaryContainer
-                                    : cs.tertiary,
-                              ),
+                              // 已收藏：行尾常驻实心星（正文为它让位，测量同源）。
+                              if (favorited) ...<Widget>[
+                                const SizedBox(width: _kM3eStarGap),
+                                FushiIcon(
+                                  FushiIcons.filled(FushiIcons.star),
+                                  size: _m3eStarSize,
+                                  color: selected
+                                      ? cs.onPrimaryContainer
+                                      : cs.tertiary,
+                                ),
+                              ],
+                              // 桌面：动作独占行尾一列（悬停才显形，列宽常驻、测量同源），
+                              // 正文永远不在动作底下，句尾的词照常可点查词。
+                              if (_m3eActionColumn) ...<Widget>[
+                                const SizedBox(width: _kM3eStarGap),
+                                SizedBox(
+                                  key: const ValueKey<String>(
+                                    'video-subtitle-row-action-column',
+                                  ),
+                                  width: _m3eActionColumnWidth,
+                                  child: Align(
+                                    alignment: Alignment.topRight,
+                                    child: actions,
+                                  ),
+                                ),
+                              ],
                             ],
-                            // 桌面：动作独占行尾一列（悬停才显形，列宽常驻、测量同源），
-                            // 正文永远不在动作底下，句尾的词照常可点查词。
-                            if (_m3eActionColumn) ...<Widget>[
-                              const SizedBox(width: _kM3eStarGap),
-                              SizedBox(
-                                key: const ValueKey<String>(
-                                  'video-subtitle-row-action-column',
-                                ),
-                                width: _m3eActionColumnWidth,
-                                child: Align(
-                                  alignment: Alignment.topRight,
-                                  child: actions,
-                                ),
-                              ),
-                            ],
-                          ],
+                          ),
                         ),
-                      ),
-                      // 当前句：贴色块左缘的 4px 指示条（上下留 8，弹簧淡入）。
-                      Positioned(
-                        left: 0,
-                        top: 8,
-                        bottom: 8,
-                        width: 4,
-                        child: AnimatedOpacity(
-                          opacity: selected ? 1 : 0,
-                          duration: stateDuration,
-                          curve: FushiMotion.standard,
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              color: cs.primary,
-                              borderRadius: const BorderRadius.horizontal(
-                                right: Radius.circular(2),
+                        // 当前句：贴色块左缘的 4px 指示条（上下留 8，弹簧淡入）。
+                        Positioned(
+                          left: 0,
+                          top: 8,
+                          bottom: 8,
+                          width: 4,
+                          child: AnimatedOpacity(
+                            opacity: selected ? 1 : 0,
+                            duration: stateDuration,
+                            curve: FushiMotion.standard,
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: cs.primary,
+                                borderRadius: const BorderRadius.horizontal(
+                                  right: Radius.circular(2),
+                                ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                      // 触屏行尾动作：聚焦 / 刚复制才浮出，不占文本列宽；同色渐隐底盖住
-                      // 正文末尾，不叠字（桌面走上面的独立动作列）。
-                      if (!_m3eActionColumn)
-                        Positioned(top: 4, right: 6, child: actions),
-                    ],
+                        // 触屏行尾动作：聚焦 / 刚复制才浮出，不占文本列宽；同色渐隐底盖住
+                        // 正文末尾，不叠字（桌面走上面的独立动作列）。
+                        if (!_m3eActionColumn)
+                          Positioned(top: 4, right: 6, child: actions),
+                      ],
+                    ),
                   ),
                 ),
               ),

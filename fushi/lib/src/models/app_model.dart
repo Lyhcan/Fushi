@@ -3456,7 +3456,7 @@ class AppModel
   /// underlying [GamepadService.resetHighlightForScreenSwitch] directly.
   late final HighlightResetNavigatorObserver focusHighlightObserver =
       HighlightResetNavigatorObserver(
-        gamepadService.resetHighlightForScreenSwitch,
+        gamepadService.handleRouteTransitionHighlight,
       );
 
   Color? get systemPrimaryColor => themeNotifier.systemPrimaryColor;

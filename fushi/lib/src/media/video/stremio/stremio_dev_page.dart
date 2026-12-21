@@ -44,6 +44,8 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:fushi/src/focus/fushi_focus_pane.dart';
+import 'package:fushi/src/focus/fushi_focus_scroll.dart';
 import 'package:fushi/src/media/video/stremio/stremio_gate.dart';
 import 'package:fushi/src/media/video/stremio/stremio_media_detail_page.dart';
 import 'package:fushi/src/media/video/stremio/stremio_prefs.dart';
@@ -55,6 +57,8 @@ import 'package:fushi/src/media/video/stremio/stremio_strings.dart';
 import 'package:fushi/src/media/video/stremio/stremio_video_client.dart'
     show stremioPlayerVideoId, stremioProgressFraction;
 import 'package:fushi/src/models/app_model.dart';
+import 'package:fushi/src/shortcuts/gamepad_service.dart'
+    show gamepadMoveFocusInDirection;
 import 'package:fushi/src/utils/adaptive/adaptive_widgets.dart';
 import 'package:fushi/src/utils/components/fushi_floating_chrome.dart';
 import 'package:fushi/src/utils/components/fushi_hover_lift.dart';
@@ -184,6 +188,10 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage>
   bool _busy = false;
   String? _error;
   Future<void> Function()? _retry;
+
+  /// Active poster focus nodes keyed by `type:id` so returning with gamepad B
+  /// from details restores focus to the exact poster even after rebuilds.
+  final Map<String, FocusNode> _activePosterNodes = <String, FocusNode>{};
 
   /// Last account state seen, to drop browse results when it changes.
   bool _wasAuthenticated = false;
@@ -604,6 +612,22 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage>
     _pumpShelves();
   }
 
+  void _onSectionChipActivated(
+    BuildContext chipContext,
+    String id, {
+    required bool alreadyActive,
+  }) {
+    if (!alreadyActive) {
+      _selectSection(id);
+      return;
+    }
+    if (FocusManager.instance.highlightMode == FocusHighlightMode.traditional) {
+      final BuildContext targetContext =
+          FocusManager.instance.primaryFocus?.context ?? chipContext;
+      gamepadMoveFocusInDirection(targetContext, TraversalDirection.down);
+    }
+  }
+
   /// The user's library lists, rebuilt only when the core replaces its library.
   void _ensureLibrary(StremioClient client) {
     final List<LibraryEntry> library = client.library;
@@ -922,6 +946,10 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage>
     // search still running would hold the queue ahead of them.
     final String? activeVideoId =
         video?.id ?? (item.type == 'movie' ? item.id : null);
+    final bool shouldRestoreFocus =
+        FocusManager.instance.highlightMode == FocusHighlightMode.traditional;
+    final FocusNode? originFocusNode = FocusManager.instance.primaryFocus;
+    final String restoreKey = '${item.type}:${item.id}';
     _stopStreams();
     _coveredByRoute = true;
     _hub.beginForegroundRoute();
@@ -959,6 +987,28 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage>
     // shelves cut short on the way in resume.
     _update(() {});
     _pumpShelves();
+    if (shouldRestoreFocus ||
+        FocusManager.instance.highlightMode == FocusHighlightMode.traditional) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (originFocusNode != null &&
+            originFocusNode.context != null &&
+            originFocusNode.context!.mounted &&
+            originFocusNode.canRequestFocus) {
+          originFocusNode.requestFocus();
+          FushiFocusScroll.ensureVisibleIfHidden(originFocusNode.context!);
+          return;
+        }
+        final FocusNode? matching = _activePosterNodes[restoreKey];
+        if (matching != null &&
+            matching.context != null &&
+            matching.context!.mounted &&
+            matching.canRequestFocus) {
+          matching.requestFocus();
+          FushiFocusScroll.ensureVisibleIfHidden(matching.context!);
+        }
+      });
+    }
   }
 
   /// Account, addons, categories, catalogs and playback preferences: the
@@ -1152,50 +1202,66 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage>
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
         if (_error != null) _errorNotice(),
-        Row(
-          children: <Widget>[
-            Expanded(
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: <Widget>[
-                    for (final _Section s in sections)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: FushiSelectableChip(
-                          label: s.label,
-                          selected: s.id == active.id && _searchResults == null,
-                          allowLabelOverflow: true,
-                          onSelected: (bool _) => _selectSection(s.id),
+        FocusTraversalGroup(
+          policy: ReadingOrderTraversalPolicy(),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: <Widget>[
+                      for (final _Section s in sections)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: Builder(
+                            builder: (BuildContext chipContext) {
+                              final bool alreadyActive =
+                                  s.id == active.id &&
+                                  _searchResults == null &&
+                                  _catalog == null;
+                              return FushiSelectableChip(
+                                label: s.label,
+                                selected:
+                                    s.id == active.id && _searchResults == null,
+                                allowLabelOverflow: true,
+                                onSelected: (bool _) => _onSectionChipActivated(
+                                  chipContext,
+                                  s.id,
+                                  alreadyActive: alreadyActive,
+                                ),
+                              );
+                            },
+                          ),
                         ),
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(width: 4),
-            FushiIconButton(
-              icon: FushiIcons.search,
-              tooltip: StremioText.search,
-              // A labelled pill where there is room, a plain icon on a phone.
-              label: StremioText.search,
-              selected: _searchOpen,
-              onTap: _toggleSearch,
-            ),
-            FushiIconButton(
-              icon: FushiIcons.sync,
-              tooltip: StremioText.sync,
-              enabled: !_busy && !_hub.busy,
-              onTap: () => unawaited(_run(_hub.sync)),
-            ),
-            FushiIconButton(
-              icon: FushiIcons.account,
-              tooltip: account,
-              // A dot while nobody is signed in.
-              badge: !client.authenticated,
-              onTap: () => unawaited(_openSettings()),
-            ),
-          ],
+              const SizedBox(width: 4),
+              FushiIconButton(
+                icon: FushiIcons.search,
+                tooltip: StremioText.search,
+                // A labelled pill where there is room, a plain icon on a phone.
+                label: StremioText.search,
+                selected: _searchOpen,
+                onTap: _toggleSearch,
+              ),
+              FushiIconButton(
+                icon: FushiIcons.sync,
+                tooltip: StremioText.sync,
+                enabled: !_busy && !_hub.busy,
+                onTap: () => unawaited(_run(_hub.sync)),
+              ),
+              FushiIconButton(
+                icon: FushiIcons.account,
+                tooltip: account,
+                // A dot while nobody is signed in.
+                badge: !client.authenticated,
+                onTap: () => unawaited(_openSettings()),
+              ),
+            ],
+          ),
         ),
         if (working || client.pendingSync)
           Padding(
@@ -1620,11 +1686,18 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage>
         title: title,
         itemCount: items.length,
         onSeeAll: () => unawaited(_load(client, more: false, catalog: catalog)),
-        itemBuilder: (BuildContext context, int i) => _PosterCard(
-          title: items[i].name,
-          posterUrl: items[i].poster,
-          onTap: () => unawaited(_open(client, items[i])),
-        ),
+        itemBuilder: (BuildContext context, int i) {
+          final MediaItem item = items[i];
+          return _RestorablePosterFocus(
+            itemKey: '${item.type}:${item.id}',
+            registry: _activePosterNodes,
+            child: _PosterCard(
+              title: item.name,
+              posterUrl: item.poster,
+              onTap: () => unawaited(_open(client, item)),
+            ),
+          );
+        },
       );
     }
     final bool failed = _shelfFailed.contains(key);
@@ -1685,11 +1758,15 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage>
       itemCount: entries.length,
       itemBuilder: (BuildContext context, int i) {
         final LibraryEntry e = entries[i];
-        return _PosterCard(
-          title: e.item.name,
-          posterUrl: e.item.poster,
-          fraction: stremioProgressFraction(e),
-          onTap: () => unawaited(_open(client, e.item)),
+        return _RestorablePosterFocus(
+          itemKey: '${e.item.type}:${e.item.id}',
+          registry: _activePosterNodes,
+          child: _PosterCard(
+            title: e.item.name,
+            posterUrl: e.item.poster,
+            fraction: stremioProgressFraction(e),
+            onTap: () => unawaited(_open(client, e.item)),
+          ),
         );
       },
     );
@@ -1751,25 +1828,38 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage>
               ),
           ],
         ),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            children: <Widget>[
-              for (final StremioCatalog c in active.catalogs)
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: FushiSelectableChip(
-                    label: '${c.name} · ${stremioTypeLabel(c.type)}',
-                    tooltip: c.provider,
-                    selected: identical(c, selected),
-                    allowLabelOverflow: true,
-                    onSelected: _busy
-                        ? null
-                        : (bool _) =>
-                              unawaited(_load(client, more: false, catalog: c)),
+        FushiHorizontalFocusShelf(
+          itemCount: active.catalogs.length,
+          allowLeftExitToNavRail: true,
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: <Widget>[
+                for (int i = 0; i < active.catalogs.length; i++)
+                  FushiHorizontalFocusShelfItem(
+                    index: i,
+                    child: Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: FushiSelectableChip(
+                        label:
+                            '${active.catalogs[i].name} · ${stremioTypeLabel(active.catalogs[i].type)}',
+                        tooltip: active.catalogs[i].provider,
+                        selected: identical(active.catalogs[i], selected),
+                        allowLabelOverflow: true,
+                        onSelected: _busy
+                            ? null
+                            : (bool _) => unawaited(
+                                _load(
+                                  client,
+                                  more: false,
+                                  catalog: active.catalogs[i],
+                                ),
+                              ),
+                      ),
+                    ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
         ),
         if (selected != null && selected.genres.isNotEmpty)
@@ -1828,7 +1918,7 @@ double _posterCaptionHeight(BuildContext context) {
 ///
 /// Its slots have a fixed width, so the list never measures its children, and
 /// the whole shelf repaints on its own.
-class _PosterShelf extends StatelessWidget {
+class _PosterShelf extends StatefulWidget {
   const _PosterShelf({
     required this.title,
     required this.itemCount,
@@ -1842,6 +1932,19 @@ class _PosterShelf extends StatelessWidget {
   final VoidCallback? onSeeAll;
 
   @override
+  State<_PosterShelf> createState() => _PosterShelfState();
+}
+
+class _PosterShelfState extends State<_PosterShelf> {
+  final ScrollController _scrollController = ScrollController();
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     return RepaintBoundary(
       child: Column(
@@ -1851,10 +1954,10 @@ class _PosterShelf extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: _kPageInset),
             child: Row(
               children: <Widget>[
-                Expanded(child: FushiSectionTitle(title)),
-                if (onSeeAll != null)
+                Expanded(child: FushiSectionTitle(widget.title)),
+                if (widget.onSeeAll != null)
                   FushiTextButton(
-                    onPressed: onSeeAll,
+                    onPressed: widget.onSeeAll,
                     child: const Row(
                       mainAxisSize: MainAxisSize.min,
                       children: <Widget>[
@@ -1869,14 +1972,28 @@ class _PosterShelf extends StatelessWidget {
           ),
           SizedBox(
             height: _kPosterArtHeight + _posterCaptionHeight(context),
-            child: ListView.builder(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: _kPageInset),
+            child: FushiHorizontalFocusShelf(
+              controller: _scrollController,
+              itemCount: widget.itemCount,
               itemExtent: _kPosterSlot,
-              itemCount: itemCount,
-              itemBuilder: (BuildContext context, int i) => Padding(
-                padding: const EdgeInsets.only(right: 12),
-                child: itemBuilder(context, i),
+              allowLeftExitToNavRail: true,
+              child: FocusTraversalGroup(
+                policy: ReadingOrderTraversalPolicy(),
+                child: ListView.builder(
+                  controller: _scrollController,
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: _kPageInset),
+                  itemExtent: _kPosterSlot,
+                  itemCount: widget.itemCount,
+                  itemBuilder: (BuildContext context, int i) =>
+                      FushiHorizontalFocusShelfItem(
+                        index: i,
+                        child: Padding(
+                          padding: const EdgeInsets.only(right: 12),
+                          child: widget.itemBuilder(context, i),
+                        ),
+                      ),
+                ),
               ),
             ),
           ),
@@ -1885,6 +2002,80 @@ class _PosterShelf extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Registers the inner poster focus node by `type:id` while mounted so
+/// returning from `StremioMediaDetailPage` with gamepad B can always restore
+/// focus to the opened title even if shelves rebuilt.
+class _RestorablePosterFocus extends StatefulWidget {
+  const _RestorablePosterFocus({
+    required this.itemKey,
+    required this.registry,
+    required this.child,
+  });
+
+  final String itemKey;
+  final Map<String, FocusNode> registry;
+  final Widget child;
+
+  @override
+  State<_RestorablePosterFocus> createState() => _RestorablePosterFocusState();
+}
+
+class _RestorablePosterFocusState extends State<_RestorablePosterFocus> {
+  FocusNode? _registered;
+
+  void _syncRegistration() {
+    if (!mounted) return;
+    FocusNode? found;
+    void visit(Element element) {
+      if (found != null) return;
+      final Widget w = element.widget;
+      if (w is Focus &&
+          w.focusNode != null &&
+          w.focusNode!.canRequestFocus &&
+          !w.focusNode!.skipTraversal) {
+        found = w.focusNode;
+        return;
+      }
+      element.visitChildren(visit);
+    }
+
+    context.visitChildElements(visit);
+    if (found != null && !identical(_registered, found)) {
+      _registered = found;
+      widget.registry[widget.itemKey] = found!;
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _syncRegistration());
+  }
+
+  @override
+  void didUpdateWidget(covariant _RestorablePosterFocus oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.itemKey != widget.itemKey &&
+        identical(oldWidget.registry[oldWidget.itemKey], _registered)) {
+      oldWidget.registry.remove(oldWidget.itemKey);
+      _registered = null;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) => _syncRegistration());
+  }
+
+  @override
+  void dispose() {
+    if (_registered != null &&
+        identical(widget.registry[widget.itemKey], _registered)) {
+      widget.registry.remove(widget.itemKey);
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 /// A Nuvio poster: clean 2:3 rounded art with a press / hover response, a thin
@@ -2025,9 +2216,10 @@ class _HeroCard extends StatelessWidget {
     ].join(' · ');
     if (compactHorizontal) {
       final double artWidth = (width * 0.40).clamp(180.0, 290.0).toDouble();
+      // Keep the outer card non-focusable so Resume / Details / Save do not
+      // nest inside a competing focusable ancestor during D-pad traversal.
       return FushiCard(
         padding: EdgeInsets.zero,
-        onTap: onDetails,
         child: ConstrainedBox(
           constraints: BoxConstraints(minHeight: height),
           child: Row(
@@ -2037,39 +2229,43 @@ class _HeroCard extends StatelessWidget {
                 width: artWidth,
                 child: AspectRatio(
                   aspectRatio: 16 / 9,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: <Widget>[
-                      StremioNetworkImage(
-                        url: item.background ?? item.poster,
-                        cacheWidth: 640,
-                        logicalWidth: artWidth,
-                        placeholder: const StremioImagePlaceholder(),
-                      ),
-                      if (watched != null) ...<Widget>[
-                        const DecoratedBox(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.bottomCenter,
-                              end: Alignment.center,
-                              colors: <Color>[
-                                Colors.black54,
-                                Colors.transparent,
-                              ],
+                  child: InkWell(
+                    canRequestFocus: false,
+                    onTap: onDetails,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: <Widget>[
+                        StremioNetworkImage(
+                          url: item.background ?? item.poster,
+                          cacheWidth: 640,
+                          logicalWidth: artWidth,
+                          placeholder: const StremioImagePlaceholder(),
+                        ),
+                        if (watched != null) ...<Widget>[
+                          const DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.bottomCenter,
+                                end: Alignment.center,
+                                colors: <Color>[
+                                  Colors.black54,
+                                  Colors.transparent,
+                                ],
+                              ),
                             ),
                           ),
-                        ),
-                        Positioned(
-                          left: 10,
-                          right: 10,
-                          bottom: 8,
-                          child: StremioProgressBar(
-                            fraction: watched,
-                            onImage: true,
+                          Positioned(
+                            left: 10,
+                            right: 10,
+                            bottom: 8,
+                            child: StremioProgressBar(
+                              fraction: watched,
+                              onImage: true,
+                            ),
                           ),
-                        ),
+                        ],
                       ],
-                    ],
+                    ),
                   ),
                 ),
               ),
@@ -2104,32 +2300,35 @@ class _HeroCard extends StatelessWidget {
                           ),
                         ),
                       const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 6,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: <Widget>[
-                          FushiFilledButton.icon(
-                            onPressed: onPrimary,
-                            icon: const FushiIcon(FushiIcons.play),
-                            label: Text(primaryLabel),
-                          ),
-                          FushiFilledButton.tonal(
-                            onPressed: onDetails,
-                            child: const Text(StremioText.details),
-                          ),
-                          FushiIconButton(
-                            icon: saved
-                                ? FushiIcons.filled(FushiIcons.bookmark)
-                                : FushiIcons.bookmarkAdd,
-                            tooltip: saved
-                                ? StremioText.saved
-                                : StremioText.save,
-                            selected: saved,
-                            enabled: onToggleSave != null,
-                            onTap: onToggleSave,
-                          ),
-                        ],
+                      FocusTraversalGroup(
+                        policy: ReadingOrderTraversalPolicy(),
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: <Widget>[
+                            FushiFilledButton.icon(
+                              onPressed: onPrimary,
+                              icon: const FushiIcon(FushiIcons.play),
+                              label: Text(primaryLabel),
+                            ),
+                            FushiFilledButton.tonal(
+                              onPressed: onDetails,
+                              child: const Text(StremioText.details),
+                            ),
+                            FushiIconButton(
+                              icon: saved
+                                  ? FushiIcons.filled(FushiIcons.bookmark)
+                                  : FushiIcons.bookmarkAdd,
+                              tooltip: saved
+                                  ? StremioText.saved
+                                  : StremioText.save,
+                              selected: saved,
+                              enabled: onToggleSave != null,
+                              onTap: onToggleSave,
+                            ),
+                          ],
+                        ),
                       ),
                     ],
                   ),
@@ -2208,31 +2407,34 @@ class _HeroCard extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 12),
-        Row(
-          children: <Widget>[
-            Expanded(
-              child: FushiFilledButton.icon(
-                onPressed: onPrimary,
-                icon: const FushiIcon(FushiIcons.play),
-                label: Text(primaryLabel),
+        FocusTraversalGroup(
+          policy: ReadingOrderTraversalPolicy(),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: FushiFilledButton.icon(
+                  onPressed: onPrimary,
+                  icon: const FushiIcon(FushiIcons.play),
+                  label: Text(primaryLabel),
+                ),
               ),
-            ),
-            const SizedBox(width: 8),
-            FushiFilledButton.tonal(
-              onPressed: onDetails,
-              child: const Text(StremioText.details),
-            ),
-            const SizedBox(width: 8),
-            FushiIconButton(
-              icon: saved
-                  ? FushiIcons.filled(FushiIcons.bookmark)
-                  : FushiIcons.bookmarkAdd,
-              tooltip: saved ? StremioText.saved : StremioText.save,
-              selected: saved,
-              enabled: onToggleSave != null,
-              onTap: onToggleSave,
-            ),
-          ],
+              const SizedBox(width: 8),
+              FushiFilledButton.tonal(
+                onPressed: onDetails,
+                child: const Text(StremioText.details),
+              ),
+              const SizedBox(width: 8),
+              FushiIconButton(
+                icon: saved
+                    ? FushiIcons.filled(FushiIcons.bookmark)
+                    : FushiIcons.bookmarkAdd,
+                tooltip: saved ? StremioText.saved : StremioText.save,
+                selected: saved,
+                enabled: onToggleSave != null,
+                onTap: onToggleSave,
+              ),
+            ],
+          ),
         ),
       ],
     );

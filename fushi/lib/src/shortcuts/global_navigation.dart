@@ -266,7 +266,22 @@ KeyEventResult _handleGlobalFocusNavigation(
   }
 
   if (bareArrow) {
-    if (!focusNavigationEnabled) return KeyEventResult.ignored;
+    final bool isGamepadDpad =
+        GamepadButton.fromKeyEvent(event)?.isDpad == true;
+    if (!focusNavigationEnabled && !isGamepadDpad) {
+      return KeyEventResult.ignored;
+    }
+    if (!focusNavigationEnabled && isGamepadDpad) {
+      if (editable != null) return KeyEventResult.ignored;
+      final BuildContext? context =
+          FocusManager.instance.primaryFocus?.context ??
+          navigatorKey.currentContext;
+      if (context == null) return KeyEventResult.ignored;
+      FocusManager.instance.highlightStrategy =
+          FocusHighlightStrategy.alwaysTraditional;
+      gamepadMoveFocusInDirection(context, dir);
+      return KeyEventResult.handled;
+    }
     return _handleGlobalArrowFocus(navigatorKey, registry, event, dir);
   }
 
@@ -379,8 +394,9 @@ ShortcutAction? _resolveGlobalKeyboardAction(
 KeyEventResult _handleGlobalBack(
   GlobalKey<NavigatorState> navigatorKey,
   FushiShortcutRegistry registry,
-  KeyEvent event,
-) {
+  KeyEvent event, {
+  VoidCallback? onHardwareRouteTransition,
+}) {
   if (event is! KeyDownEvent) return KeyEventResult.ignored;
   final Set<ModifierKey> modifiers = _pressedModifiers();
   // TODO-847: IME 激活时 logicalKey 被改写成 process，传 physicalKey 让 registry
@@ -410,6 +426,9 @@ KeyEventResult _handleGlobalBack(
   if (event.logicalKey == LogicalKeyboardKey.escape &&
       _topRouteIsPopup(navigatorKey)) {
     return KeyEventResult.ignored;
+  }
+  if (GamepadButton.fromKeyEvent(event) != null) {
+    onHardwareRouteTransition?.call();
   }
   nav.maybePop();
   return KeyEventResult.handled;
@@ -999,6 +1018,7 @@ Widget wrapWithGlobalNavigation({
   FushiShortcutRegistry? registry,
   GlobalOpenAiAssistant? openAiAssistant,
   GlobalOpenPendingCards? openPendingCards,
+  VoidCallback? onHardwareRouteTransition,
 }) {
   final Map<ShortcutActivator, Intent> shortcuts = <ShortcutActivator, Intent>{
     // 焦点导航总开关关闭时，把 Tab / Shift+Tab 中和成 DoNothingIntent，使 Flutter
@@ -1034,6 +1054,10 @@ Widget wrapWithGlobalNavigation({
       // 关闭，此前把整块手柄逻辑一起关掉，导致默认安装上「注册表 globalBack」根本
       // 不参与解析——Android 上按 B 之所以还能返回，靠的是系统兜底（见下），于是
       // 用户把「返回」改绑到 RB 后 B 依旧退出页面。
+      if (event is KeyDownEvent &&
+          GamepadButton.fromKeyEvent(event) == GamepadButton.a) {
+        onHardwareRouteTransition?.call();
+      }
       final KeyEventResult gamepadResult = dispatchNativeGamepadButtonIntent(
         event,
       );
@@ -1056,6 +1080,7 @@ Widget wrapWithGlobalNavigation({
           navigatorKey,
           registry,
           event,
+          onHardwareRouteTransition: onHardwareRouteTransition,
         );
         if (backResult == KeyEventResult.handled) return backResult;
       }

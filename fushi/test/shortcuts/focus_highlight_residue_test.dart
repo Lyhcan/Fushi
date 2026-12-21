@@ -202,6 +202,50 @@ void main() {
         reason: 'popping back must also reset the stale ring',
       );
     });
+
+    testWidgets(
+      'handleRouteTransitionHighlight preserves traditional once when armed '
+      'by hardware nav and resets to touch for subsequent transitions',
+      (WidgetTester tester) async {
+        final GamepadService service = GamepadService(
+          navigatorKey: GlobalKey<NavigatorState>(),
+        );
+        final NavigatorObserver observer = HighlightResetNavigatorObserver(
+          service.handleRouteTransitionHighlight,
+        );
+        final GlobalKey<NavigatorState> navKey = GlobalKey<NavigatorState>();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            navigatorKey: navKey,
+            navigatorObservers: <NavigatorObserver>[observer],
+            home: const Scaffold(body: Text('home')),
+          ),
+        );
+        await tester.pump();
+
+        // Hardware A/B arms preservation for one transition.
+        service.preserveHighlightForNextScreenSwitch();
+        navKey.currentState!.push(
+          MaterialPageRoute<void>(
+            builder: (_) => const Scaffold(body: Text('detail')),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          FocusManager.instance.highlightStrategy,
+          FocusHighlightStrategy.alwaysTraditional,
+        );
+
+        // Next transition without hardware arm (touch/programmatic) MUST reset.
+        navKey.currentState!.pop();
+        await tester.pumpAndSettle();
+        expect(
+          FocusManager.instance.highlightStrategy,
+          FocusHighlightStrategy.alwaysTouch,
+        );
+      },
+    );
   });
 }
 

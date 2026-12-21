@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:fushi/i18n/strings.g.dart';
+import 'package:fushi/src/focus/fushi_focus_pane.dart';
+import 'package:fushi/src/focus/fushi_focus_scroll.dart';
 import 'package:fushi/src/media/detail/media_detail_kit.dart'
     show kMediaDetailCompletedOpacity;
 import 'package:fushi/src/media/video/cover_ui/portrait_cover_image.dart';
@@ -125,6 +127,9 @@ class VideoEpisodeRailState extends State<VideoEpisodeRail> {
     debugLabel: 'video-episode-current',
   );
 
+  /// 首张卡片的焦点节点：当当前播放集不在本季轨道内（例如切换到其他季）时兜底领焦。
+  final FocusNode _firstFocus = FocusNode(debugLabel: 'video-episode-first');
+
   @override
   void initState() {
     super.initState();
@@ -166,6 +171,7 @@ class VideoEpisodeRailState extends State<VideoEpisodeRail> {
   void dispose() {
     _controller.dispose();
     _currentFocus.dispose();
+    _firstFocus.dispose();
     super.dispose();
   }
 
@@ -212,12 +218,19 @@ class VideoEpisodeRailState extends State<VideoEpisodeRail> {
     );
   }
 
-  void _focusCurrent() {
+  /// 把焦点落到当前集卡（若在本季内），否则落到本轨道第 1 张卡。
+  void focusPrimaryOrFirst() {
     if (!mounted || !widget.active) return;
-    if (_currentPosition < 0) return;
-    if (_currentFocus.context == null) return;
-    _currentFocus.requestFocus();
+    if (_currentPosition >= 0 && _currentFocus.context != null) {
+      _currentFocus.requestFocus();
+      return;
+    }
+    if (_firstFocus.context != null) {
+      _firstFocus.requestFocus();
+    }
   }
+
+  void _focusCurrent() => focusPrimaryOrFirst();
 
   /// 把当前集滚到视口正中（首尾集钳在两端）。
   void _revealCurrent({bool animate = true}) {
@@ -264,28 +277,39 @@ class VideoEpisodeRailState extends State<VideoEpisodeRail> {
       child: FushiHorizontalEdgeFade(
         extent: 28,
         child: HorizontalDragScrollable(
-          child: ListView.separated(
+          child: FushiHorizontalFocusShelf(
             controller: _controller,
-            scrollDirection: Axis.horizontal,
-            padding: padding,
             itemCount: widget.episodes.length,
-            separatorBuilder: (_, __) => const SizedBox(width: _gap),
-            itemBuilder: (BuildContext context, int position) {
-              final int index = _globalIndexAt(position);
-              final bool selected = index == widget.currentIndex;
-              return _EpisodeRailCard(
-                key: ValueKey<String>('video-episode-card-$index'),
-                entry: widget.episodes[position],
-                // 顺位号回落取**轨道内**位置：切成季后 PV/特典组从 01 数起。
-                index: position,
-                selected: selected,
-                focusNode: selected ? _currentFocus : null,
-                width: widget.cardWidth,
-                fontSize: widget.fontSize,
-                colorScheme: widget.colorScheme,
-                onTap: () => widget.onTapEpisode(index),
-              );
-            },
+            itemExtent: widget.cardWidth + _gap,
+            allowLeftExitToNavRail: false,
+            child: ListView.separated(
+              controller: _controller,
+              scrollDirection: Axis.horizontal,
+              padding: padding,
+              itemCount: widget.episodes.length,
+              separatorBuilder: (_, __) => const SizedBox(width: _gap),
+              itemBuilder: (BuildContext context, int position) {
+                final int index = _globalIndexAt(position);
+                final bool selected = index == widget.currentIndex;
+                return FushiHorizontalFocusShelfItem(
+                  index: position,
+                  child: _EpisodeRailCard(
+                    key: ValueKey<String>('video-episode-card-$index'),
+                    entry: widget.episodes[position],
+                    // 顺位号回落取**轨道内**位置：切成季后 PV/特典组从 01 数起。
+                    index: position,
+                    selected: selected,
+                    focusNode: selected
+                        ? _currentFocus
+                        : (position == 0 ? _firstFocus : null),
+                    width: widget.cardWidth,
+                    fontSize: widget.fontSize,
+                    colorScheme: widget.colorScheme,
+                    onTap: () => widget.onTapEpisode(index),
+                  ),
+                );
+              },
+            ),
           ),
         ),
       ),
@@ -323,16 +347,32 @@ class _EpisodeRailCardState extends State<_EpisodeRailCard> {
   bool _hovered = false;
   bool _focused = false;
 
+  @override
+  void initState() {
+    super.initState();
+    FocusManager.instance.addHighlightModeListener(_onHighlightModeChanged);
+  }
+
+  @override
+  void dispose() {
+    FocusManager.instance.removeHighlightModeListener(_onHighlightModeChanged);
+    super.dispose();
+  }
+
+  void _onHighlightModeChanged(FocusHighlightMode _) {
+    if (mounted) setState(() {});
+  }
+
   /// 卡片显示号：解析出的真实集号优先，解析不出才回落顺位号（BUG-1544）。
   int get _displayNumber => widget.entry.episodeNumber ?? widget.index + 1;
 
+  bool get _keyboardFocused =>
+      _focused &&
+      FocusManager.instance.highlightMode == FocusHighlightMode.traditional;
+
   /// 焦点只在键盘 / 手柄高亮模式下算「抬升」：鼠标点开面板时当前集卡也会领到
   /// 焦点，那时不该凭空浮起。
-  bool get _lifted =>
-      _hovered ||
-      (_focused &&
-          FocusManager.instance.highlightMode ==
-              FocusHighlightMode.traditional);
+  bool get _lifted => _hovered || _keyboardFocused;
 
   void _setHovered(bool value) {
     if (_hovered == value) return;
@@ -342,6 +382,14 @@ class _EpisodeRailCardState extends State<_EpisodeRailCard> {
   void _setFocused(bool value) {
     if (_focused == value) return;
     setState(() => _focused = value);
+    if (value &&
+        FocusManager.instance.highlightMode == FocusHighlightMode.traditional) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _focused) {
+          FushiFocusScroll.ensureVisible(context, alignment: 0.5);
+        }
+      });
+    }
   }
 
   @override
@@ -349,11 +397,13 @@ class _EpisodeRailCardState extends State<_EpisodeRailCard> {
     final ColorScheme cs = widget.colorScheme;
     final FushiMotionScheme motion = context.fushiMotion;
     final bool selected = widget.selected;
+    final bool keyboardFocused = _keyboardFocused;
     final bool lifted = _lifted;
     final bool glass = isGlassDesign(context);
     final bool eink = isEinkTheme(context);
-    // 当前集：primary 色块边框（3px 外框，内圆角随之收小）+ 轻微放大；悬停 /
-    // 焦点再往上抬一档并加深投影。
+    // 当前集：primary 色块边框（3px 外框，内圆角随之收小）+ 轻微放大；
+    // 手柄 / 键盘聚焦时：未选中卡用高对比 onSurface 外框，选中卡叠加内圈白色描边，
+    // 清晰区分「正在播放」与「D-pad 当前焦点」。
     const double frame = 3;
     const double radius = FushiM3eShape.card;
     final double scale = (selected ? 1.03 : 1.0) + (lifted ? 0.03 : 0.0);
@@ -362,6 +412,9 @@ class _EpisodeRailCardState extends State<_EpisodeRailCard> {
         : (lifted || selected)
         ? fushiM3eCardShadow(context, lifted ? 1 : 0)
         : null;
+    final Color frameColor = selected
+        ? cs.primary
+        : (keyboardFocused ? cs.onSurface : Colors.transparent);
     final String label = '$_displayNumber. ${widget.entry.title}';
     // 已看完的集：画面与集号 / 标题整体降透明度（与详情页集卡、漫画章节已读
     // 行同一口径，PR #3142 拍板已读变淡同样作用到视频分集）。右上「看完」徽标
@@ -387,10 +440,19 @@ class _EpisodeRailCardState extends State<_EpisodeRailCard> {
           width: widget.width,
           padding: const EdgeInsets.all(frame),
           decoration: BoxDecoration(
-            color: selected ? cs.primary : Colors.transparent,
+            color: frameColor,
             borderRadius: const BorderRadius.all(Radius.circular(radius)),
             boxShadow: shadow,
           ),
+          foregroundDecoration: selected && keyboardFocused
+              ? BoxDecoration(
+                  borderRadius: const BorderRadius.all(Radius.circular(radius)),
+                  border: Border.all(
+                    color: cs.onPrimary.withValues(alpha: 0.92),
+                    width: 2,
+                  ),
+                )
+              : null,
           child: ClipRRect(
             borderRadius: const BorderRadius.all(
               Radius.circular(radius - frame),

@@ -3,6 +3,8 @@ import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
+import 'package:fushi/src/focus/focus_geometry.dart';
+import 'package:fushi/src/focus/fushi_focus_pane.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
@@ -449,10 +451,15 @@ class _FushiCardState extends State<FushiCard>
               ),
             ),
           );
-    if (widget.onTap == null) return card;
-    if (FushiFocusRoot.maybeControllerOf(context) == null) return card;
+    final Widget interactiveCard = widget.onLongPress == null
+        ? card
+        : GamepadLongPressActions(onLongPress: widget.onLongPress, child: card);
+    if (widget.onTap == null) return interactiveCard;
+    if (FushiFocusRoot.maybeControllerOf(context) == null) {
+      return interactiveCard;
+    }
 
-    return Actions(
+    final Widget focusableCard = Actions(
       actions: <Type, Action<Intent>>{
         ActivateIntent: CallbackAction<ActivateIntent>(
           onInvoke: (_) {
@@ -466,6 +473,12 @@ class _FushiCardState extends State<FushiCard>
         child: card,
       ),
     );
+    return widget.onLongPress == null
+        ? focusableCard
+        : GamepadLongPressActions(
+            onLongPress: widget.onLongPress,
+            child: focusableCard,
+          );
   }
 
   /// MD3（M3E）卡面：底色经状态时长渐变；圆角 / 投影跟随弹簧（形变卡悬停
@@ -5620,6 +5633,10 @@ class _FushiPageScaffoldState extends State<FushiPageScaffold> {
   /// [FushiPageScaffold.extendBodyBehindHeader] 下页头的实测高度（不含状态栏）。
   double _headerHeight = 0;
 
+  final GlobalKey _floatingHeaderKey = GlobalKey(
+    debugLabel: 'fushi-page-scaffold-header',
+  );
+
   /// [FushiPageScaffold.extendBodyBehindHeader] 下正文是否已滚离顶部（内容在
   /// 页头底下）：驱动顶部渐隐遮罩。
   final ValueNotifier<bool> _scrolledUnder = ValueNotifier<bool>(false);
@@ -5801,7 +5818,11 @@ class _FushiPageScaffoldState extends State<FushiPageScaffold> {
                   children: <Widget>[
                     // 结构恒定：两套设计系统都挂着收起外壳与滚动监听，Apple 下只是
                     // 不喂通知（页头恒显示）。
-                    header,
+                    FushiFocusPane(
+                      role: FushiFocusPaneRole.topChrome,
+                      onRevealChrome: _chrome.show,
+                      child: header,
+                    ),
                     Expanded(
                       // 页头收起只上移淡出、占位高度不变（不改正文视口，BUG-2975），
                       // 正文顶边因此停在一段空白下沿；收起时在正文顶边加一道渐隐，
@@ -6010,7 +6031,16 @@ class _FushiPageScaffoldState extends State<FushiPageScaffold> {
                   _trackScrolledUnder(notification);
                   return _chrome.handleNotification(notification);
                 },
-                child: widget.body,
+                child: FushiChromeOcclusionScope(
+                  topOcclusionGlobalY: () {
+                    if (_chrome.hidden) return null;
+                    final BuildContext? ctx = _floatingHeaderKey.currentContext;
+                    if (ctx == null) return null;
+                    return globalRectOfContext(ctx)?.bottom;
+                  },
+                  onRevealTopChrome: _chrome.show,
+                  child: widget.body,
+                ),
               ),
             ),
           ),
@@ -6041,7 +6071,11 @@ class _FushiPageScaffoldState extends State<FushiPageScaffold> {
             right: 0,
             child: FushiHeightReporter(
               onHeight: _onHeaderHeight,
-              child: header,
+              child: FushiFocusPane(
+                role: FushiFocusPaneRole.topChrome,
+                onRevealChrome: _chrome.show,
+                child: KeyedSubtree(key: _floatingHeaderKey, child: header),
+              ),
             ),
           ),
         ],

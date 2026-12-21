@@ -1,14 +1,24 @@
+import 'dart:async' show unawaited;
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 import 'package:fushi/src/focus/focus_geometry.dart';
+import 'package:fushi/src/focus/fushi_focus_pane.dart';
 import 'package:fushi/src/focus/page_scroll_registry.dart';
 
 class FushiFocusScroll {
   const FushiFocusScroll._();
 
-  /// [alignment] 默认居中（0.5）。目录/章节这类「打开即定位」的场景常要偏上
-  /// 一点（0.3），让当前行下面还能看见后续几行——给个参数，免得调用方为这一个
-  /// 旋钮自己去写裸 `Scrollable.ensureVisible`（守卫
-  /// focus_architecture_static_test 要求焦点驱动滚动只有这一个实现者）。
+  static int _activeFocusScrolls = 0;
+
+  /// True while a focus-driven scroll animation is in flight so floating chrome
+  /// controllers do not drop back onto posters mid-climb when pressing Up.
+  static bool get isFocusScrolling => _activeFocusScrolls > 0;
+
+  /// Walks enclosing scrollables from innermost to outermost so nested
+  /// horizontal shelves also scroll their outer vertical container, and
+  /// discounts visible floating chrome occlusion edges from
+  /// [FushiChromeOcclusionScope].
   static Future<void> ensureVisible(
     BuildContext context, {
     Duration duration = const Duration(milliseconds: 120),
@@ -16,20 +26,68 @@ class FushiFocusScroll {
     Curve curve = Curves.easeOutCubic,
     ScrollPositionAlignmentPolicy alignmentPolicy =
         ScrollPositionAlignmentPolicy.explicit,
-  }) async {
+  }) => _reveal(
+    context,
+    onlyIfHidden: false,
+    duration: duration,
+    alignment: alignment,
+    curve: curve,
+    alignmentPolicy: alignmentPolicy,
+  );
+
+  static void ensureVisibleIfHidden(BuildContext context) {
+    unawaited(_reveal(context, onlyIfHidden: true));
+  }
+
+  /// Animates the nearest vertical scrollable back to its start edge when
+  /// scrolled down (used when D-pad climbs out of content into topChrome).
+  static void scrollVerticalToStartIfScrolled(
+    BuildContext context, {
+    Duration duration = const Duration(milliseconds: 160),
+    Curve curve = Curves.easeOutCubic,
+  }) {
     if (!context.mounted) return;
-    final ScrollableState? scrollable = Scrollable.maybeOf(context);
-    if (scrollable == null) return;
-    await Scrollable.ensureVisible(
+    final ScrollableState? vertical = Scrollable.maybeOf(
       context,
-      alignment: alignment,
-      duration: duration,
-      curve: curve,
-      alignmentPolicy: alignmentPolicy,
+      axis: Axis.vertical,
+    );
+    if (vertical == null) return;
+    final ScrollPosition position = vertical.position;
+    if (!position.hasPixels || !position.hasContentDimensions) return;
+    final double target = position.minScrollExtent;
+    if ((position.pixels - target).abs() < 0.5) return;
+    _trackFocusScroll(
+      position.animateTo(target, duration: duration, curve: curve),
     );
   }
 
-  static void ensureVisibleIfHidden(BuildContext context) {
+  static Future<void> _trackFocusScroll(Future<void> future) {
+    _activeFocusScrolls++;
+    return future.whenComplete(() {
+      if (_activeFocusScrolls > 0) _activeFocusScrolls--;
+    });
+  }
+
+  static List<ScrollableState> _enclosingScrollables(BuildContext context) {
+    final List<ScrollableState> scrollables = <ScrollableState>[];
+    context.visitAncestorElements((Element element) {
+      if (element is StatefulElement && element.state is ScrollableState) {
+        scrollables.add(element.state as ScrollableState);
+      }
+      return true;
+    });
+    return scrollables;
+  }
+
+  static Future<void> _reveal(
+    BuildContext context, {
+    required bool onlyIfHidden,
+    Duration duration = const Duration(milliseconds: 120),
+    double alignment = 0.5,
+    Curve curve = Curves.easeOutCubic,
+    ScrollPositionAlignmentPolicy alignmentPolicy =
+        ScrollPositionAlignmentPolicy.explicit,
+  }) async {
     if (!context.mounted) return;
     final RenderObject? renderObject = context.findRenderObject();
     if (renderObject is! RenderBox ||
@@ -37,27 +95,132 @@ class FushiFocusScroll {
         !renderObject.attached) {
       return;
     }
-    final ScrollableState? scrollable = Scrollable.maybeOf(context);
-    if (scrollable == null) return;
-    final RenderObject? viewport = scrollable.context.findRenderObject();
-    if (viewport is! RenderBox || !viewport.hasSize || !viewport.attached) {
+    final List<ScrollableState> scrollables = _enclosingScrollables(context);
+    if (scrollables.isEmpty) return;
+
+    final FushiFocusPaneRole? role = FushiFocusPane.roleOf(context);
+    final bool inTopChrome = role == FushiFocusPaneRole.topChrome;
+    final bool inBottomNav = role == FushiFocusPaneRole.bottomNav;
+    final double? topOcc = inTopChrome
+        ? null
+        : FushiChromeOcclusionScope.topOcclusionGlobalYOf(context);
+    final double? bottomOcc = inBottomNav
+        ? null
+        : FushiChromeOcclusionScope.bottomOcclusionGlobalYOf(context);
+
+    // Preserve exact legacy behavior for simple unoccluded single-scrollable
+    // reveal calls (and keeps focus_architecture_static_test satisfied).
+    if (scrollables.length == 1 &&
+        topOcc == null &&
+        bottomOcc == null &&
+        !onlyIfHidden) {
+      await _trackFocusScroll(
+        Scrollable.ensureVisible(
+          context,
+          alignment: alignment,
+          duration: duration,
+          curve: curve,
+          alignmentPolicy: alignmentPolicy,
+        ),
+      );
       return;
     }
 
-    // ON-SCREEN rects (both corners mapped) so the visibility test holds under
-    // the app UI-scale Transform: `localToGlobal(Offset.zero) & size` would
-    // under-measure each box's extent by the scale factor. See focus_geometry.
-    final Rect widgetRect = globalRectOfBox(renderObject);
-    final Rect viewportRect = globalRectOfBox(viewport);
     const double tolerance = 0.5;
-    final bool fullyVisible =
-        widgetRect.top >= viewportRect.top - tolerance &&
-        widgetRect.bottom <= viewportRect.bottom + tolerance &&
-        widgetRect.left >= viewportRect.left - tolerance &&
-        widgetRect.right <= viewportRect.right + tolerance;
-    if (fullyVisible) return;
+    final Rect widgetRect = globalRectOfBox(renderObject);
+    final List<Future<void>> animations = <Future<void>>[];
 
-    ensureVisible(context);
+    for (final ScrollableState scrollable in scrollables) {
+      final ScrollPosition position = scrollable.position;
+      if (!position.hasPixels || !position.hasContentDimensions) continue;
+      final RenderObject? viewport = scrollable.context.findRenderObject();
+      if (viewport is! RenderBox || !viewport.hasSize || !viewport.attached) {
+        continue;
+      }
+      final Rect viewportRect = globalRectOfBox(viewport);
+      final bool vertical = position.axis == Axis.vertical;
+      final double scale = vertical
+          ? (viewport.size.height > 0
+                ? viewportRect.height / viewport.size.height
+                : 1.0)
+          : (viewport.size.width > 0
+                ? viewportRect.width / viewport.size.width
+                : 1.0);
+      final double effectiveScale = scale > 0 ? scale : 1.0;
+
+      final double widgetStart = vertical ? widgetRect.top : widgetRect.left;
+      final double widgetEnd = vertical ? widgetRect.bottom : widgetRect.right;
+      final double widgetExtent = widgetEnd - widgetStart;
+
+      double safeStart;
+      double safeEnd;
+      if (vertical) {
+        safeStart = topOcc != null
+            ? math.max(viewportRect.top, topOcc + 8.0 * effectiveScale)
+            : viewportRect.top;
+        safeEnd = bottomOcc != null
+            ? math.min(viewportRect.bottom, bottomOcc - 8.0 * effectiveScale)
+            : viewportRect.bottom;
+        if (safeEnd <= safeStart) {
+          safeStart = viewportRect.top;
+          safeEnd = viewportRect.bottom;
+        }
+      } else {
+        final double margin = math.min(
+          12.0 * effectiveScale,
+          viewportRect.width * 0.1,
+        );
+        safeStart = viewportRect.left + margin;
+        safeEnd = viewportRect.right - margin;
+      }
+      final double safeSpan = safeEnd - safeStart;
+
+      final bool fullyVisible =
+          widgetStart >= safeStart - tolerance &&
+          widgetEnd <= safeEnd + tolerance;
+      if (onlyIfHidden && fullyVisible) continue;
+
+      final double desiredStart;
+      if (widgetExtent >= safeSpan) {
+        // Tall card: pin top cleanly below floating chrome instead of centering
+        // half-underneath the bar.
+        desiredStart = safeStart;
+      } else if (alignmentPolicy ==
+          ScrollPositionAlignmentPolicy.keepVisibleAtStart) {
+        desiredStart = safeStart;
+      } else if (alignmentPolicy ==
+          ScrollPositionAlignmentPolicy.keepVisibleAtEnd) {
+        desiredStart = safeEnd - widgetExtent;
+      } else {
+        desiredStart = safeStart + (safeSpan - widgetExtent) * alignment;
+      }
+
+      final double globalDelta = widgetStart - desiredStart;
+      final bool isReversed =
+          position.axisDirection == AxisDirection.up ||
+          position.axisDirection == AxisDirection.left;
+      final double pixelsDelta =
+          (isReversed ? -globalDelta : globalDelta) / effectiveScale;
+      final double targetPixels = (position.pixels + pixelsDelta).clamp(
+        position.minScrollExtent,
+        position.maxScrollExtent,
+      );
+      if ((targetPixels - position.pixels).abs() < 0.5) continue;
+
+      if (duration == Duration.zero) {
+        position.jumpTo(targetPixels);
+      } else {
+        animations.add(
+          _trackFocusScroll(
+            position.animateTo(targetPixels, duration: duration, curve: curve),
+          ),
+        );
+      }
+    }
+
+    if (animations.isNotEmpty) {
+      await Future.wait<void>(animations);
+    }
   }
 
   /// 把 [context] 最近的可滚动祖先按 viewport 的 [signedFraction] 比例滚动一段。

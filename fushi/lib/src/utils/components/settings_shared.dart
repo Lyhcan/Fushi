@@ -3457,6 +3457,12 @@ class FushiAdjustableSegmented<T extends Object> extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final int currentIndex = values.indexOf(selected);
+    final bool canDecrement =
+        values.isNotEmpty && (!selectedIsCurrent || currentIndex > 0);
+    final bool canIncrement =
+        values.isNotEmpty &&
+        (!selectedIsCurrent ||
+            (currentIndex >= 0 && currentIndex < values.length - 1));
     void selectAt(int index) {
       if (values.isEmpty) return;
       final int clamped = index.clamp(0, values.length - 1);
@@ -3467,8 +3473,21 @@ class FushiAdjustableSegmented<T extends Object> extends StatelessWidget {
     return _GamepadAdjustableValue(
       focusIdPrefix: focusIdPrefix,
       focusId: focusId,
+      canIncrement: canIncrement,
+      canDecrement: canDecrement,
       onIncrement: () => selectAt(currentIndex + 1),
       onDecrement: () => selectAt(currentIndex - 1),
+      onActivate: () {
+        if (!selectedIsCurrent &&
+            currentIndex >= 0 &&
+            currentIndex < values.length) {
+          onChanged(values[currentIndex]);
+          return;
+        }
+        final BuildContext targetContext =
+            FocusManager.instance.primaryFocus?.context ?? context;
+        gamepadMoveFocusInDirection(targetContext, TraversalDirection.down);
+      },
       child: child,
     );
   }
@@ -4159,6 +4178,9 @@ class _GamepadAdjustableValue extends StatefulWidget {
     required this.child,
     this.focusId,
     this.autofocus = false,
+    this.canIncrement = true,
+    this.canDecrement = true,
+    this.onActivate,
   });
 
   final String focusIdPrefix;
@@ -4166,8 +4188,11 @@ class _GamepadAdjustableValue extends StatefulWidget {
 
   /// 挂载即抢焦点（弹出面板里唯一的调值控件用）。
   final bool autofocus;
+  final bool canIncrement;
+  final bool canDecrement;
   final VoidCallback onIncrement;
   final VoidCallback onDecrement;
+  final VoidCallback? onActivate;
   final Widget child;
 
   @override
@@ -4184,32 +4209,43 @@ class _GamepadAdjustableValueState extends State<_GamepadAdjustableValue> {
   Widget build(BuildContext context) {
     return Actions(
       actions: <Type, Action<Intent>>{
-        _AdjustUpIntent: CallbackAction<_AdjustUpIntent>(
+        _AdjustUpIntent: _ConditionalCallbackAction<_AdjustUpIntent>(
+          enabled: () => widget.canIncrement,
           onInvoke: (_) {
             widget.onIncrement();
             return null;
           },
         ),
-        _AdjustDownIntent: CallbackAction<_AdjustDownIntent>(
+        _AdjustDownIntent: _ConditionalCallbackAction<_AdjustDownIntent>(
+          enabled: () => widget.canDecrement,
           onInvoke: (_) {
             widget.onDecrement();
             return null;
           },
         ),
+        if (widget.onActivate != null)
+          ActivateIntent: CallbackAction<ActivateIntent>(
+            onInvoke: (_) {
+              widget.onActivate!();
+              return null;
+            },
+          ),
         // 只消费 D-pad 左/右（调值），其余按键**显式转发**给祖先，让它们真的到得了
-        // 页面（Y 聚焦搜索、LT/RT 换 tab、D-pad 上下在行间移焦）。原先那句「Flutter
-        // 停在第一个 ENABLED 的 action」不成立：Actions.maybeInvoke 上溯停在第一个
-        // **注册了该 Intent 类型**的层，enabled 只决定要不要 invoke，所以靠 isEnabled
-        // 让位实际是把这些按键静默吞掉。见 [GamepadButtonForwardingAction]。
+        // 页面（Y 聚焦搜索、LT/RT 换 tab、D-pad 上下在行间移焦）。边缘处不再吞掉
+        // 左/右，让焦点能够走出到侧栏 rail 或右侧动作钮。
         GamepadButtonIntent: GamepadButtonForwardingAction(
           ancestorContext: context,
           handle: (GamepadButton button) {
-            if (button == GamepadButton.dpadRight) {
+            if (button == GamepadButton.dpadRight && widget.canIncrement) {
               widget.onIncrement();
               return true;
             }
-            if (button == GamepadButton.dpadLeft) {
+            if (button == GamepadButton.dpadLeft && widget.canDecrement) {
               widget.onDecrement();
+              return true;
+            }
+            if (button == GamepadButton.a && widget.onActivate != null) {
+              widget.onActivate!();
               return true;
             }
             return false;
@@ -4231,6 +4267,15 @@ class _GamepadAdjustableValueState extends State<_GamepadAdjustableValue> {
       ),
     );
   }
+}
+
+class _ConditionalCallbackAction<T extends Intent> extends CallbackAction<T> {
+  _ConditionalCallbackAction({required this.enabled, required super.onInvoke});
+
+  final bool Function() enabled;
+
+  @override
+  bool isEnabled(T intent) => enabled();
 }
 
 /// The +/- controls of a stepper row, wrapped as a SINGLE keyboard/gamepad

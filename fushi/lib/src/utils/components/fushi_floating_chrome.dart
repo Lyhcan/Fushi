@@ -1,5 +1,8 @@
 import 'dart:math' as math;
 
+import 'package:fushi/src/focus/focus_geometry.dart';
+import 'package:fushi/src/focus/fushi_focus_pane.dart';
+import 'package:fushi/src/focus/fushi_focus_scroll.dart';
 import 'package:fushi/src/utils/components/fushi_animated_size.dart';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
@@ -207,6 +210,14 @@ class FushiFloatingChromeController extends ChangeNotifier {
     }
     if (delta > 0 && metrics.pixels <= _kHideAfterOffset) {
       _accumulated = 0;
+      return false;
+    }
+    // Climbing back up across lower shelves via D-pad focus scroll must not
+    // drop the floating bar back onto posters mid-climb; reaching the top
+    // (above) or pressing Up into topChrome always reveals it cleanly.
+    if (FushiFocusScroll.isFocusScrolling &&
+        delta < 0 &&
+        metrics.pixels > _kHideAfterOffset) {
       return false;
     }
     _accumulated += delta;
@@ -623,6 +634,30 @@ class _FushiFloatingChromeOverlayState extends State<FushiFloatingChromeOverlay>
   /// 最近的外层工具区（本层是页面自己的搜索 / 筛选行时非 null）。
   _FushiFloatingChromeOverlayState? _parent;
 
+  final GlobalKey _contentKey = GlobalKey(
+    debugLabel: 'fushi-floating-chrome-content',
+  );
+  double _lastEffectiveCollapse = 0;
+
+  int get _nestingDepth => (_parent?._nestingDepth ?? -1) + 1;
+
+  double? _topOcclusionGlobalY() {
+    final BuildContext? contentCtx = _contentKey.currentContext;
+    if (contentCtx == null || !contentCtx.mounted) return null;
+    final RenderObject? ro = contentCtx.findRenderObject();
+    if (ro is! RenderBox || !ro.hasSize || !ro.attached) return null;
+    final double localBottom = math.max(
+      0.0,
+      _visibleBottom.value - _lastEffectiveCollapse,
+    );
+    if (localBottom <= 0.5) return null;
+    final Rect globalContent = globalRectOfBox(ro);
+    final double scaleY = ro.size.height > 0
+        ? globalContent.height / ro.size.height
+        : 1.0;
+    return globalContent.top + localBottom * scaleY;
+  }
+
   /// 本层是否在可见子树里（保活的隐藏分区 [TickerMode] 关着，不该撑大遮罩）。
   bool _active = true;
 
@@ -832,7 +867,12 @@ class _FushiFloatingChromeOverlayState extends State<FushiFloatingChromeOverlay>
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          widget.chrome,
+          FushiFocusPane(
+            role: FushiFocusPaneRole.topChrome,
+            topChromeDepth: _nestingDepth,
+            onRevealChrome: controller?.show,
+            child: widget.chrome,
+          ),
           Expanded(child: widget.child),
         ],
       );
@@ -881,41 +921,46 @@ class _FushiFloatingChromeOverlayState extends State<FushiFloatingChromeOverlay>
         if (mounted) _reportReach();
       });
     }
-    final Widget chrome = Focus(
-      canRequestFocus: false,
-      skipTraversal: true,
-      onFocusChange: (bool focused) {
-        if (focused) controller.show();
-      },
-      // 嵌套工具行（页面自己的搜索 / 筛选行）与上一层页签胶囊之间统一隔
-      // [kFushiFloatingChromeGap]（加上外壳工具栏底边的 4 合计 12，M3E 组
-      // 间距），不再各页自己凑、贴在一起；本层为空时不隔（见 [_onChromeHeight]）。
-      // 量的是工具行本身，间距在外面加，树形恒定。
-      child: Padding(
-        padding: EdgeInsets.only(
-          top: nested && _chromeHeight > 0 ? widget.nestedGap : 0,
-        ),
-        child: FushiHeightReporter(
-          onHeight: _onChromeHeight,
-          // 顶层胶囊行整体缩到 [kFushiFloatingCapsuleScale]；嵌套的二级行（下划线
-          // 页签 / 搜索筛选行）不是浮动胶囊，不缩。
-          // 页头大字没有胶囊，字号按设计值，不缩。嵌套层（二级页签行）改由大字行
-          // 自己画（[FushiFloatingChromeBar.secondary]：放得下与页名同一行），
-          // 这里不再画，本层高度归零。
-          child: mastheadLayer
-              ? (nested
-                    ? const SizedBox.shrink()
-                    : FushiMastheadScope(
-                        role: FushiMastheadRole.primary,
-                        child: _FushiMastheadHost(
-                          overlay: this,
-                          scrollOffset: controller.mastheadScrollOffset,
-                          child: widget.chrome,
-                        ),
-                      ))
-              : nested
-              ? widget.chrome
-              : FushiCapsuleScale(child: widget.chrome),
+    final Widget chrome = FushiFocusPane(
+      role: FushiFocusPaneRole.topChrome,
+      topChromeDepth: _nestingDepth,
+      onRevealChrome: controller.show,
+      child: Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        onFocusChange: (bool focused) {
+          if (focused) controller.show();
+        },
+        // 嵌套工具行（页面自己的搜索 / 筛选行）与上一层页签胶囊之间统一隔
+        // [kFushiFloatingChromeGap]（加上外壳工具栏底边的 4 合计 12，M3E 组
+        // 间距），不再各页自己凑、贴在一起；本层为空时不隔（见 [_onChromeHeight]）。
+        // 量的是工具行本身，间距在外面加，树形恒定。
+        child: Padding(
+          padding: EdgeInsets.only(
+            top: nested && _chromeHeight > 0 ? widget.nestedGap : 0,
+          ),
+          child: FushiHeightReporter(
+            onHeight: _onChromeHeight,
+            // 顶层胶囊行整体缩到 [kFushiFloatingCapsuleScale]；嵌套的二级行（下划线
+            // 页签 / 搜索筛选行）不是浮动胶囊，不缩。
+            // 页头大字没有胶囊，字号按设计值，不缩。嵌套层（二级页签行）改由大字行
+            // 自己画（[FushiFloatingChromeBar.secondary]：放得下与页名同一行），
+            // 这里不再画，本层高度归零。
+            child: mastheadLayer
+                ? (nested
+                      ? const SizedBox.shrink()
+                      : FushiMastheadScope(
+                          role: FushiMastheadRole.primary,
+                          child: _FushiMastheadHost(
+                            overlay: this,
+                            scrollOffset: controller.mastheadScrollOffset,
+                            child: widget.chrome,
+                          ),
+                        ))
+                : nested
+                ? widget.chrome
+                : FushiCapsuleScale(child: widget.chrome),
+          ),
         ),
       ),
     );
@@ -928,18 +973,25 @@ class _FushiFloatingChromeOverlayState extends State<FushiFloatingChromeOverlay>
           left: 0,
           right: 0,
           bottom: 0,
-          child: FushiFloatingChromeVisibleExtent(
-            extent: _visibleBottom,
-            child: FushiFloatingChromeInset(
-              top: childTravel,
-              // 版面修正（列表缩短被夹回顶部）只发 ScrollMetricsNotification，
-              // 由最外层统一喂给 controller（BUG-3133）。
-              child: nested
-                  ? widget.child
-                  : NotificationListener<ScrollMetricsNotification>(
-                      onNotification: _onScrollMetrics,
-                      child: widget.child,
-                    ),
+          child: KeyedSubtree(
+            key: _contentKey,
+            child: FushiChromeOcclusionScope(
+              topOcclusionGlobalY: _topOcclusionGlobalY,
+              onRevealTopChrome: controller.show,
+              child: FushiFloatingChromeVisibleExtent(
+                extent: _visibleBottom,
+                child: FushiFloatingChromeInset(
+                  top: childTravel,
+                  // 版面修正（列表缩短被夹回顶部）只发 ScrollMetricsNotification，
+                  // 由最外层统一喂给 controller（BUG-3133）。
+                  child: nested
+                      ? widget.child
+                      : NotificationListener<ScrollMetricsNotification>(
+                          onNotification: _onScrollMetrics,
+                          child: widget.child,
+                        ),
+                ),
+              ),
             ),
           ),
         ),
@@ -987,6 +1039,7 @@ class _FushiFloatingChromeOverlayState extends State<FushiFloatingChromeOverlay>
                       .clamp(0.0, 1.0)
                 : scrollProgress;
             final double collapse = geometry?.collapseAt(scrollProgress) ?? 0;
+            _lastEffectiveCollapse = mastheadStack ? collapse : 0;
             // 页头底板向上铺进外壳吃掉的顶部安全区（桌面自绘标题行 / 手机
             // 状态栏），一直铺到窗口上沿：只扩绘制，不改版面与让位。
             final double bleed = mastheadStack && !nested
