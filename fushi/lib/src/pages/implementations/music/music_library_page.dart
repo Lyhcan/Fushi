@@ -49,6 +49,7 @@ import 'package:fushi/src/media/source_library/source_library_scanner.dart';
 import 'package:fushi/src/media/import/real_path_directory_picker.dart';
 import 'package:fushi/src/models/app_model.dart';
 import 'package:fushi/src/models/default_subtab_preferences.dart';
+import 'package:fushi/src/models/subtab_navigation_request.dart';
 import 'package:fushi/src/pages/implementations/music/music_album_page.dart';
 import 'package:fushi/src/pages/implementations/music/music_cd_detail.dart';
 import 'package:fushi/src/utils/components/fushi_header_more_button.dart';
@@ -532,7 +533,15 @@ class _MusicLibraryPageState extends ConsumerState<MusicLibraryPage> {
   @override
   void initState() {
     super.initState();
-    if (widget.snapshotLoader == null && _app.isPreferencesReady) {
+    externalSubtabRequest.addListener(_onExternalSubtabRequest);
+    final String? override = widget.snapshotLoader == null
+        ? consumePendingSubtabOverride(SubtabDomain.music)
+        : null;
+    if (override != null) {
+      final MusicLibrarySection initial = _resolveExternalSection(override);
+      _userSwitchedSection = true;
+      _applyExternalSection(initial);
+    } else if (widget.snapshotLoader == null && _app.isPreferencesReady) {
       final List<MusicLibrarySection> initialAvailable = <MusicLibrarySection>[
         for (final MusicLibrarySection s in MusicLibrarySection.values)
           if (musicLibrarySectionGroupOf(s) == LibrarySectionGroup.library) s,
@@ -596,8 +605,50 @@ class _MusicLibraryPageState extends ConsumerState<MusicLibraryPage> {
 
   void _onLockSessionChanged() => unawaited(_reload());
 
+  MusicLibrarySection _resolveExternalSection(String token) {
+    if (token == kSubtabGroupOnline) {
+      final List<MusicLibrarySection> online = _onlineSections;
+      if (online.isNotEmpty) return online.first;
+    }
+    return _lastLibrarySection;
+  }
+
+  void _applyExternalSection(MusicLibrarySection target) {
+    _section = target;
+    switch (musicLibrarySectionGroupOf(target)) {
+      case LibrarySectionGroup.library:
+        _lastLibrarySection = target;
+      case LibrarySectionGroup.stremio:
+        break;
+      case LibrarySectionGroup.online:
+        _lastOnlineSection = target;
+    }
+  }
+
+  void _onExternalSubtabRequest() {
+    if (widget.snapshotLoader != null || !mounted) return;
+    final SubtabNavigationRequest? request = externalSubtabRequest.value;
+    if (request == null || request.domain != SubtabDomain.music) return;
+    final String token =
+        consumePendingSubtabOverride(SubtabDomain.music) ?? request.subtab;
+    final LibrarySectionGroup targetGroup = token == kSubtabGroupOnline
+        ? LibrarySectionGroup.online
+        : LibrarySectionGroup.library;
+    final MusicLibrarySection target = _resolveExternalSection(token);
+    if (musicLibrarySectionGroupOf(_section) == targetGroup && !_importOpen) {
+      return;
+    }
+    _userSwitchedSection = true;
+    _chrome.resetToTop();
+    setState(() {
+      _importOpen = false;
+      _applyExternalSection(target);
+    });
+  }
+
   @override
   void dispose() {
+    externalSubtabRequest.removeListener(_onExternalSubtabRequest);
     MusicViewStyleStore.instance.removeListener(_onViewStyleChanged);
     MusicDiscArtIndex.instance.albums.removeListener(_onDiscArtChanged);
     _companion.dispose();

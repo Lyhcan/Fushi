@@ -53,7 +53,7 @@ import 'package:fushi/src/media/video/stremio/stremio_settings_page.dart'
     show StremioSettingsPage;
 import 'package:fushi/src/media/video/stremio/stremio_strings.dart';
 import 'package:fushi/src/media/video/stremio/stremio_video_client.dart'
-    show stremioProgressFraction;
+    show stremioPlayerVideoId, stremioProgressFraction;
 import 'package:fushi/src/models/app_model.dart';
 import 'package:fushi/src/utils/adaptive/adaptive_widgets.dart';
 import 'package:fushi/src/utils/components/fushi_floating_chrome.dart';
@@ -279,7 +279,8 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage>
     _pumpShelves();
     // Only for a tab that is on screen: a start finishing after the user moved
     // on must not refresh in the background; the next visit does it.
-    if (_visible) unawaited(_hub.syncIfAutoSyncDue());
+    if (_visible && !_hub.hasForegroundRoute)
+      unawaited(_hub.syncIfAutoSyncDue());
   }
 
   StremioClient? get _client => _hub.client;
@@ -304,7 +305,7 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage>
       _update(() => _shelfVersion++);
       _syncBrowseWithCore();
       _pumpShelves();
-      unawaited(_hub.syncIfAutoSyncDue());
+      if (!_hub.hasForegroundRoute) unawaited(_hub.syncIfAutoSyncDue());
     });
   }
 
@@ -330,6 +331,9 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage>
       _shelfWindow = _kShelfBatchSize;
       _shelfFailed.clear();
       _shelfVersion++;
+    }
+    if (_hub.hasForegroundRoute) {
+      _stopStreams();
     }
     if (_hub.initialized) _syncBrowseWithCore();
     if (_visible) setState(() {});
@@ -680,6 +684,7 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage>
         !_visible ||
         _shelfSub != null ||
         _coveredByRoute ||
+        _hub.hasForegroundRoute ||
         _busy ||
         _hub.busy) {
       return;
@@ -915,8 +920,17 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage>
   }) async {
     // The title's details and streams are asked of the core next; a shelf or
     // search still running would hold the queue ahead of them.
+    final String? activeVideoId =
+        video?.id ?? (item.type == 'movie' ? item.id : null);
     _stopStreams();
     _coveredByRoute = true;
+    _hub.beginForegroundRoute();
+    final VoidCallback? clearDetail =
+        activeVideoId != null && activeVideoId.isNotEmpty
+        ? _hub.registerActiveDetailVideo(
+            stremioPlayerVideoId(item.type, activeVideoId),
+          )
+        : null;
     try {
       await Navigator.of(context).push(
         adaptivePageRoute<void>(
@@ -937,6 +951,8 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage>
       );
     } finally {
       _coveredByRoute = false;
+      clearDetail?.call();
+      _hub.endForegroundRoute();
     }
     if (!mounted) return;
     // Progress and favorites may have changed while the player was open; the
@@ -950,6 +966,7 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage>
   Future<void> _openSettings() async {
     _stopStreams();
     _coveredByRoute = true;
+    _hub.beginForegroundRoute();
     try {
       await Navigator.of(context).push(
         adaptivePageRoute<void>(
@@ -960,6 +977,7 @@ class _StremioDevPageState extends ConsumerState<StremioDevPage>
       );
     } finally {
       _coveredByRoute = false;
+      _hub.endForegroundRoute();
     }
     if (!mounted) return;
     _update(() {});

@@ -17,6 +17,7 @@ class ExternalMediaNavigation {
   Object? _owner;
   Future<bool> Function()? _close;
   String? Function()? _videoUid;
+  String? Function()? _remoteVideoId;
   Future<void> Function()? _returnToReading;
   bool Function()? _isSourceReview;
   bool Function(Route<dynamic> route)? _ownsRoute;
@@ -25,6 +26,7 @@ class ExternalMediaNavigation {
   Future<void> _navigation = Future<void>.value();
   Future<bool>? _closing;
   String? get activeVideoUid => _videoUid?.call();
+  String? get activeRemoteVideoId => _remoteVideoId?.call();
 
   /// [route] 是不是当前登记的媒体页自己的路由。外部导航据此决定「这层交给
   /// [closeActive]」，而不是先按返回键（媒体页的返回回调是 async 的，`maybePop`
@@ -40,6 +42,7 @@ class ExternalMediaNavigation {
     Object owner,
     Future<bool> Function() close, {
     String? Function()? videoUid,
+    String? Function()? remoteVideoId,
     Future<void> Function()? returnToReading,
     bool Function()? isSourceReview,
     bool Function(Route<dynamic> route)? ownsRoute,
@@ -47,6 +50,7 @@ class ExternalMediaNavigation {
     _owner = owner;
     _close = close;
     _videoUid = videoUid;
+    _remoteVideoId = remoteVideoId;
     _returnToReading = returnToReading;
     _isSourceReview = isSourceReview;
     _ownsRoute = ownsRoute;
@@ -57,6 +61,7 @@ class ExternalMediaNavigation {
     _owner = null;
     _close = null;
     _videoUid = null;
+    _remoteVideoId = null;
     _returnToReading = null;
     _isSourceReview = null;
     _ownsRoute = null;

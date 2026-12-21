@@ -60,6 +60,8 @@ final class StremioClient {
   bool _ready = false, _closing = false;
   Future<void> _tail = Future.value();
   int _queued = 0;
+  int _globalCancelGeneration = 0;
+  Object? _activeReadOwner;
   Future<void>? _disposed;
 
   // Serialize mutations and credential writes, including restore vs logout.
@@ -68,11 +70,13 @@ final class StremioClient {
     String op,
     Future<T> Function() body, {
     bool read = false,
+    Object? cancelOwner,
+    bool Function()? isCancelled,
   }) {
     if (_closing) return Future.error(const StremioException('closed'));
     if (_queued >= 24) return Future.error(const StremioException('busy'));
     _queued++;
-    final generation = _bridge._generation;
+    final globalGen = _globalCancelGeneration;
     final result = Completer<T>();
     _tail = _tail.then((_) async {
       String? error;
@@ -80,10 +84,16 @@ final class StremioClient {
       try {
         if (!_ready && op != 'initialize')
           throw const StremioException('closed');
-        if (read && generation != _bridge._generation)
+        if (read &&
+            (globalGen != _globalCancelGeneration ||
+                (isCancelled?.call() ?? false)))
           throw const StremioException('cancelled');
+        final runBridgeGen = _bridge._generation;
+        _activeReadOwner = cancelOwner;
         final value = await body();
-        if (read && generation != _bridge._generation)
+        if (read &&
+            (globalGen != _globalCancelGeneration ||
+                runBridgeGen != _bridge._generation))
           throw const StremioException('cancelled');
         result.complete(value);
       } catch (e) {
@@ -97,6 +107,9 @@ final class StremioClient {
         }
         result.completeError(StremioException(error));
       } finally {
+        if (cancelOwner != null && identical(_activeReadOwner, cancelOwner)) {
+          _activeReadOwner = null;
+        }
         _queued--;
         _events.add(StremioEvent(op, loading: false, error: error));
       }
@@ -300,26 +313,34 @@ final class StremioClient {
     _Json fields,
     T Function(dynamic) decode, {
     bool cache = false,
-  }) => _schedule(op, () async {
-    final key = jsonEncode([op, fields]);
-    final hit = _cache.remove(key);
-    if (hit != null && hit.$1.isAfter(DateTime.now())) {
-      _cache[key] = hit;
-      return hit.$2 as T;
-    }
-    final value = decode(
-      await _bridge.invoke({
-        'op': op,
-        ...fields,
-        'generation': _bridge._generation,
-      }),
-    );
-    if (cache && cachePages > 0) {
-      if (_cache.length >= cachePages) _cache.remove(_cache.keys.first);
-      _cache[key] = (DateTime.now().add(cacheLifetime), value);
-    }
-    return value;
-  }, read: true);
+    Object? cancelOwner,
+    bool Function()? isCancelled,
+  }) => _schedule(
+    op,
+    () async {
+      final key = jsonEncode([op, fields]);
+      final hit = _cache.remove(key);
+      if (hit != null && hit.$1.isAfter(DateTime.now())) {
+        _cache[key] = hit;
+        return hit.$2 as T;
+      }
+      final value = decode(
+        await _bridge.invoke({
+          'op': op,
+          ...fields,
+          'generation': _bridge._generation,
+        }),
+      );
+      if (cache && cachePages > 0) {
+        if (_cache.length >= cachePages) _cache.remove(_cache.keys.first);
+        _cache[key] = (DateTime.now().add(cacheLifetime), value);
+      }
+      return value;
+    },
+    read: true,
+    cancelOwner: cancelOwner,
+    isCancelled: isCancelled,
+  );
 
   List<MediaItem> _media(dynamic rows) =>
       List.unmodifiable(_rows(rows).map(MediaItem.fromJson));
@@ -361,11 +382,19 @@ final class StremioClient {
     }
   }
 
+  void _cancelStream(Object owner, int? jobId) {
+    if (identical(_activeReadOwner, owner)) {
+      _bridge.cancel();
+    }
+    if (jobId != null && jobId > 0) unawaited(_abortJob(jobId));
+  }
+
   Stream<StremioShelfEvent> watchShelves(
     List<({StremioCatalog catalog, String? genre})> requests,
   ) {
     if (requests.isEmpty) return const Stream<StremioShelfEvent>.empty();
     late final StreamController<StremioShelfEvent> controller;
+    final owner = Object();
     var cancelled = false;
     var finished = false;
     int? activeJobId;
@@ -374,19 +403,25 @@ final class StremioClient {
         unawaited(() async {
           try {
             final revision = requests.first.catalog._addon._revision;
-            final start = await _read('shelves_start', {
-              'revision': revision,
-              'requests': [
-                for (var i = 0; i < requests.length; i++)
-                  {
-                    'slot': i,
-                    ...requests[i].catalog._addon._ref,
-                    'type': requests[i].catalog.type,
-                    'id': requests[i].catalog.id,
-                    if (requests[i].genre != null) 'genre': requests[i].genre,
-                  },
-              ],
-            }, (v) => v as _Json);
+            final start = await _read(
+              'shelves_start',
+              {
+                'revision': revision,
+                'requests': [
+                  for (var i = 0; i < requests.length; i++)
+                    {
+                      'slot': i,
+                      ...requests[i].catalog._addon._ref,
+                      'type': requests[i].catalog.type,
+                      'id': requests[i].catalog.id,
+                      if (requests[i].genre != null) 'genre': requests[i].genre,
+                    },
+                ],
+              },
+              (v) => v as _Json,
+              cancelOwner: owner,
+              isCancelled: () => cancelled,
+            );
             final jobId = (start['job'] as num?)?.toInt() ?? 0;
             activeJobId = jobId;
             if (cancelled || controller.isClosed || jobId == 0) {
@@ -394,9 +429,13 @@ final class StremioClient {
               return;
             }
             while (!cancelled && !controller.isClosed) {
-              final next = await _read('shelves_next', {
-                'job': jobId,
-              }, (v) => v as _Json);
+              final next = await _read(
+                'shelves_next',
+                {'job': jobId},
+                (v) => v as _Json,
+                cancelOwner: owner,
+                isCancelled: () => cancelled,
+              );
               if (cancelled || controller.isClosed || next['done'] == true) {
                 break;
               }
@@ -421,9 +460,7 @@ final class StremioClient {
       onCancel: () {
         cancelled = true;
         if (!finished) {
-          cancel();
-          final j = activeJobId;
-          if (j != null && j > 0) unawaited(_abortJob(j));
+          _cancelStream(owner, activeJobId);
         }
       },
     );
@@ -446,6 +483,7 @@ final class StremioClient {
       );
     }
     late final StreamController<StremioSearchUpdate> controller;
+    final owner = Object();
     var cancelled = false;
     var finished = false;
     int? activeJobId;
@@ -453,9 +491,13 @@ final class StremioClient {
       onListen: () {
         unawaited(() async {
           try {
-            final start = await _read('search_start', {
-              'search': trimmed,
-            }, (v) => v as _Json);
+            final start = await _read(
+              'search_start',
+              {'search': trimmed},
+              (v) => v as _Json,
+              cancelOwner: owner,
+              isCancelled: () => cancelled,
+            );
             final jobId = (start['job'] as num?)?.toInt() ?? 0;
             final total = (start['total'] as num?)?.toInt() ?? 0;
             activeJobId = jobId;
@@ -486,9 +528,13 @@ final class StremioClient {
             final accumulated = <MediaItem>[];
             var completed = 0;
             while (!cancelled && !controller.isClosed) {
-              final next = await _read('search_next', {
-                'job': jobId,
-              }, (v) => v as _Json);
+              final next = await _read(
+                'search_next',
+                {'job': jobId},
+                (v) => v as _Json,
+                cancelOwner: owner,
+                isCancelled: () => cancelled,
+              );
               if (cancelled || controller.isClosed) break;
               if (next['done'] == true) {
                 controller.add(
@@ -529,9 +575,7 @@ final class StremioClient {
       onCancel: () {
         cancelled = true;
         if (!finished) {
-          cancel();
-          final j = activeJobId;
-          if (j != null && j > 0) unawaited(_abortJob(j));
+          _cancelStream(owner, activeJobId);
         }
       },
     );
@@ -551,6 +595,7 @@ final class StremioClient {
 
   Stream<StremioStreamResult> watchStreams(String type, String videoId) {
     late final StreamController<StremioStreamResult> controller;
+    final owner = Object();
     var cancelled = false;
     var finished = false;
     int? activeJobId;
@@ -558,10 +603,13 @@ final class StremioClient {
       onListen: () {
         unawaited(() async {
           try {
-            final start = await _read('streams_start', {
-              'type': type,
-              'id': videoId,
-            }, (v) => v as _Json);
+            final start = await _read(
+              'streams_start',
+              {'type': type, 'id': videoId},
+              (v) => v as _Json,
+              cancelOwner: owner,
+              isCancelled: () => cancelled,
+            );
             final jobId = (start['job'] as num?)?.toInt() ?? 0;
             activeJobId = jobId;
             if (cancelled || controller.isClosed) {
@@ -590,9 +638,13 @@ final class StremioClient {
               ),
             );
             while (!cancelled && !controller.isClosed) {
-              final next = await _read('streams_next', {
-                'job': jobId,
-              }, (v) => v as _Json);
+              final next = await _read(
+                'streams_next',
+                {'job': jobId},
+                (v) => v as _Json,
+                cancelOwner: owner,
+                isCancelled: () => cancelled,
+              );
               if (cancelled || controller.isClosed) break;
               if (next['done'] == true) {
                 for (var i = 0; i < providers.length; i++) {
@@ -654,9 +706,7 @@ final class StremioClient {
       onCancel: () {
         cancelled = true;
         if (!finished) {
-          cancel();
-          final j = activeJobId;
-          if (j != null && j > 0) unawaited(_abortJob(j));
+          _cancelStream(owner, activeJobId);
         }
       },
     );
@@ -823,7 +873,11 @@ final class StremioClient {
     },
   );
 
-  void cancel() => _bridge.cancel();
+  void cancel() {
+    _globalCancelGeneration++;
+    _bridge.cancel();
+  }
+
   Future<void> dispose() => _disposed ??= _close();
   Future<void> _close() async {
     _closing = true;

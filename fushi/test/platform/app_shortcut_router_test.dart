@@ -79,7 +79,7 @@ void main() {
         run: (AppShortcut s) async => ran.add(s),
       );
 
-      queue.enqueue(AppShortcut.books, ready: false);
+      queue.enqueue(AppShortcut.lastBook, ready: false);
       queue.enqueue(AppShortcut.video, ready: false);
       await tester.pump();
       expect(ran, isEmpty, reason: 'not initialised yet: must wait');
@@ -103,10 +103,10 @@ void main() {
       AppShortcutQueue(
         isActive: () => true,
         run: (AppShortcut s) async => ran.add(s),
-      ).enqueue(AppShortcut.manga, ready: true);
+      ).enqueue(AppShortcut.lastVideo, ready: true);
       expect(ran, isEmpty);
       await tester.pump();
-      expect(ran, <AppShortcut>[AppShortcut.manga]);
+      expect(ran, <AppShortcut>[AppShortcut.lastVideo]);
     });
 
     testWidgets('dropped when the host is gone by the time the frame runs', (
@@ -117,7 +117,7 @@ void main() {
       AppShortcutQueue(
         isActive: () => false,
         run: (AppShortcut s) async => ran.add(s),
-      ).enqueue(AppShortcut.manga, ready: true);
+      ).enqueue(AppShortcut.lastVideo, ready: true);
       await tester.pump();
       expect(ran, isEmpty);
     });
@@ -130,7 +130,7 @@ void main() {
       push(const Scaffold(body: Text('onboarding')), 'onboarding');
       await tester.pumpAndSettle();
 
-      await run(tester, AppShortcut.books, onboardingCompleted: false);
+      await run(tester, AppShortcut.lastBook, onboardingCompleted: false);
 
       expect(selectedTabs, <HomeTab>[HomeTab.books]);
       expect(find.text('onboarding'), findsOneWidget);
@@ -214,7 +214,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('media'), findsOneWidget);
 
-      await run(tester, AppShortcut.books);
+      await run(tester, AppShortcut.lastBook);
 
       expect(selectedTabs, <HomeTab>[HomeTab.books]);
       expect(find.text('media'), findsNothing);
@@ -240,7 +240,7 @@ void main() {
       push(const _AsyncBackMediaPage(), 'manga');
       await tester.pumpAndSettle();
 
-      await run(tester, AppShortcut.books);
+      await run(tester, AppShortcut.lastBook);
 
       expect(_AsyncBackMediaPage.persists, 1);
       expect(_AsyncBackMediaPage.pops, 1);
@@ -256,7 +256,7 @@ void main() {
       push(const _FakeMediaPage(layerOpen: true, refuseClose: true), 'video');
       await tester.pumpAndSettle();
 
-      await run(tester, AppShortcut.books);
+      await run(tester, AppShortcut.lastBook);
 
       expect(find.text('media'), findsOneWidget);
     });
@@ -267,7 +267,7 @@ void main() {
       push(const _ConfirmOnBackPage(), 'editor');
       await tester.pumpAndSettle();
 
-      await run(tester, AppShortcut.books);
+      await run(tester, AppShortcut.lastBook);
 
       expect(find.text('editor'), findsOneWidget);
       expect(find.text('discard?'), findsOneWidget);
@@ -280,7 +280,7 @@ void main() {
       push(const Scaffold(body: Text('b')), 'b');
       await tester.pumpAndSettle();
 
-      await run(tester, AppShortcut.manga);
+      await run(tester, AppShortcut.lastVideo);
 
       expect(find.text('home'), findsOneWidget);
       expect(nav().canPop(), isFalse);

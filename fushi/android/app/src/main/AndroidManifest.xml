@@ -122,6 +122,30 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:scheme="fushi" android:host="pair" />
             </intent-filter>
+            <!-- Global navigation deep links (fushi:// in production, fushi-bench:// in Fushi Bench).
+                 Host allowlist deliberately excludes 'lookup' (owned by :popup PopupDictFlutterActivity),
+                 'auth', 'source', 'pair', and 'leaderboard'. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="${fushiDeepLinkScheme}" android:host="home" />
+                <data android:scheme="${fushiDeepLinkScheme}" android:host="stremio" />
+                <data android:scheme="${fushiDeepLinkScheme}" android:host="videos" />
+                <data android:scheme="${fushiDeepLinkScheme}" android:host="video" />
+                <data android:scheme="${fushiDeepLinkScheme}" android:host="books" />
+                <data android:scheme="${fushiDeepLinkScheme}" android:host="reader" />
+                <data android:scheme="${fushiDeepLinkScheme}" android:host="manga" />
+                <data android:scheme="${fushiDeepLinkScheme}" android:host="music" />
+                <data android:scheme="${fushiDeepLinkScheme}" android:host="browse" />
+                <data android:scheme="${fushiDeepLinkScheme}" android:host="browser" />
+                <data android:scheme="${fushiDeepLinkScheme}" android:host="web" />
+                <data android:scheme="${fushiDeepLinkScheme}" android:host="dictionaries" />
+                <data android:scheme="${fushiDeepLinkScheme}" android:host="dict" />
+                <data android:scheme="${fushiDeepLinkScheme}" android:host="review" />
+                <data android:scheme="${fushiDeepLinkScheme}" android:host="srs" />
+                <data android:scheme="${fushiDeepLinkScheme}" android:host="settings" />
+            </intent-filter>
             <!-- 「用其他应用打开」书 / 漫画（拍板台 oeJzVRQ9p1）：QQ / 微信 / 文件管理器
                  里点 epub 等文件。只收 content://，原生 OpenWithChannel 复制进缓存后交
                  Dart 的 LibraryCtlImporter 入库并打开。MIME 与
@@ -226,6 +250,20 @@
                 android:name="io.flutter.embedding.android.NormalTheme"
                 android:resource="@style/NormalTheme"/>
         </activity-alias>
+
+        <!-- Key Mapper ("Launch app shortcut") / Samsung Routines / launcher shortcut picker. -->
+        <activity
+            android:name=".FushiShortcutPickerActivity"
+            android:label="${fushiAppLabel}"
+            android:icon="@mipmap/launcher_icon_squircle"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.CREATE_SHORTCUT" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
 
         <activity
             android:name=".PopupDictFlutterActivity"

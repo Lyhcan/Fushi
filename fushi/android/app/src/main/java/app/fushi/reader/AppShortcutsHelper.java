@@ -36,15 +36,21 @@ public final class AppShortcutsHelper {
         List<String> moduleDisabledIds) {
         // Dart 本次仍在提供的全部快捷方式（含因启动器上限进不了菜单的）：只有不在
         // 这里的固定快捷方式才是「模块被关掉了」，也只有这里的才该被重新启用。
+        final String scheme = context.getString(R.string.fushi_deep_link_scheme);
         List<ShortcutInfoCompat> offered = new ArrayList<>();
         for (Map<String, String> item : items) {
             String id = item.get("id");
             String title = item.get("title");
             String url = item.get("url");
             if (id == null || title == null || url == null) continue;
-            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            String normalizedUrl = normalizeScheme(url, scheme);
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(normalizedUrl))
+                .setPackage(context.getPackageName())
                 .setClass(context, MainActivity.class)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                .addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        | Intent.FLAG_ACTIVITY_SINGLE_TOP);
             offered.add(new ShortcutInfoCompat.Builder(context, id)
                 .setShortLabel(title)
                 .setLongLabel(title)
@@ -119,8 +125,24 @@ public final class AppShortcutsHelper {
         }
     }
 
+    private static String normalizeScheme(String url, String scheme) {
+        if (scheme == null || scheme.isEmpty() || "fushi".equals(scheme)) {
+            return url;
+        }
+        if (url.startsWith("fushi://")) {
+            return scheme + "://" + url.substring("fushi://".length());
+        }
+        return url;
+    }
+
     private static int iconFor(String id) {
         switch (id) {
+            case "stremio":
+                return R.drawable.ic_shortcut_stremio;
+            case "lastBook":
+                return R.drawable.ic_shortcut_last_book;
+            case "lastVideo":
+                return R.drawable.ic_shortcut_last_video;
             case "lookup":
                 return R.drawable.ic_shortcut_lookup;
             case "books":

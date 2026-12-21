@@ -555,6 +555,9 @@ final class FushiRemotePush {
 
   private static func appShortcutSymbol(_ id: String) -> String {
     switch id {
+    case "stremio": return "play.tv"
+    case "lastBook": return "book.fill"
+    case "lastVideo": return "play.circle.fill"
     case "lookup": return "magnifyingglass"
     case "books": return "book"
     case "manga": return "photo.on.rectangle"

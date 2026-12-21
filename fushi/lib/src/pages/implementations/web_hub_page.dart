@@ -2,6 +2,8 @@ import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 
 import 'package:fushi/src/models/module_id.dart';
+import 'package:fushi/src/models/subtab_domain.dart';
+import 'package:fushi/src/models/subtab_navigation_request.dart';
 import 'package:fushi/src/pages/implementations/browser_extension_page.dart';
 import 'package:fushi/src/pages/implementations/fushi_web_browser_page.dart';
 import 'package:fushi/src/utils/adaptive/shell_style.dart'
@@ -81,10 +83,7 @@ class _WebHubPageState extends State<WebHubPage> {
   ];
 
   /// 通用浏览子页五端都有（[webHubSectionAvailable] 恒为 true），所以至少有一个子页。
-  late WebHubSection _section =
-      widget.initialSection != null && _sections.contains(widget.initialSection)
-      ? widget.initialSection!
-      : _sections.first;
+  late WebHubSection _section = _resolveInitialSection();
   late final Set<WebHubSection> _visited = <WebHubSection>{_section};
 
   /// 工具栏行的显隐（滚动驱动，与库页同一套规则）。
@@ -95,8 +94,54 @@ class _WebHubPageState extends State<WebHubPage> {
   /// 进首页外壳的槽。
   final FushiShellActionsSlot _actionsSlot = FushiShellActionsSlot();
 
+  WebHubSection _resolveInitialSection() {
+    final String? override = consumePendingSubtabOverride(SubtabDomain.web);
+    if (override != null) {
+      for (final WebHubSection section in _sections) {
+        if (section.name == override) return section;
+      }
+      if (_sections.contains(WebHubSection.browse)) return WebHubSection.browse;
+    }
+    return widget.initialSection != null &&
+            _sections.contains(widget.initialSection)
+        ? widget.initialSection!
+        : _sections.first;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    externalSubtabRequest.addListener(_onExternalSubtabRequest);
+  }
+
+  void _onExternalSubtabRequest() {
+    final SubtabNavigationRequest? request = externalSubtabRequest.value;
+    if (request == null || request.domain != SubtabDomain.web || !mounted) {
+      return;
+    }
+    final String token =
+        consumePendingSubtabOverride(SubtabDomain.web) ?? request.subtab;
+    WebHubSection? target;
+    for (final WebHubSection section in _sections) {
+      if (section.name == token) {
+        target = section;
+        break;
+      }
+    }
+    target ??= _sections.contains(WebHubSection.browse)
+        ? WebHubSection.browse
+        : _sections.first;
+    if (target == _section) return;
+    _chrome.resetToTop();
+    setState(() {
+      _section = target!;
+      _visited.add(target);
+    });
+  }
+
   @override
   void dispose() {
+    externalSubtabRequest.removeListener(_onExternalSubtabRequest);
     _chrome.dispose();
     _actionsSlot.dispose();
     super.dispose();

@@ -1,6 +1,9 @@
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'package:fushi/src/models/subtab_domain.dart';
+import 'package:fushi/src/models/subtab_navigation_request.dart';
+
 import 'package:fushi/src/media/drag_drop/drop_surface_scope.dart';
 import 'package:fushi/src/utils/components/fushi_floating_chrome.dart';
 import 'package:fushi/src/pages/shared/fushi_header_search_keys.dart';
@@ -231,6 +234,7 @@ class MediaLibraryShell extends StatefulWidget {
     required this.focusIdPrefix,
     this.initialView,
     this.onViewChanged,
+    this.subtabDomain,
     super.key,
   });
 
@@ -246,6 +250,10 @@ class MediaLibraryShell extends StatefulWidget {
 
   /// Called when the user switches to a non-import view.
   final ValueChanged<MediaLibraryViewKind>? onViewChanged;
+
+  /// Optional domain token enabling one-shot external deep-link sub-tab
+  /// switching without mutating user preferences.
+  final SubtabDomain? subtabDomain;
 
   @override
   State<MediaLibraryShell> createState() => _MediaLibraryShellState();
@@ -333,7 +341,14 @@ class _MediaLibraryShellState extends State<MediaLibraryShell>
   @override
   void initState() {
     super.initState();
-    final MediaLibraryViewKind? initial = widget.initialView;
+    externalSubtabRequest.addListener(_onExternalSubtabRequest);
+    final SubtabDomain? domain = widget.subtabDomain;
+    final String? override = domain == null
+        ? null
+        : consumePendingSubtabOverride(domain);
+    final MediaLibraryViewKind? initial = override != null
+        ? _resolveExternalView(override)
+        : widget.initialView;
     if (initial != null && initial != MediaLibraryViewKind.sources) {
       final int idx = widget.views.indexWhere(
         (MediaLibraryViewSpec spec) => spec.kind == initial,
@@ -349,6 +364,57 @@ class _MediaLibraryShellState extends State<MediaLibraryShell>
     }
   }
 
+  MediaLibraryViewKind? _resolveExternalView(String token) {
+    final LibrarySectionGroup targetGroup = token == kSubtabGroupOnline
+        ? LibrarySectionGroup.online
+        : LibrarySectionGroup.library;
+    for (final MediaLibraryViewSpec spec in widget.views) {
+      if (librarySectionGroupOf(spec.kind) == targetGroup) return spec.kind;
+    }
+    for (final MediaLibraryViewSpec spec in widget.views) {
+      if (spec.kind == MediaLibraryViewKind.library) return spec.kind;
+    }
+    return widget.views.isEmpty ? null : widget.views.first.kind;
+  }
+
+  void _onExternalSubtabRequest() {
+    final SubtabDomain? domain = widget.subtabDomain;
+    final SubtabNavigationRequest? request = externalSubtabRequest.value;
+    if (domain == null ||
+        request == null ||
+        request.domain != domain ||
+        !mounted) {
+      return;
+    }
+    final String token = consumePendingSubtabOverride(domain) ?? request.subtab;
+    final MediaLibraryViewKind? target = _resolveExternalView(token);
+    if (target == null) return;
+    final MediaLibraryViewKind current = widget.views[_currentIndex].kind;
+    final LibrarySectionGroup? currentGroup = librarySectionGroupOf(current);
+    final LibrarySectionGroup targetGroup = token == kSubtabGroupOnline
+        ? LibrarySectionGroup.online
+        : LibrarySectionGroup.library;
+    if (currentGroup == targetGroup &&
+        current != MediaLibraryViewKind.sources) {
+      return;
+    }
+    final int idx = widget.views.indexWhere(
+      (MediaLibraryViewSpec spec) => spec.kind == target,
+    );
+    if (idx < 0 || idx == _currentIndex) return;
+    final ModalRoute<Object?>? route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) {
+      Navigator.of(context).popUntil((Route<dynamic> above) => above == route);
+    }
+    _chromeFor(target).show();
+    setState(() {
+      _currentIndex = idx;
+      _visited.add(idx);
+      final LibrarySectionGroup? group = librarySectionGroupOf(target);
+      if (group != null) _lastInGroup[group] = target;
+    });
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -358,6 +424,7 @@ class _MediaLibraryShellState extends State<MediaLibraryShell>
 
   @override
   void dispose() {
+    externalSubtabRequest.removeListener(_onExternalSubtabRequest);
     for (final FushiFloatingChromeController chrome in _chromes.values) {
       chrome.dispose();
     }

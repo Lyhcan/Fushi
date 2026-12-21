@@ -241,9 +241,12 @@ android {
         if (fushiBenchEnabled) {
             applicationIdSuffix ".bench"
         }
+        def fushiDeepLinkScheme = fushiBenchEnabled ? "fushi-bench" : "fushi"
         manifestPlaceholders += [
             fushiAppLabel: fushiBenchEnabled ? "Fushi Bench" : "Fushi",
+            fushiDeepLinkScheme: fushiDeepLinkScheme,
         ]
+        resValue "string", "fushi_deep_link_scheme", fushiDeepLinkScheme
         // 26 = Android 8.0。别降：见 compileOptions 与 extension_abi_guard.gradle（扩展 ABI）。
         minSdkVersion 26
         targetSdk 35
@@ -285,6 +288,7 @@ android {
 
     buildFeatures {
         buildConfig true
+        resValues true
     }
 
     signingConfigs {

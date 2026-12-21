@@ -124,6 +124,15 @@ import 'package:fushi/src/lookup/global_lookup_log.dart';
 import 'package:fushi/src/lookup/lookup_deep_link.dart';
 import 'package:fushi/src/leaderboard/leaderboard_deep_link.dart';
 import 'package:fushi/src/leaderboard/leaderboard_service.dart';
+import 'package:fushi/src/media/video/stremio/stremio_gate.dart'
+    show isStremioSourcesAvailable;
+import 'package:fushi/src/models/subtab_domain.dart';
+import 'package:fushi/src/models/subtab_navigation_request.dart'
+    show requestExternalSubtab;
+import 'package:fushi/src/pages/implementations/browse_page.dart'
+    show BrowseNavigationRequest, BrowseTab, externalBrowseRequest;
+import 'package:fushi/src/platform/app_deep_link.dart';
+import 'package:fushi/src/platform/app_deep_link_actions.dart';
 import 'package:fushi/src/lookup/lookup_overlay_navigator.dart';
 import 'package:fushi/src/lookup/desktop_lookup_startup.dart';
 import 'package:fushi/src/lookup/global_lookup_controller.dart';
@@ -1246,6 +1255,12 @@ class _FushiReaderAppState extends ConsumerState<FushiReaderApp>
     run: _runAppShortcut,
   );
 
+  /// Global navigation deep links (`fushi://...` / `fushi-bench://...`).
+  late final AppDeepLinkQueue _appDeepLinks = AppDeepLinkQueue(
+    isActive: () => mounted,
+    run: _runAppDeepLink,
+  );
+
   /// 桌面小组件 / 控制中心控件点按的深链（`fushi://widget/...`，Android 与 Apple 同一套
   /// 语法），冷启动排队同上。
   late final WidgetLinkQueue _widgetLinks = WidgetLinkQueue(
@@ -2000,7 +2015,10 @@ class _FushiReaderAppState extends ConsumerState<FushiReaderApp>
     // [FushiIncomingLink]；新增一类链接在那里加，两端一起生效。
     switch (FushiIncomingLink.classify(data)) {
       case null:
-        return false;
+        final AppDeepLink? deepLink = AppDeepLink.tryParse(data);
+        if (deepLink == null) return false;
+        _queueAppDeepLink(deepLink);
+        return true;
       case CardSourceIncomingLink(:final String url):
         _queueCardSourceUrl(url);
       case PairIncomingLink(:final String url):
@@ -2130,17 +2148,68 @@ class _FushiReaderAppState extends ConsumerState<FushiReaderApp>
     if (mounted && !ready) setState(() {});
   }
 
-  Future<void> _runAppShortcut(AppShortcut shortcut) {
+  void _queueAppDeepLink(AppDeepLink link) {
+    final bool ready = mounted && ref.read(appProvider).isInitialised;
+    _appDeepLinks.enqueue(link, ready: ready);
+    if (mounted && !ready) setState(() {});
+  }
+
+  Future<void> _runAppDeepLink(AppDeepLink link) {
     final AppModel appModel = ref.read(appProvider);
-    return runAppShortcut(
-      shortcut,
+    return runAppDeepLink(
+      link,
       visibility: appModel.moduleVisibility,
       onboardingCompleted: appModel.onboardingCompleted,
+      stremioAvailable: isStremioSourcesAvailable,
       navigator: appModel.navigatorKey.currentState,
       selectHomeTab: (HomeTab tab) => homeShellTabNotifier.value = tab,
-      // 用户点「查词」就是要打字：送进搜索框。
-      openLookup: () => appModel.requestHomeDictionaryTab(focusSearch: true),
+      selectSubtab: requestExternalSubtab,
+      selectBrowseTab: (BrowseTab tab) =>
+          externalBrowseRequest.value = BrowseNavigationRequest(tab),
+      focusDictionarySearch: () =>
+          appModel.requestHomeDictionaryTab(focusSearch: true),
+      resolveResume: (AppDeepLinkResumeKind kind) =>
+          resolveAppDeepLinkResume(ref, appModel, kind),
+      fallbackHomeTab: () {
+        final List<HomeTab> tabs = homeActiveTabs(appModel.moduleVisibility);
+        return tabs.isEmpty ? null : homeLandingTab(tabs);
+      },
     );
+  }
+
+  Future<void> _runAppShortcut(AppShortcut shortcut) {
+    final AppModel appModel = ref.read(appProvider);
+    switch (shortcut) {
+      case AppShortcut.stremio:
+        return _runAppDeepLink(
+          const AppDeepLinkTab(
+            HomeTab.video,
+            module: ModuleId.video,
+            subtabDomain: SubtabDomain.video,
+            subtabToken: kSubtabGroupStremio,
+          ),
+        );
+      case AppShortcut.lastBook:
+        return _runAppDeepLink(
+          const AppDeepLinkResume(AppDeepLinkResumeKind.book),
+        );
+      case AppShortcut.lastVideo:
+        return _runAppDeepLink(
+          const AppDeepLinkResume(AppDeepLinkResumeKind.video),
+        );
+      case AppShortcut.video:
+      case AppShortcut.lookup:
+        return runAppShortcut(
+          shortcut,
+          visibility: appModel.moduleVisibility,
+          onboardingCompleted: appModel.onboardingCompleted,
+          navigator: appModel.navigatorKey.currentState,
+          selectHomeTab: (HomeTab tab) => homeShellTabNotifier.value = tab,
+          // 用户点「查词」就是要打字：送进搜索框。
+          openLookup: () =>
+              appModel.requestHomeDictionaryTab(focusSearch: true),
+        );
+    }
   }
 
   void _queueLeaderboardLink(LeaderboardDeepLink link) {
@@ -3429,6 +3498,7 @@ class _FushiReaderAppState extends ConsumerState<FushiReaderApp>
     _scheduleCardSourceNavigation();
     _schedulePairLinks();
     _appShortcuts.schedule();
+    _appDeepLinks.schedule();
     _widgetLinks.schedule();
     final LeaderboardDeepLink? argvLeaderboardLink =
         _pendingArgvLeaderboardLink;
@@ -3450,7 +3520,13 @@ class _FushiReaderAppState extends ConsumerState<FushiReaderApp>
     // notifyListeners / 语言切换重建整树），发布器按签名去重，平时不过通道。
     AppShortcutsPublisher.instance.sync(
       AppShortcut.available(appModel.moduleVisibility),
-      labelOf: (AppShortcut shortcut) => homeNavItemFor(shortcut.homeTab).label,
+      labelOf: (AppShortcut shortcut) => switch (shortcut) {
+        AppShortcut.stremio => t.app_shortcut_stremio,
+        AppShortcut.lastBook => t.app_shortcut_last_book,
+        AppShortcut.lastVideo => t.app_shortcut_last_video,
+        AppShortcut.video ||
+        AppShortcut.lookup => homeNavItemFor(shortcut.homeTab).label,
+      },
       disabledMessage: t.module_disabled_hint,
     );
     // 托盘菜单同口径：跟着模块开关与界面语言走，按签名去重。

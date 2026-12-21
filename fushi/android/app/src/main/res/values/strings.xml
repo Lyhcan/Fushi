@@ -48,4 +48,22 @@
     <string name="widget_config_vocab_mined">Mined from reading</string>
     <string name="widget_config_vocab_favorite">Favorites</string>
     <string name="widget_config_save">Save</string>
+    <string name="shortcut_picker_title">Choose Fushi shortcut</string>
+    <string name="shortcut_label_stremio">Stremio</string>
+    <string name="shortcut_label_last_book">Last book</string>
+    <string name="shortcut_label_last_video">Last video</string>
+    <string name="shortcut_label_last_manga">Last manga</string>
+    <string name="shortcut_label_videos">Videos</string>
+    <string name="shortcut_label_video_library">Video library</string>
+    <string name="shortcut_label_video_online">Online videos</string>
+    <string name="shortcut_label_books">Books</string>
+    <string name="shortcut_label_manga">Manga</string>
+    <string name="shortcut_label_music">Music</string>
+    <string name="shortcut_label_browse">Browse</string>
+    <string name="shortcut_label_downloads">Downloads</string>
+    <string name="shortcut_label_browser">Browser</string>
+    <string name="shortcut_label_dictionaries">Dictionaries</string>
+    <string name="shortcut_label_review">Review (SRS)</string>
+    <string name="shortcut_label_home">Home</string>
+    <string name="shortcut_label_settings">Settings</string>
 </resources>

@@ -10033,6 +10033,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
       this,
       _closeForExternalNavigation,
       videoUid: () => widget.remoteInfo == null ? _activeBookUid : null,
+      remoteVideoId: () => _effectiveRemoteInfo?.id,
       isSourceReview: () => _sourceReviewActive,
       returnToReading: (_sourceReviewSession ?? widget.sourceReviewSession)
           ?.onReturnToReading,

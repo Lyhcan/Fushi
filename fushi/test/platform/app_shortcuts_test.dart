@@ -18,9 +18,19 @@ void main() {
       }
     });
 
-    test('scheme and host match case-insensitively', () {
-      expect(AppShortcut.tryParse('FUSHI://Shortcut/books'), AppShortcut.books);
-    });
+    test(
+      'scheme and host match case-insensitively for fushi and fushi-bench',
+      () {
+        expect(
+          AppShortcut.tryParse('FUSHI://Shortcut/lastBook'),
+          AppShortcut.lastBook,
+        );
+        expect(
+          AppShortcut.tryParse('fushi-bench://shortcut/stremio'),
+          AppShortcut.stremio,
+        );
+      },
+    );
 
     test('rejects other fushi URLs and unknown ids', () {
       expect(AppShortcut.tryParse(null), isNull);
@@ -32,64 +42,75 @@ void main() {
     });
 
     test('each shortcut lands on the matching home tab', () {
-      expect(AppShortcut.lookup.homeTab, HomeTab.dictionaries);
-      expect(AppShortcut.books.homeTab, HomeTab.books);
-      expect(AppShortcut.manga.homeTab, HomeTab.manga);
+      expect(AppShortcut.stremio.homeTab, HomeTab.video);
       expect(AppShortcut.video.homeTab, HomeTab.video);
+      expect(AppShortcut.lastBook.homeTab, HomeTab.books);
+      expect(AppShortcut.lastVideo.homeTab, HomeTab.video);
+      expect(AppShortcut.lookup.homeTab, HomeTab.dictionaries);
     });
 
-    // 所有者 2026-09-27 拍板：只留查词 / 书 / 漫画 / 视频四条，两端一致。曾经发布
-    // 过的游戏库 / 设置 URL 不再解析（Android 固定的那两条由原生侧置灰）。
-    test('only lookup, books, manga and video exist', () {
-      expect(AppShortcut.values, [
-        AppShortcut.lookup,
-        AppShortcut.books,
-        AppShortcut.manga,
+    test('retired shortcut IDs are rejected', () {
+      expect(AppShortcut.values, <AppShortcut>[
+        AppShortcut.stremio,
         AppShortcut.video,
+        AppShortcut.lastBook,
+        AppShortcut.lastVideo,
+        AppShortcut.lookup,
       ]);
       expect(AppShortcut.tryParse('fushi://shortcut/games'), isNull);
       expect(AppShortcut.tryParse('fushi://shortcut/settings'), isNull);
+      expect(AppShortcut.tryParse('fushi://shortcut/books'), isNull);
+      expect(AppShortcut.tryParse('fushi://shortcut/manga'), isNull);
     });
   });
 
   group('AppShortcut.available', () {
-    test('same four in the same order on iOS and Android', () {
-      final List<AppShortcut> ios = AppShortcut.available(
-        ModuleVisibility.all(
-          isWindows: false,
-          isDesktop: false,
-          isIOS: true,
-          isAndroid: false,
-        ),
+    test('returns 4 multitasking shortcuts gated by Stremio availability', () {
+      final ModuleVisibility android = ModuleVisibility.all(
+        isWindows: false,
+        isDesktop: false,
+        isIOS: false,
+        isAndroid: true,
       );
-      expect(ios, [
-        AppShortcut.lookup,
-        AppShortcut.books,
-        AppShortcut.manga,
-        AppShortcut.video,
-      ]);
+      expect(
+        AppShortcut.available(android, stremioAvailable: true),
+        <AppShortcut>[
+          AppShortcut.stremio,
+          AppShortcut.lastBook,
+          AppShortcut.lastVideo,
+          AppShortcut.lookup,
+        ],
+      );
+      expect(
+        AppShortcut.available(android, stremioAvailable: false),
+        <AppShortcut>[
+          AppShortcut.video,
+          AppShortcut.lastBook,
+          AppShortcut.lastVideo,
+          AppShortcut.lookup,
+        ],
+      );
 
-      final List<AppShortcut> android = AppShortcut.available(
-        ModuleVisibility.all(
-          isWindows: false,
-          isDesktop: false,
-          isIOS: false,
-          isAndroid: true,
-        ),
+      final ModuleVisibility ios = ModuleVisibility.all(
+        isWindows: false,
+        isDesktop: false,
+        isIOS: true,
+        isAndroid: false,
       );
-      expect(android, [
-        AppShortcut.lookup,
-        AppShortcut.books,
-        AppShortcut.manga,
+      expect(AppShortcut.available(ios), <AppShortcut>[
         AppShortcut.video,
+        AppShortcut.lastBook,
+        AppShortcut.lastVideo,
+        AppShortcut.lookup,
       ]);
     });
 
     test('modules the user turned off are not offered', () {
       final List<AppShortcut> shortcuts = AppShortcut.available(
         const ModuleVisibility(<ModuleId>{ModuleId.books}),
+        stremioAvailable: true,
       );
-      expect(shortcuts, [AppShortcut.books]);
+      expect(shortcuts, <AppShortcut>[AppShortcut.lastBook]);
     });
   });
 
@@ -140,8 +161,8 @@ void main() {
           },
         ],
         'disabledMessage': 'off',
-        // 没发布的 = 模块被关掉的：这两条的固定快捷方式置灰时才说「模块已关闭」。
-        'moduleDisabledIds': <String>['books', 'manga'],
+        // 没发布的 = 模块被关掉的：这几条的固定快捷方式置灰时才说「模块已关闭」。
+        'moduleDisabledIds': <String>['stremio', 'lastBook', 'lastVideo'],
       });
     });
 
@@ -152,12 +173,12 @@ void main() {
           platformSupported: true,
         );
         publisher.sync(
-          <AppShortcut>[AppShortcut.books],
+          <AppShortcut>[AppShortcut.lastBook],
           labelOf: label,
           disabledMessage: 'off',
         );
         publisher.sync(
-          <AppShortcut>[AppShortcut.books],
+          <AppShortcut>[AppShortcut.lastBook],
           labelOf: label,
           disabledMessage: 'off',
         );
@@ -165,12 +186,12 @@ void main() {
         expect(calls, hasLength(1));
 
         publisher.sync(
-          <AppShortcut>[AppShortcut.books],
-          labelOf: (AppShortcut s) => 'Books (ja)',
+          <AppShortcut>[AppShortcut.lastBook],
+          labelOf: (AppShortcut s) => 'Last book (ja)',
           disabledMessage: 'off',
         );
         publisher.sync(
-          <AppShortcut>[AppShortcut.books, AppShortcut.video],
+          <AppShortcut>[AppShortcut.lastBook, AppShortcut.video],
           labelOf: label,
           disabledMessage: 'off',
         );
@@ -179,7 +200,7 @@ void main() {
 
         // 界面语言变了、列表没变：置灰提示文案也要跟着重发。
         publisher.sync(
-          <AppShortcut>[AppShortcut.books, AppShortcut.video],
+          <AppShortcut>[AppShortcut.lastBook, AppShortcut.video],
           labelOf: label,
           disabledMessage: 'aus',
         );
@@ -194,14 +215,14 @@ void main() {
       );
       failWith = PlatformException(code: 'rate_limited');
       publisher.sync(
-        <AppShortcut>[AppShortcut.books],
+        <AppShortcut>[AppShortcut.lastBook],
         labelOf: label,
         disabledMessage: 'off',
       );
       await pumpEventQueue();
       failWith = null;
       publisher.sync(
-        <AppShortcut>[AppShortcut.books],
+        <AppShortcut>[AppShortcut.lastBook],
         labelOf: label,
         disabledMessage: 'off',
       );
@@ -230,9 +251,16 @@ void main() {
     for (final AppShortcut shortcut in AppShortcut.values) {
       expect(java, contains('case "${shortcut.id}":'), reason: shortcut.id);
       expect(swift, contains('case "${shortcut.id}":'), reason: shortcut.id);
+      const Map<String, String> iconFiles = <String, String>{
+        'stremio': 'ic_shortcut_stremio.xml',
+        'video': 'ic_shortcut_video.xml',
+        'lastBook': 'ic_shortcut_last_book.xml',
+        'lastVideo': 'ic_shortcut_last_video.xml',
+        'lookup': 'ic_shortcut_lookup.xml',
+      };
       expect(
         File(
-          'android/app/src/main/res/drawable/ic_shortcut_${shortcut.id}.xml',
+          'android/app/src/main/res/drawable/${iconFiles[shortcut.id]}',
         ).existsSync(),
         isTrue,
         reason: shortcut.id,

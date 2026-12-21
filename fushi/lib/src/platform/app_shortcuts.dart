@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'package:fushi/src/media/video/stremio/stremio_gate.dart'
+    show isStremioSourcesAvailable;
 import 'package:fushi/src/models/module_id.dart';
 import 'package:fushi/src/models/home_tab.dart';
 import 'package:fushi/src/utils/misc/channel_constants.dart';
@@ -10,32 +12,34 @@ import 'package:fushi/src/utils/misc/channel_constants.dart';
 /// 长按 app 图标弹出的系统快捷方式（Android launcher shortcuts / iOS Home Screen
 /// quick actions）。
 ///
-/// 两端都不另起投递通道：快捷方式点下去就是一条 `fushi://shortcut/<id>` URL，
-/// Android 以 ACTION_VIEW intent 进 `receive_intent`，iOS 由 SceneDelegate 把
-/// `UIApplicationShortcutItem` 换成同一条 URL 交给 `url_events`，最终都落在
-/// main.dart 的 `handleIncomingUrl`——与 OAuth / AnkiMobile 回跳同一个入口。
+/// 两端都不另起投递通道：快捷方式点下去就是一条 `fushi://shortcut/<id>` URL
+/// （Fushi Bench 原生侧自动改写为 `fushi-bench://shortcut/<id>`），最终都落在
+/// main.dart 的 `handleIncomingUrl`——与 OAuth / AnkiMobile / Deep Links 同一个入口。
 ///
 /// 列表是**动态**发布的（而不是 Android `shortcuts.xml` / iOS Info.plist 静态
 /// 声明），因为它要跟着两样东西走：用户在「功能模块」里关掉的模块不该出现在
 /// 图标菜单里；标签要跟 app 内语言设置（不是系统语言）一致。
 ///
-/// 只有查词与三个媒体库页四条，两端一致（所有者 2026-09-27 拍板；iOS 图标菜单
-/// 本就只显示前 4 条）。游戏库 / 设置曾发布过：Android 上被固定到桌面的会被原生
-/// 侧置灰，旧 URL 在这里解析为 `null` 按「未处理」放行。
+/// 最多展示 4 条多任务高频入口：Stremio（若构建/平台可用，否则退回 Video）、
+/// 上次阅读（Last book）、上次观看（Last video）、查词（Dictionaries）。
+/// 曾经发布过的 games / settings / books / manga 在 Android 固定快捷方式里由
+/// 原生侧认领置灰。
 enum AppShortcut {
-  lookup(HomeTab.dictionaries, ModuleId.lookup),
-  books(HomeTab.books, ModuleId.books),
-  manga(HomeTab.manga, ModuleId.manga),
-  video(HomeTab.video, ModuleId.video);
+  stremio(HomeTab.video, ModuleId.video),
+  video(HomeTab.video, ModuleId.video),
+  lastBook(HomeTab.books, ModuleId.books),
+  lastVideo(HomeTab.video, ModuleId.video),
+  lookup(HomeTab.dictionaries, ModuleId.lookup);
 
   const AppShortcut(this.homeTab, this.module);
 
-  /// 点下去要落到的首页 tab。
+  /// 点下去要落到的首页 tab（或无历史条目时的回退 tab）。
   final HomeTab homeTab;
 
   /// 门控模块：用户在「功能模块」里关掉它，快捷方式就不发布、也不落地。
   final ModuleId module;
 
+  static const Set<String> _schemes = <String>{'fushi', 'fushi-bench'};
   static const String _scheme = 'fushi';
   static const String _host = 'shortcut';
 
@@ -51,7 +55,7 @@ enum AppShortcut {
     if (value == null) return null;
     final Uri? uri = Uri.tryParse(value);
     if (uri == null ||
-        uri.scheme.toLowerCase() != _scheme ||
+        !_schemes.contains(uri.scheme.toLowerCase()) ||
         uri.host.toLowerCase() != _host) {
       return null;
     }
@@ -62,11 +66,24 @@ enum AppShortcut {
     return null;
   }
 
-  /// 本平台此刻该发布的快捷方式（按展示顺序）：查词 > 书 > 漫画 > 视频。
-  static List<AppShortcut> available(ModuleVisibility visibility) => [
-    for (final AppShortcut shortcut in values)
-      if (visibility.isEnabled(shortcut.module)) shortcut,
-  ];
+  /// 本平台此刻该发布的最多 4 条快捷方式（按展示顺序）：
+  /// Stremio（不可用时为 Video）> Last book > Last video > Lookup。
+  static List<AppShortcut> available(
+    ModuleVisibility visibility, {
+    bool? stremioAvailable,
+  }) {
+    final bool useStremio = stremioAvailable ?? isStremioSourcesAvailable;
+    final List<AppShortcut> ordered = <AppShortcut>[
+      useStremio ? AppShortcut.stremio : AppShortcut.video,
+      AppShortcut.lastBook,
+      AppShortcut.lastVideo,
+      AppShortcut.lookup,
+    ];
+    return <AppShortcut>[
+      for (final AppShortcut shortcut in ordered)
+        if (visibility.isEnabled(shortcut.module)) shortcut,
+    ];
+  }
 }
 
 /// 把快捷方式列表发给原生侧。只在 Android / iOS 上生效，其余平台 no-op。

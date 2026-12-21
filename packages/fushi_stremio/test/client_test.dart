@@ -344,6 +344,22 @@ void main() {
           isA<StremioException>().having((e) => e.code, 'code', 'cancelled'),
         ),
       );
+
+      // Cancelling one progressive stream must not cancel another queued read
+      // (only the cancelled stream owner triggers the bridge cancel signal).
+      final browsableCatalog = client.catalogs.firstWhere((c) => c.browsable);
+      final shelfSub = client
+          .watchShelves([(catalog: browsableCatalog, genre: null)])
+          .listen((_) {}, onError: (_) {});
+      final queuedStreamsFuture = client
+          .watchStreams('custom_test_type', 'id')
+          .toList();
+      final queuedWatchedFuture = client.watchedVideoIds(seriesItem);
+      await shelfSub.cancel();
+      final queuedStreams = await queuedStreamsFuture;
+      expect(queuedStreams.single.done, isTrue);
+      expect(await queuedWatchedFuture, isEmpty);
+
       await client.logout();
       expect(client.library, isEmpty);
       await client.dispose();

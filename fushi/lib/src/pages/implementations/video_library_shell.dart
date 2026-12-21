@@ -11,6 +11,8 @@ import 'package:fushi/src/media/video/stremio/stremio_dev_page.dart';
 import 'package:fushi/src/media/video/stremio/stremio_gate.dart';
 import 'package:fushi/src/media/video/video_library_section.dart';
 import 'package:fushi/src/models/store_compliance.dart';
+import 'package:fushi/src/models/subtab_domain.dart';
+import 'package:fushi/src/models/subtab_navigation_request.dart';
 import 'package:fushi/src/pages/implementations/video_library_drop_port.dart';
 import 'package:fushi/src/pages/implementations/browse_online_sources_view.dart';
 import 'package:fushi/src/pages/implementations/home_video_page.dart';
@@ -203,12 +205,21 @@ class _VideoLibraryShellState extends State<VideoLibraryShell> {
   @override
   void initState() {
     super.initState();
-    final VideoLibrarySection? initial = widget.initialSection;
+    externalSubtabRequest.addListener(_onExternalSubtabRequest);
+    final String? override = consumePendingSubtabOverride(SubtabDomain.video);
+    final VideoLibrarySection? initial = override != null
+        ? _resolveExternalSection(override)
+        : widget.initialSection;
     if (initial == null || initial == VideoLibrarySection.sources) return;
+    if (!_isSectionAllowed(initial)) return;
+    _applySectionState(initial);
+  }
+
+  bool _isSectionAllowed(VideoLibrarySection section) {
     final bool online = isOnlineSourcesDomainAvailable(
       OnlineSourcesDomain.video,
     );
-    final bool allowed = switch (initial) {
+    return switch (section) {
       VideoLibrarySection.home ||
       VideoLibrarySection.series ||
       VideoLibrarySection.allVideos ||
@@ -220,36 +231,83 @@ class _VideoLibraryShellState extends State<VideoLibraryShell> {
       VideoLibrarySection.extensions => online,
       VideoLibrarySection.sources => false,
     };
-    if (!allowed) return;
-    _section = initial;
-    switch (_groupOf(initial)) {
+  }
+
+  VideoLibrarySection _resolveExternalSection(String token) {
+    if (token == kSubtabGroupStremio) {
+      return isStremioSourcesAvailable
+          ? VideoLibrarySection.stremio
+          : VideoLibrarySection.home;
+    }
+    if (token == kSubtabGroupOnline) {
+      if (StoreRestrictedCapability.externalDiscovery.isAvailable) {
+        return VideoLibrarySection.discover;
+      }
+      if (isOnlineSourcesDomainAvailable(OnlineSourcesDomain.video)) {
+        return VideoLibrarySection.onlineSources;
+      }
+      return VideoLibrarySection.home;
+    }
+    return VideoLibrarySection.home;
+  }
+
+  void _applySectionState(VideoLibrarySection value) {
+    _section = value;
+    switch (_groupOf(value)) {
       case LibrarySectionGroup.library:
-        _librarySection = initial;
+        _librarySection = value;
       case LibrarySectionGroup.stremio:
         break;
       case LibrarySectionGroup.online:
-        _onlineSection = initial;
+        _onlineSection = value;
       case null:
         break;
     }
-    if (initial == VideoLibrarySection.home ||
-        initial == VideoLibrarySection.series ||
-        initial == VideoLibrarySection.allVideos) {
-      _localSection = initial;
+    if (value == VideoLibrarySection.home ||
+        value == VideoLibrarySection.series ||
+        value == VideoLibrarySection.allVideos) {
+      _localSection = value;
     }
-    if (initial == VideoLibrarySection.mediaServers) {
+    if (value == VideoLibrarySection.mediaServers) {
       _mediaServersVisited = true;
     }
-    if (initial == VideoLibrarySection.stremio) _stremioVisited = true;
-    if (initial == VideoLibrarySection.discover ||
-        initial == VideoLibrarySection.onlineSources ||
-        initial == VideoLibrarySection.extensions) {
-      _onlineVisited.add(initial);
+    if (value == VideoLibrarySection.stremio) _stremioVisited = true;
+    if (value == VideoLibrarySection.discover ||
+        value == VideoLibrarySection.onlineSources ||
+        value == VideoLibrarySection.extensions) {
+      _onlineVisited.add(value);
     }
+  }
+
+  void _onExternalSubtabRequest() {
+    final SubtabNavigationRequest? request = externalSubtabRequest.value;
+    if (request == null || request.domain != SubtabDomain.video || !mounted) {
+      return;
+    }
+    final String? pending = consumePendingSubtabOverride(SubtabDomain.video);
+    final String token = pending ?? request.subtab;
+    final VideoLibrarySection target = _resolveExternalSection(token);
+    if (token == kSubtabGroupLibrary &&
+        _groupOf(_section) == LibrarySectionGroup.library) {
+      return;
+    }
+    if (token == kSubtabGroupOnline &&
+        _groupOf(_section) == LibrarySectionGroup.online) {
+      return;
+    }
+    if (target == _section || !_isSectionAllowed(target)) return;
+    final _VideoShellPage targetPage = _VideoShellPage.of(target);
+    if (targetPage == _VideoShellPage.of(_section)) {
+      _chromeFor(targetPage).resetToTop();
+    } else {
+      _chromeFor(targetPage).show();
+    }
+    setState(() => _applySectionState(target));
   }
 
   @override
   void dispose() {
+    externalSubtabRequest.removeListener(_onExternalSubtabRequest);
     for (final FushiFloatingChromeController chrome in _chromes.values) {
       chrome.dispose();
     }

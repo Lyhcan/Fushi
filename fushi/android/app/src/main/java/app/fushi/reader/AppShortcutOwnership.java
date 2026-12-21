@@ -26,9 +26,11 @@ final class AppShortcutOwnership {
     }
 
     /// 曾作为长按图标菜单发布过、现已下线的 id（`AppShortcut` 早期的 games / settings，
-    /// 见 200fc13b41）。只增不删：已固定到桌面的旧快捷方式一直要能被认领并置灰。
+    /// 见 200fc13b41，以及迁出长按菜单的 books / manga）。只增不删：已固定到桌面的旧
+    /// 快捷方式一直要能被认领并置灰。
     static final Set<String> RETIRED_IDS =
-        Collections.unmodifiableSet(new HashSet<>(Arrays.asList("games", "settings")));
+        Collections.unmodifiableSet(
+            new HashSet<>(Arrays.asList("games", "settings", "books", "manga")));
 
     /// [offered]：Dart 本次提供的全部 id；[moduleDisabled]：仍是应用快捷方式但模块被关掉的 id。
     static PinnedAction classifyPinned(

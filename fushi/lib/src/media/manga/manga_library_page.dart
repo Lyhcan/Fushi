@@ -87,6 +87,7 @@ class MangaLibraryPage extends ConsumerWidget {
         : MediaLibraryViewKind.library;
     return MediaLibraryShell(
       focusIdPrefix: 'manga-library-view',
+      subtabDomain: SubtabDomain.manga,
       initialView: initialView,
       onViewChanged: (MediaLibraryViewKind kind) {
         if (appModel.isPreferencesReady) {

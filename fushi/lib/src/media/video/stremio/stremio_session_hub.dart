@@ -168,6 +168,8 @@ class StremioSessionHub extends ChangeNotifier {
   String _signature = '';
   final LinkedHashMap<String, _CachedShelf> _shelves =
       LinkedHashMap<String, _CachedShelf>();
+  int _foregroundRoutes = 0;
+  final List<String> _activeDetailVideoIds = <String>[];
 
   /// The core is up and the preferences are loaded.
   bool get initialized => _initialized;
@@ -192,6 +194,51 @@ class StremioSessionHub extends ChangeNotifier {
   /// Changes whenever the account or the addon set changed: shelves fetched
   /// under an older epoch are stale.
   int get epoch => _epoch;
+
+  /// True while a foreground Stremio route (detail page, settings, or an
+  /// incoming deep link transitioning to one) is active above the browse tab.
+  bool get hasForegroundRoute => _foregroundRoutes > 0;
+
+  /// Marks the start of a foreground route so `StremioDevPage` stops/defers
+  /// background shelf jobs until [endForegroundRoute] balances this call.
+  void beginForegroundRoute() {
+    _foregroundRoutes++;
+    if (_foregroundRoutes == 1) notifyListeners();
+  }
+
+  /// Balances [beginForegroundRoute]. When the counter returns to zero,
+  /// listeners are notified so visible browse shelves can resume cleanly.
+  void endForegroundRoute() {
+    if (_foregroundRoutes == 0) return;
+    _foregroundRoutes--;
+    if (_foregroundRoutes == 0) notifyListeners();
+  }
+
+  /// Runs [body] with a balanced foreground route guard.
+  Future<T> runForegroundRoute<T>(Future<T> Function() body) async {
+    beginForegroundRoute();
+    try {
+      return await body();
+    } finally {
+      endForegroundRoute();
+    }
+  }
+
+  /// Registers [playerVideoId] as having an open detail page and returns an
+  /// idempotent disposer to clear that registration on close.
+  VoidCallback registerActiveDetailVideo(String playerVideoId) {
+    _activeDetailVideoIds.add(playerVideoId);
+    bool removed = false;
+    return () {
+      if (removed) return;
+      removed = true;
+      _activeDetailVideoIds.remove(playerVideoId);
+    };
+  }
+
+  /// True when a detail page for [playerVideoId] is currently open.
+  bool isDetailOpenFor(String playerVideoId) =>
+      _activeDetailVideoIds.contains(playerVideoId);
 
   // ── start ────────────────────────────────────────────────────────────────
 
@@ -510,6 +557,8 @@ class StremioSessionHub extends ChangeNotifier {
     _lastSyncedAt = null;
     _signature = '';
     _shelves.clear();
+    _foregroundRoutes = 0;
+    _activeDetailVideoIds.clear();
     _epoch++;
   }
 

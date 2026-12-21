@@ -83,6 +83,7 @@ class _HomeReaderPageState extends BaseTabPageState<HomeReaderPage> {
         : MediaLibraryViewKind.library;
     return MediaLibraryShell(
       focusIdPrefix: 'book-library-view',
+      subtabDomain: SubtabDomain.books,
       initialView: initialView,
       onViewChanged: (MediaLibraryViewKind kind) {
         if (appModelNoUpdate.isPreferencesReady) {
