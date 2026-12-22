@@ -1,6 +1,13 @@
 import 'dart:convert';
 
 import 'package:fushi/src/media/video/video_horizontal_seek_gesture.dart';
+import 'package:fushi/src/utils/misc/playback_speed.dart'
+    show
+        kCustomSpeedToggleADefault,
+        kCustomSpeedToggleBDefault,
+        kVideoPlaybackSpeedMax,
+        kVideoPlaybackSpeedMin,
+        snapVideoPlaybackSpeed;
 
 class VideoAsbplayerConfig {
   const VideoAsbplayerConfig({
@@ -9,6 +16,8 @@ class VideoAsbplayerConfig {
     required this.speedStep,
     required this.doubleTapSeekSeconds,
     required this.longPressSpeed,
+    this.customSpeedA = kCustomSpeedToggleADefault,
+    this.customSpeedB = kCustomSpeedToggleBDefault,
     required this.dragSeekSensitivity,
     required this.tapTogglesPlayback,
     required this.doubleTapTogglesPlayback,
@@ -57,6 +66,8 @@ class VideoAsbplayerConfig {
   final int longSeekSeconds;
   final double speedStep;
   final double longPressSpeed;
+  final double customSpeedA;
+  final double customSpeedB;
 
   /// 移动端横滑拖动 seek 的灵敏度档位（BUG-1485）。语义是「拖过整屏 = 多长视频时间」，
   /// 与视频总时长解耦；换算模型见 [VideoHorizontalSeekGesture]。仅移动端消费（桌面
@@ -97,6 +108,8 @@ class VideoAsbplayerConfig {
     double? speedStep,
     int? doubleTapSeekSeconds,
     double? longPressSpeed,
+    double? customSpeedA,
+    double? customSpeedB,
     VideoSeekSensitivity? dragSeekSensitivity,
     bool? tapTogglesPlayback,
     bool? doubleTapTogglesPlayback,
@@ -109,6 +122,8 @@ class VideoAsbplayerConfig {
       speedStep: speedStep ?? this.speedStep,
       doubleTapSeekSeconds: doubleTapSeekSeconds ?? this.doubleTapSeekSeconds,
       longPressSpeed: longPressSpeed ?? this.longPressSpeed,
+      customSpeedA: customSpeedA ?? this.customSpeedA,
+      customSpeedB: customSpeedB ?? this.customSpeedB,
       dragSeekSensitivity: dragSeekSensitivity ?? this.dragSeekSensitivity,
       tapTogglesPlayback: tapTogglesPlayback ?? this.tapTogglesPlayback,
       doubleTapTogglesPlayback:
@@ -125,6 +140,8 @@ class VideoAsbplayerConfig {
     'speedStep': speedStep,
     'doubleTapSeekSeconds': doubleTapSeekSeconds,
     'longPressSpeed': longPressSpeed,
+    'customSpeedA': customSpeedA,
+    'customSpeedB': customSpeedB,
     'dragSeekSensitivity': dragSeekSensitivity.name,
     'tapTogglesPlayback': tapTogglesPlayback,
     'doubleTapTogglesPlayback': doubleTapTogglesPlayback,
@@ -159,6 +176,18 @@ class VideoAsbplayerConfig {
           raw['longPressSpeed'],
           defaults.longPressSpeed,
         ).clamp(1.0, 4.0).toDouble(),
+        customSpeedA: snapVideoPlaybackSpeed(
+          _readDouble(
+            raw['customSpeedA'],
+            defaults.customSpeedA,
+          ).clamp(kVideoPlaybackSpeedMin, kVideoPlaybackSpeedMax).toDouble(),
+        ),
+        customSpeedB: snapVideoPlaybackSpeed(
+          _readDouble(
+            raw['customSpeedB'],
+            defaults.customSpeedB,
+          ).clamp(kVideoPlaybackSpeedMin, kVideoPlaybackSpeedMax).toDouble(),
+        ),
         dragSeekSensitivity: _readDragSeekSensitivity(
           raw['dragSeekSensitivity'],
         ),

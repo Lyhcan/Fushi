@@ -10,6 +10,8 @@ import 'package:fushi/src/focus/focus_geometry.dart';
 import 'package:fushi/src/focus/fushi_focus_pane.dart';
 import 'package:fushi/src/focus/main_window_focus_gate.dart';
 import 'package:fushi/src/focus/fushi_focus_scroll.dart';
+import 'package:fushi/src/focus/page_focus_ownership.dart'
+    show isMediaSurfaceFocusNode;
 import 'package:fushi/src/sync/desktop_foreground_guard.dart';
 
 @immutable
@@ -640,6 +642,7 @@ class FushiFocusController extends ChangeNotifier {
     if (node is FocusScopeNode) return false;
     if (identical(node, fallbackNode)) return false;
     if (!node.canRequestFocus || node.skipTraversal) return false;
+    if (isMediaSurfaceFocusNode(node)) return false;
     final BuildContext? context = node.context;
     if (context == null || !_isCurrentRoute(context)) return false;
     for (final FocusNode ancestor in node.ancestors) {

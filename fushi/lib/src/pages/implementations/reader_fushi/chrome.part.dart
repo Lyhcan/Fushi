@@ -2200,18 +2200,20 @@ extension _ReaderChrome on _ReaderFushiPageState {
           onPressed: () => unawaited(_audiobookController!.togglePlayPause()),
         );
       case ReaderControlItem.audiobookSeekBack:
+        final int sec = ReaderFushiSource.instance.audiobookRewindSeconds;
         return ReaderHeaderAction(
-          icon: FushiIcons.replay10,
-          label: '-10s',
+          icon: audiobookSeekIcon(forward: false, seconds: sec),
+          label: audiobookSeekTooltip(forward: false, seconds: sec),
           semanticsId: 'fushi.reader.control.audiobook_seek_back',
-          onPressed: () => unawaited(_audiobookController!.seekRelative(-10)),
+          onPressed: () => unawaited(_audiobookController!.seekRelative(-sec)),
         );
       case ReaderControlItem.audiobookSeekForward:
+        final int sec = ReaderFushiSource.instance.audiobookForwardSeconds;
         return ReaderHeaderAction(
-          icon: FushiIcons.forward10,
-          label: '+10s',
+          icon: audiobookSeekIcon(forward: true, seconds: sec),
+          label: audiobookSeekTooltip(forward: true, seconds: sec),
           semanticsId: 'fushi.reader.control.audiobook_seek_forward',
-          onPressed: () => unawaited(_audiobookController!.seekRelative(10)),
+          onPressed: () => unawaited(_audiobookController!.seekRelative(sec)),
         );
       case ReaderControlItem.audiobookFollow:
         final bool on = _audiobookController!.followAudio.value;

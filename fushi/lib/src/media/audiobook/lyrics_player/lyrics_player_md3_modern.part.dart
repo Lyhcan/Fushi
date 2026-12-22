@@ -274,9 +274,12 @@ List<Widget> _modernTransportButtons(
     if (seekBy != null)
       tonal(
         key: const ValueKey<String>('lyrics_seek_back_button'),
-        tooltip: '-10s',
-        onPressed: () => seekBy(-10),
-        icon: FushiIcons.replay10,
+        tooltip: audiobookSeekTooltip(
+          forward: false,
+          seconds: data.rewindSeconds,
+        ),
+        onPressed: () => seekBy(-data.rewindSeconds),
+        icon: audiobookSeekIcon(forward: false, seconds: data.rewindSeconds),
       ),
     if (onReplay != null)
       FushiIconButtonControl(
@@ -307,9 +310,12 @@ List<Widget> _modernTransportButtons(
     if (seekBy != null)
       tonal(
         key: const ValueKey<String>('lyrics_seek_forward_button'),
-        tooltip: '+10s',
-        onPressed: () => seekBy(10),
-        icon: FushiIcons.forward10,
+        tooltip: audiobookSeekTooltip(
+          forward: true,
+          seconds: data.forwardSeconds,
+        ),
+        onPressed: () => seekBy(data.forwardSeconds),
+        icon: audiobookSeekIcon(forward: true, seconds: data.forwardSeconds),
       ),
   ];
 }

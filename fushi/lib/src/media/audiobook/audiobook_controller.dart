@@ -68,9 +68,13 @@ class AudiobookPlayerController extends ChangeNotifier {
   AudiobookPlayerController({
     @visibleForTesting
     Duration positionPollPeriod = const Duration(milliseconds: 125),
-  }) : _positionPollPeriod = positionPollPeriod;
+    @visibleForTesting
+    Duration speedPersistDebounce = const Duration(milliseconds: 350),
+  }) : _positionPollPeriod = positionPollPeriod,
+       _speedPersistDebounce = speedPersistDebounce;
 
   final Duration _positionPollPeriod;
+  final Duration _speedPersistDebounce;
 
   // ── 内部状态 ──────────────────────────────────────────────────────────────
 
@@ -125,10 +129,33 @@ class AudiobookPlayerController extends ChangeNotifier {
   Future<void>? _stopPlaybackFuture;
   bool _teardownDone = false;
   Timer? _deferredPauseSaveTimer;
+  Timer? _speedPersistTimer;
+  double? _pendingSpeedPersist;
 
   void _cancelDeferredPauseSave() {
     _deferredPauseSaveTimer?.cancel();
     _deferredPauseSaveTimer = null;
+  }
+
+  void _queueSpeedPersist(double speed) {
+    _pendingSpeedPersist = speed;
+    _speedPersistTimer?.cancel();
+    _speedPersistTimer = Timer(
+      _speedPersistDebounce,
+      _flushPendingSpeedPersist,
+    );
+  }
+
+  void _flushPendingSpeedPersist() {
+    _speedPersistTimer?.cancel();
+    _speedPersistTimer = null;
+    final double? pending = _pendingSpeedPersist;
+    _pendingSpeedPersist = null;
+    if (pending == null) return;
+    final Future<void> Function(double)? persist = onSpeedPersist;
+    if (persist != null) {
+      unawaited(persist(pending));
+    }
   }
 
   /// 测试注入：模拟 stop 平台层抛错，验证 disposeAndRelease 仍完成资源收束。
@@ -1666,6 +1693,7 @@ class AudiobookPlayerController extends ChangeNotifier {
   /// 窗口里把当前位置 await 写穿，保证退到后台那一刻的进度可靠落库。
   Future<void> flushPosition() async {
     _cancelDeferredPauseSave();
+    _flushPendingSpeedPersist();
     final String? uid = _audiobook?.bookKey;
     if (uid == null) {
       await _positionWriteTail;
@@ -1865,6 +1893,7 @@ class AudiobookPlayerController extends ChangeNotifier {
   /// 这段文档此前写的正好相反，是当初把死锁写进来的直接来源，别再改回去。
   Future<void> play() async {
     _cancelDeferredPauseSave();
+    _flushPendingSpeedPersist();
     // 对齐 Sasayaki：首次 play 之后才允许跨章自动翻页。打开书 / 恢复
     // 位置阶段 cue 与 reader 当前章不一致是常态，不应在用户没按播放时
     // 就把 reader 拉到音频章。
@@ -1971,6 +2000,7 @@ class AudiobookPlayerController extends ChangeNotifier {
 
   Future<void> pause({bool deferPositionSave = false}) async {
     _cancelDeferredPauseSave();
+    _flushPendingSpeedPersist();
     // TODO-2389：用户在插图停留期按暂停——成对作废，让 awaitImageChapterPause
     // 的 await 立刻返回（且续体因 epoch 不匹配不会把播放又恢复回去）。
     _invalidateImageChapterPause();
@@ -2513,13 +2543,11 @@ class AudiobookPlayerController extends ChangeNotifier {
   /// 一次以处理 just_audio 内部偶发丢速场景。
   Future<void> setSpeed(double speed) async {
     final double prev = _player.speed;
+    _cancelPageStopTimer();
     await _player.setSpeed(speed);
     notifyListeners();
     if ((speed - prev).abs() < 0.001) return;
-    final Future<void> Function(double)? persist = onSpeedPersist;
-    if (persist != null) {
-      unawaited(persist(speed));
-    }
+    _queueSpeedPersist(speed);
   }
 
   // ── 内部实现 ───────────────────────────────────────────────────────────────
@@ -3707,6 +3735,7 @@ class AudiobookPlayerController extends ChangeNotifier {
 
   Future<void> _stopPlaybackOnce() async {
     _cancelDeferredPauseSave();
+    _flushPendingSpeedPersist();
     // TODO-2389：退出阅读器是 reader 级作废（`_stopRequested` 已同步立起，续体
     // 即便被唤醒也不得恢复播放）。
     _invalidateReaderTransition();
@@ -3901,6 +3930,7 @@ class AudiobookPlayerController extends ChangeNotifier {
     if (_teardownDone) return;
     _teardownDone = true;
     _cancelDeferredPauseSave();
+    _flushPendingSpeedPersist();
     // stopPlayback 已写穿最终 live position；stop 后再 force-save 会把归零值覆盖回去。
     if (!_stopRequested) {
       _maybeSavePosition(force: true);

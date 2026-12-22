@@ -10,6 +10,7 @@ import 'package:fushi/src/lookup/lookup_overlay_navigator.dart';
 import 'package:fushi/src/utils/window_caption_channel.dart';
 
 import 'package:fushi/src/shortcuts/context_menu_trigger.dart';
+import 'package:fushi/src/shortcuts/dictionary_popup_gamepad.dart';
 import 'package:fushi/src/shortcuts/focus_navigation_shortcuts.dart';
 import 'package:fushi/src/shortcuts/input_binding.dart';
 import 'package:fushi/src/shortcuts/mouse_binding_dispatch.dart';
@@ -1063,13 +1064,29 @@ Widget wrapWithGlobalNavigation({
       );
       if (gamepadResult == KeyEventResult.handled) return gamepadResult;
       // 手柄重设计 P2（Android 键事件链）：页面 Actions 没消费的手柄按钮，弹窗
-      // 可见时按 dictionaryPopup scope 解析（词条导航/制卡/发音）——与桌面轮询
+      // 可见时按 dictionaryPopup scope 解析（词条导航/制卡/发音/AI 解释）——与桌面轮询
       // 路径 GamepadService._dispatchButton 的弹窗兜底同一入口、同一次序。
       if (event is KeyDownEvent) {
         final GamepadButton? nativeButton = GamepadButton.fromKeyEvent(event);
         if (nativeButton != null &&
             tryDictionaryPopupGamepadButton(registry, nativeButton)) {
           return KeyEventResult.handled;
+        }
+        if (registry != null && focusedEditableText() == null) {
+          final DictionaryPopupGamepadHooks? popupHooks =
+              DictionaryPopupGamepadRegistry.current;
+          if (popupHooks != null && popupHooks.triggerAiExplain != null) {
+            final ShortcutAction? popupKeyAction = registry.resolveKeyboard(
+              event.logicalKey,
+              modifiers: _pressedModifiers(),
+              scope: ShortcutScope.dictionaryPopup,
+              physicalKey: event.physicalKey,
+            );
+            if (popupKeyAction == ShortcutAction.popupAiExplain) {
+              unawaited(popupHooks.triggerAiExplain!());
+              return KeyEventResult.handled;
+            }
+          }
         }
       }
       // TODO-700 T1：注册表驱动的全局返回回退（Esc / Alt+← / B，或用户改键后的

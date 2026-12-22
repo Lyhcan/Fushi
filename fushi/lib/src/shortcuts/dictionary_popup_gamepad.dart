@@ -25,6 +25,7 @@ class DictionaryPopupGamepadHooks {
     required this.mineFirstEntry,
     required this.playFirstAudio,
     required this.scrollBy,
+    this.triggerAiExplain,
     this.setAnalogScrollVelocity,
     this.onClearPendingScroll,
   });
@@ -41,6 +42,9 @@ class DictionaryPopupGamepadHooks {
 
   /// 发音：点第一个可见词条的发音按钮（`fushiPopupPlayFirstAudio`）。
   final Future<void> Function() playFirstAudio;
+
+  /// Trigger or cancel AI explanation on the top-most visible popup.
+  final Future<void> Function()? triggerAiExplain;
 
   /// 右摇杆连续滚动弹窗内容 [dy] CSS 像素（正=内容向下滚）。
   final Future<void> Function(double dy) scrollBy;

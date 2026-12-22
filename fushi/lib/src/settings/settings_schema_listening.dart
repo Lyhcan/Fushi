@@ -6,6 +6,9 @@ import 'package:fushi/src/asr_host/asr_host.dart' show isAsrSupported;
 import 'package:fushi/src/media/audiobook/audiobook_follow_style.dart';
 import 'package:fushi/src/media/audiobook/audiobook_jump_threshold.dart';
 import 'package:fushi/src/media/audiobook/audiobook_material_library_dialog.dart';
+import 'package:fushi/src/media/audiobook/audiobook_seek_button_spec.dart';
+import 'package:fushi/src/media/audiobook/audiobook_speed_slider.dart';
+import 'package:fushi/src/utils/misc/playback_speed.dart';
 import 'package:fushi/src/media/audiobook/tts/tts_services.dart';
 import 'package:fushi/src/media/audiobook/tts/tts_voice_settings_page.dart';
 import 'package:fushi/src/media/audiobook/floating_lyric_channel.dart';
@@ -203,6 +206,90 @@ SettingsDestination buildListeningDestination() {
               notifyReaderSettingsChanged(c);
             },
             defaultValue: kAudiobookScrollFollowLineAlign,
+          ),
+          SettingsStepperItem(
+            id: 'listening.audiobook_rewind_seconds',
+            title: t.audiobook_rewind_seconds,
+            icon: FushiIcons.fastRewind,
+            reader: const ReaderPlacement(
+              group: ReaderGroup.audiobook,
+              order: 10,
+            ),
+            value: (SettingsContext c) =>
+                c.readerSource.audiobookRewindSeconds.toDouble(),
+            step: 1,
+            min: kAudiobookSeekSecondsMin.toDouble(),
+            max: kAudiobookSeekSecondsMax.toDouble(),
+            format: (double v) => '${v.round()}s',
+            onChanged: (SettingsContext c, double v) async {
+              await c.readerSource.setAudiobookRewindSeconds(v.round());
+              notifyReaderSettingsChanged(c);
+              c.refresh();
+            },
+            defaultValue: kAudiobookSeekSecondsDefault.toDouble(),
+          ),
+          SettingsStepperItem(
+            id: 'listening.audiobook_forward_seconds',
+            title: t.audiobook_forward_seconds,
+            icon: FushiIcons.fastForward,
+            reader: const ReaderPlacement(
+              group: ReaderGroup.audiobook,
+              order: 11,
+            ),
+            value: (SettingsContext c) =>
+                c.readerSource.audiobookForwardSeconds.toDouble(),
+            step: 1,
+            min: kAudiobookSeekSecondsMin.toDouble(),
+            max: kAudiobookSeekSecondsMax.toDouble(),
+            format: (double v) => '${v.round()}s',
+            onChanged: (SettingsContext c, double v) async {
+              await c.readerSource.setAudiobookForwardSeconds(v.round());
+              notifyReaderSettingsChanged(c);
+              c.refresh();
+            },
+            defaultValue: kAudiobookSeekSecondsDefault.toDouble(),
+          ),
+          SettingsSliderItem(
+            id: 'listening.audiobook_custom_speed_a',
+            title: t.audiobook_custom_speed_a,
+            icon: FushiIcons.speed,
+            reader: const ReaderPlacement(
+              group: ReaderGroup.audiobook,
+              order: 12,
+            ),
+            min: kPlaybackSpeedMin,
+            max: kPlaybackSpeedMax,
+            divisions: kPlaybackSpeedDivisions,
+            step: kPlaybackSpeedStep,
+            label: AudiobookSpeedSlider.format,
+            value: (SettingsContext c) => c.readerSource.audiobookCustomSpeedA,
+            onChanged: (SettingsContext c, double v) async {
+              await c.readerSource.setAudiobookCustomSpeedA(v);
+              notifyReaderSettingsChanged(c);
+              c.refresh();
+            },
+            defaultValue: kCustomSpeedToggleADefault,
+          ),
+          SettingsSliderItem(
+            id: 'listening.audiobook_custom_speed_b',
+            title: t.audiobook_custom_speed_b,
+            icon: FushiIcons.speed,
+            reader: const ReaderPlacement(
+              group: ReaderGroup.audiobook,
+              order: 13,
+            ),
+            min: kPlaybackSpeedMin,
+            max: kPlaybackSpeedMax,
+            divisions: kPlaybackSpeedDivisions,
+            step: kPlaybackSpeedStep,
+            label: AudiobookSpeedSlider.format,
+            value: (SettingsContext c) => c.readerSource.audiobookCustomSpeedB,
+            onChanged: (SettingsContext c, double v) async {
+              await c.readerSource.setAudiobookCustomSpeedB(v);
+              notifyReaderSettingsChanged(c);
+              c.refresh();
+            },
+            defaultValue: kCustomSpeedToggleBDefault,
           ),
         ],
       ),

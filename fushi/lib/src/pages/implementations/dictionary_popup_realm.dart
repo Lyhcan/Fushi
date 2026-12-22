@@ -20,6 +20,9 @@ abstract class DictionaryPopupRealmState<W extends ConsumerStatefulWidget>
   /// 播放首个可见词条的音频。
   Future<void> playFirstVisibleAudio();
 
+  /// Trigger or cancel AI explanation for the current lookup in this popup.
+  Future<void> triggerAiExplain();
+
   /// 弹窗正文按逻辑像素滚动 [dy]。
   Future<void> scrollContentBy(double dy);
 

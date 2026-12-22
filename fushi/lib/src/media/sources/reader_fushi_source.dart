@@ -33,6 +33,8 @@ import 'package:fushi/src/focus/fushi_focus_controller.dart';
 import 'package:fushi_audio/fushi_audio.dart';
 import 'package:fushi/src/media/audiobook/book_import_dialog.dart';
 import 'package:fushi/src/media/audiobook/audiobook_follow_style.dart';
+import 'package:fushi/src/media/audiobook/audiobook_seek_button_spec.dart';
+import 'package:fushi/src/utils/misc/playback_speed.dart';
 import 'package:fushi/src/media/audiobook/text_leads_page_stop.dart';
 import 'package:fushi/src/media/manga/interconnect/interconnect_manga_source.dart'
     show InterconnectMangaCatalog;
@@ -1779,6 +1781,82 @@ class ReaderFushiSource extends ReaderMediaSource {
 
   Future<void> setSkipActionSeconds(int value) async {
     await setPreference<int>(key: 'skip_action_seconds', value: value);
+    onSettingsChangedLive?.call();
+  }
+
+  /// Configurable audiobook relative rewind seconds (1..60, default 10).
+  int get audiobookRewindSeconds => clampAudiobookSeekSeconds(
+    getPreference<int>(
+      key: 'audiobook_rewind_seconds',
+      defaultValue: kAudiobookSeekSecondsDefault,
+    ),
+  );
+
+  Future<void> setAudiobookRewindSeconds(int value) async {
+    await setPreference<int>(
+      key: 'audiobook_rewind_seconds',
+      value: clampAudiobookSeekSeconds(value),
+    );
+    onSettingsChangedLive?.call();
+  }
+
+  /// Configurable audiobook relative forward seconds (1..60, default 10).
+  int get audiobookForwardSeconds => clampAudiobookSeekSeconds(
+    getPreference<int>(
+      key: 'audiobook_forward_seconds',
+      defaultValue: kAudiobookSeekSecondsDefault,
+    ),
+  );
+
+  Future<void> setAudiobookForwardSeconds(int value) async {
+    await setPreference<int>(
+      key: 'audiobook_forward_seconds',
+      value: clampAudiobookSeekSeconds(value),
+    );
+    onSettingsChangedLive?.call();
+  }
+
+  /// Primary speed preset for the audiobook 2-speed toggle (0.25..3.0, default 1.0).
+  double get audiobookCustomSpeedA => snapSpeedInRange(
+    getPreference<double>(
+      key: 'audiobook_custom_speed_a',
+      defaultValue: kCustomSpeedToggleADefault,
+    ),
+    min: kPlaybackSpeedMin,
+    max: kPlaybackSpeedMax,
+  );
+
+  Future<void> setAudiobookCustomSpeedA(double value) async {
+    await setPreference<double>(
+      key: 'audiobook_custom_speed_a',
+      value: snapSpeedInRange(
+        value,
+        min: kPlaybackSpeedMin,
+        max: kPlaybackSpeedMax,
+      ),
+    );
+    onSettingsChangedLive?.call();
+  }
+
+  /// Secondary speed preset for the audiobook 2-speed toggle (0.25..3.0, default 0.5).
+  double get audiobookCustomSpeedB => snapSpeedInRange(
+    getPreference<double>(
+      key: 'audiobook_custom_speed_b',
+      defaultValue: kCustomSpeedToggleBDefault,
+    ),
+    min: kPlaybackSpeedMin,
+    max: kPlaybackSpeedMax,
+  );
+
+  Future<void> setAudiobookCustomSpeedB(double value) async {
+    await setPreference<double>(
+      key: 'audiobook_custom_speed_b',
+      value: snapSpeedInRange(
+        value,
+        min: kPlaybackSpeedMin,
+        max: kPlaybackSpeedMax,
+      ),
+    );
     onSettingsChangedLive?.call();
   }
 

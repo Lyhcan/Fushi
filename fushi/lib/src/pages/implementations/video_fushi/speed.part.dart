@@ -45,8 +45,9 @@ extension _VideoSpeed on _VideoFushiPageState {
     if (!changed && !persist) return;
     if (changed) {
       _playbackSpeed = clamped;
+      final Future<void>? speedOp = _controller?.setSpeed(clamped);
       if (rebuild && mounted) _rebuild(() {});
-      await _controller?.setSpeed(clamped);
+      if (speedOp != null) await speedOp;
     }
     if (persist) {
       _queuePersistVideoSpeed(clamped);
@@ -190,5 +191,31 @@ extension _VideoSpeed on _VideoFushiPageState {
   Future<void> _adjustSpeed(double delta) async {
     final double next = ((_playbackSpeed + delta) * 10).round() / 10;
     await _setSpeed(next);
+  }
+
+  /// Persistent 2-speed toggle between `customSpeedA` and `customSpeedB`.
+  ///
+  /// Cancels any active hold/long-press temporary speed first so releasing the
+  /// button later never overwrites the toggled speed.
+  Future<void> _toggleCustomSpeed() async {
+    if (_holdSpeedActive || _longPressPreviousSpeed != null) {
+      _holdSpeedActive = false;
+      _longPressPreviousSpeed = null;
+      _longPressDragBaseSpeed = null;
+      _longPressSpeedBadge.value = null;
+    }
+    final double next = resolveCustomSpeedToggle(
+      current: _playbackSpeed,
+      speedA: _asbConfig.customSpeedA,
+      speedB: _asbConfig.customSpeedB,
+      min: kVideoPlaybackSpeedMin,
+      max: kVideoPlaybackSpeedMax,
+    );
+    final String label = (next - 1.0).abs() < 0.001
+        ? '1.0'
+        : next.toStringAsFixed(2).replaceFirst(RegExp(r'0$'), '');
+    final Future<void> op = _setSpeed(next);
+    _showOsd('${label}x', icon: FushiIcons.speed);
+    await op;
   }
 }

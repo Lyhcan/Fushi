@@ -69,6 +69,8 @@ void main() {
       'video.playback.double_tap',
       'video.playback.lock_window_aspect',
       'video.playback.long_press_speed',
+      'video.playback.custom_speed_a',
+      'video.playback.custom_speed_b',
       'video.playback.seek_seconds',
       'video.playback.long_seek_seconds',
       // Image quality (mpv pure-pref subset)

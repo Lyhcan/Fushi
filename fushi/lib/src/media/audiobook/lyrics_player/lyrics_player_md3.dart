@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:fushi/i18n/strings.g.dart';
+import 'package:fushi/src/media/audiobook/audiobook_seek_button_spec.dart';
 import 'package:fushi/src/media/audiobook/lyrics_player/lyrics_control_layout.dart';
 import 'package:fushi/src/media/audiobook/lyrics_player/lyrics_illustration_view.dart';
 import 'package:fushi/src/media/audiobook/lyrics_player/lyrics_player_contract.dart';
@@ -190,6 +191,8 @@ class _TransportGroup extends StatelessWidget {
     required this.sideWidth,
     this.spacing = 8,
     this.showRelativeSeek = true,
+    this.rewindSeconds = kAudiobookSeekSecondsDefault,
+    this.forwardSeconds = kAudiobookSeekSecondsDefault,
   });
 
   final bool isPlaying;
@@ -202,6 +205,8 @@ class _TransportGroup extends StatelessWidget {
   /// false = ±10 秒不在这一行（窄屏放不下时挪到进度条两侧，见
   /// [_NarrowControlBar]）。
   final bool showRelativeSeek;
+  final int rewindSeconds;
+  final int forwardSeconds;
 
   @override
   Widget build(BuildContext context) => FushiTransportGroup(
@@ -210,6 +215,8 @@ class _TransportGroup extends StatelessWidget {
     onPrevious: callbacks.onPreviousCue,
     onNext: callbacks.onNextCue,
     onSeekRelative: callbacks.onSeekRelative,
+    rewindSeconds: rewindSeconds,
+    forwardSeconds: forwardSeconds,
     playSize: playSize,
     sideSize: sideSize,
     sideWidth: sideWidth,
@@ -449,6 +456,8 @@ class _WidePanel extends StatelessWidget {
                     isPlaying: data.isPlaying,
                     callbacks: callbacks,
                     playSize: 68,
+                    rewindSeconds: data.rewindSeconds,
+                    forwardSeconds: data.forwardSeconds,
                     sideSize: ButtonSizeVariant.small,
                     sideWidth: IconButtonWidthVariant.standard,
                   ),
@@ -1536,7 +1545,7 @@ class _NarrowControlBar extends StatelessWidget {
               child: Row(
                 children: <Widget>[
                   if (seekAside != null) ...<Widget>[
-                    _relativeSeekButton(-10, seekAside),
+                    _relativeSeekButton(-data.rewindSeconds, seekAside),
                     const SizedBox(width: 4),
                   ],
                   Expanded(
@@ -1558,7 +1567,7 @@ class _NarrowControlBar extends StatelessWidget {
                   ),
                   if (seekAside != null) ...<Widget>[
                     const SizedBox(width: 4),
-                    _relativeSeekButton(10, seekAside),
+                    _relativeSeekButton(data.forwardSeconds, seekAside),
                   ],
                 ],
               ),
@@ -1576,6 +1585,8 @@ class _NarrowControlBar extends StatelessWidget {
                   playSize: transport.playSize,
                   spacing: transport.spacing,
                   showRelativeSeek: transport.inlineSeek,
+                  rewindSeconds: data.rewindSeconds,
+                  forwardSeconds: data.forwardSeconds,
                   sideSize: ButtonSizeVariant.medium,
                   sideWidth: IconButtonWidthVariant.narrow,
                 ),

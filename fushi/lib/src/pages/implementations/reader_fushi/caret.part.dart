@@ -781,6 +781,35 @@ extension _ReaderCaret on _ReaderFushiPageState {
         // 的动作那样先关词典弹窗——查着词也能停表。
         _toggleStudyClockManualPause();
         return KeyEventResult.handled;
+      case ShortcutAction.readerPrevChapter:
+        if (_audiobookController != null) {
+          unawaited(_handleBoundarySkip(-1));
+        } else if (_book != null && _currentChapter > 0) {
+          unawaited(_navigateToChapter(_currentChapter - 1));
+        }
+        return KeyEventResult.handled;
+      case ShortcutAction.readerNextChapter:
+        if (_audiobookController != null) {
+          unawaited(_handleBoundarySkip(1));
+        } else if (_book != null &&
+            _currentChapter < _book!.chapters.length - 1) {
+          unawaited(_navigateToChapter(_currentChapter + 1));
+        }
+        return KeyEventResult.handled;
+      case ShortcutAction.readerAddBookmark:
+        unawaited(() async {
+          final Bookmark? added = await _addBookmarkAtCurrentPosition();
+          if (added != null && mounted) {
+            FushiToast.show(msg: t.reader_bookmark_added);
+          }
+        }());
+        return KeyEventResult.handled;
+      case ShortcutAction.readerJumpHistoryBack:
+        unawaited(_jumpHistoryBack());
+        return KeyEventResult.handled;
+      case ShortcutAction.readerJumpHistoryForward:
+        unawaited(_jumpHistoryForward());
+        return KeyEventResult.handled;
       case ShortcutAction.readerToggleFurigana:
         // 振假名 toggle 态的整页揭示 / 收回（CSS `body.show-all-rt`）：键盘 / 手柄
         // (R3) 没有「点一个揭示一个」的指针，这颗键一次揭示全页；dimmed 态同一颗键
@@ -847,6 +876,11 @@ extension _ReaderCaret on _ReaderFushiPageState {
       case ShortcutAction.audiobookSpeedDown:
       case ShortcutAction.audiobookToggleLyricsMode:
       case ShortcutAction.audiobookToggleLyricsMask:
+      case ShortcutAction.audiobookToggleCustomSpeed:
+      case ShortcutAction.audiobookToggleFollow:
+      case ShortcutAction.audiobookResetSpeed:
+      case ShortcutAction.audiobookDelayIncrease:
+      case ShortcutAction.audiobookDelayDecrease:
         final AudiobookPlayerController? ctrl = _audiobookController;
         if (ctrl == null || !_moduleVisibility.isEnabled(ModuleId.listening)) {
           return KeyEventResult.ignored;

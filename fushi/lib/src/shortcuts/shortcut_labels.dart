@@ -81,10 +81,22 @@ extension ShortcutActionLabel on ShortcutAction {
         return t.shortcut_action_reader_create_card_from_popup;
       case ShortcutAction.readerEnterCaret:
         return t.shortcut_action_reader_enter_caret;
+      case ShortcutAction.readerPrevChapter:
+        return t.shortcut_action_reader_prev_chapter;
+      case ShortcutAction.readerNextChapter:
+        return t.shortcut_action_reader_next_chapter;
+      case ShortcutAction.readerAddBookmark:
+        return t.shortcut_action_reader_add_bookmark;
+      case ShortcutAction.readerJumpHistoryBack:
+        return t.shortcut_action_reader_jump_history_back;
+      case ShortcutAction.readerJumpHistoryForward:
+        return t.shortcut_action_reader_jump_history_forward;
       case ShortcutAction.homeTabBooks:
         return t.shortcut_action_home_tab_books;
       case ShortcutAction.homeTabDict:
         return t.shortcut_action_home_tab_dict;
+      case ShortcutAction.homeTabVideo:
+        return t.shortcut_action_home_tab_video;
       case ShortcutAction.homeTabSettings:
         return t.shortcut_action_home_tab_settings;
       case ShortcutAction.homeTabPrev:
@@ -145,6 +157,16 @@ extension ShortcutActionLabel on ShortcutAction {
         return t.shortcut_action_audiobook_toggle_lyrics_mode;
       case ShortcutAction.audiobookToggleLyricsMask:
         return t.shortcut_action_audiobook_toggle_lyrics_mask;
+      case ShortcutAction.audiobookToggleCustomSpeed:
+        return t.shortcut_action_audiobook_toggle_custom_speed;
+      case ShortcutAction.audiobookToggleFollow:
+        return t.shortcut_action_audiobook_toggle_follow;
+      case ShortcutAction.audiobookResetSpeed:
+        return t.shortcut_action_audiobook_reset_speed;
+      case ShortcutAction.audiobookDelayIncrease:
+        return t.shortcut_action_audiobook_delay_increase;
+      case ShortcutAction.audiobookDelayDecrease:
+        return t.shortcut_action_audiobook_delay_decrease;
       case ShortcutAction.videoDismissDict:
         return t.shortcut_action_video_dismiss_dict;
       case ShortcutAction.videoTogglePlayPause:
@@ -219,6 +241,22 @@ extension ShortcutActionLabel on ShortcutAction {
         return t.shortcut_action_video_open_statistics;
       case ShortcutAction.videoToggleStudyClock:
         return t.shortcut_action_video_toggle_study_clock;
+      case ShortcutAction.videoToggleCustomSpeed:
+        return t.shortcut_action_video_toggle_custom_speed;
+      case ShortcutAction.videoToggleEpisodeList:
+        return t.shortcut_action_video_toggle_episode_list;
+      case ShortcutAction.videoPreviousEpisode:
+        return t.shortcut_action_video_previous_episode;
+      case ShortcutAction.videoNextEpisode:
+        return t.shortcut_action_video_next_episode;
+      case ShortcutAction.videoOpenSubtitleTrack:
+        return t.shortcut_action_video_open_subtitle_track;
+      case ShortcutAction.videoOpenAudioTrack:
+        return t.shortcut_action_video_open_audio_track;
+      case ShortcutAction.videoOpenSettings:
+        return t.shortcut_action_video_open_settings;
+      case ShortcutAction.videoToggleChapterList:
+        return t.shortcut_action_video_toggle_chapter_list;
       case ShortcutAction.videoReplayCurrentSubtitle:
         return t.shortcut_action_video_replay_current_subtitle;
       case ShortcutAction.videoReplayPreviousSubtitle:
@@ -389,6 +427,8 @@ extension ShortcutActionLabel on ShortcutAction {
         return t.shortcut_action_popup_mine_entry;
       case ShortcutAction.popupPlayAudio:
         return t.shortcut_action_popup_play_audio;
+      case ShortcutAction.popupAiExplain:
+        return t.shortcut_action_popup_ai_explain;
       case ShortcutAction.controllerLookupCursorLeft:
         return t.shortcut_action_controller_lookup_cursor_left;
       case ShortcutAction.controllerLookupCursorRight:
@@ -633,6 +673,22 @@ extension ShortcutActionIcon on ShortcutAction {
         return FushiIcons.restart;
       case ShortcutAction.videoHoldSpeed:
         return FushiIcons.fastForward;
+      case ShortcutAction.videoToggleCustomSpeed:
+        return FushiIcons.speed;
+      case ShortcutAction.videoToggleEpisodeList:
+        return FushiIcons.playlist;
+      case ShortcutAction.videoPreviousEpisode:
+        return FushiIcons.skipPrevious;
+      case ShortcutAction.videoNextEpisode:
+        return FushiIcons.skipNext;
+      case ShortcutAction.videoOpenSubtitleTrack:
+        return FushiIcons.subtitles;
+      case ShortcutAction.videoOpenAudioTrack:
+        return FushiIcons.music;
+      case ShortcutAction.videoOpenSettings:
+        return FushiIcons.settings;
+      case ShortcutAction.videoToggleChapterList:
+        return FushiIcons.numberedList;
 
       // 字幕跳转 / 重播
       case ShortcutAction.videoPreviousSubtitle:

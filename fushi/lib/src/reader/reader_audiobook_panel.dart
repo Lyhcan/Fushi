@@ -17,6 +17,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:fushi/src/media/audiobook/audiobook_controller.dart';
 import 'package:fushi/src/media/audiobook/audiobook_play_bar.dart'
     show AudiobookFollowAudioButton, AudiobookPlayFab;
+import 'package:fushi/src/media/audiobook/audiobook_seek_button_spec.dart';
 import 'package:fushi/src/media/audiobook/audiobook_speed_slider.dart';
 import 'package:fushi/src/media/audiobook/tts/tts_read_along.dart';
 import 'package:fushi/src/media/audiobook/tts/tts_ui_text.dart';
@@ -88,6 +89,8 @@ class ReaderAudiobookPanel extends StatefulWidget {
     this.onTranscribe,
     this.onStopTts,
     this.onOpenTtsVoices,
+    this.rewindSeconds = kAudiobookSeekSecondsDefault,
+    this.forwardSeconds = kAudiobookSeekSecondsDefault,
     this.onSwitchTtsVoice,
     this.cueStudyOffset,
     this.jumpMarks,
@@ -122,6 +125,8 @@ class ReaderAudiobookPanel extends StatefulWidget {
   /// TTS 朗读会话的「停止朗读」/「朗读声音」（录音有声书时不用）。
   final VoidCallback? onStopTts;
   final VoidCallback? onOpenTtsVoices;
+  final int rewindSeconds;
+  final int forwardSeconds;
 
   /// TTS 朗读中「切换声音」：正在播放卡上的声音 chip 点开快速切换（先关面板，
   /// 换声音可能重起会话，面板持有的控制器会失效）。
@@ -634,10 +639,19 @@ class _ReaderAudiobookPanelState extends State<ReaderAudiobookPanel> {
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
               FushiIconButtonControl(
-                tooltip: '-10s',
+                tooltip: audiobookSeekTooltip(
+                  forward: false,
+                  seconds: widget.rewindSeconds,
+                ),
                 style: flat,
-                icon: const FushiIcon(Icons.replay_10_rounded),
-                onPressed: () => unawaited(ctrl.seekRelative(-10)),
+                icon: FushiIcon(
+                  audiobookSeekIcon(
+                    forward: false,
+                    seconds: widget.rewindSeconds,
+                  ),
+                ),
+                onPressed: () =>
+                    unawaited(ctrl.seekRelative(-widget.rewindSeconds)),
               ),
               FushiIconButtonControl(
                 tooltip: t.prev_sentence,
@@ -663,10 +677,19 @@ class _ReaderAudiobookPanelState extends State<ReaderAudiobookPanel> {
                 onPressed: () => unawaited(ctrl.skipToNextCue()),
               ),
               FushiIconButtonControl(
-                tooltip: '+10s',
+                tooltip: audiobookSeekTooltip(
+                  forward: true,
+                  seconds: widget.forwardSeconds,
+                ),
                 style: flat,
-                icon: const FushiIcon(Icons.forward_10_rounded),
-                onPressed: () => unawaited(ctrl.seekRelative(10)),
+                icon: FushiIcon(
+                  audiobookSeekIcon(
+                    forward: true,
+                    seconds: widget.forwardSeconds,
+                  ),
+                ),
+                onPressed: () =>
+                    unawaited(ctrl.seekRelative(widget.forwardSeconds)),
               ),
             ],
           ),

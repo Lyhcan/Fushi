@@ -428,10 +428,16 @@ enum ShortcutAction {
   // 点那颗键，键盘 / 手柄用户中途离开得先唤出底栏再找按钮。默认键盘 P（reader+
   // audiobook co-active 组内未被占用；video 组的 P 属不同组）。手柄留空，用户可自绑。
   readerToggleStudyClock(ShortcutScope.reader, 'reader_toggle_study_clock'),
+  readerPrevChapter(ShortcutScope.reader, 'reader_prev_chapter'),
+  readerNextChapter(ShortcutScope.reader, 'reader_next_chapter'),
+  readerAddBookmark(ShortcutScope.reader, 'reader_add_bookmark'),
+  readerJumpHistoryBack(ShortcutScope.reader, 'reader_jump_history_back'),
+  readerJumpHistoryForward(ShortcutScope.reader, 'reader_jump_history_forward'),
 
   // Home
   homeTabBooks(ShortcutScope.home, 'home_tab_books'),
   homeTabDict(ShortcutScope.home, 'home_tab_dict'),
+  homeTabVideo(ShortcutScope.home, 'home_tab_video'),
   homeTabSettings(ShortcutScope.home, 'home_tab_settings'),
   homeTabPrev(ShortcutScope.home, 'home_tab_prev'),
   homeTabNext(ShortcutScope.home, 'home_tab_next'),
@@ -551,6 +557,14 @@ enum ShortcutAction {
     ShortcutScope.audiobook,
     'audiobook_toggle_lyrics_mask',
   ),
+  audiobookToggleCustomSpeed(
+    ShortcutScope.audiobook,
+    'audiobook_toggle_custom_speed',
+  ),
+  audiobookToggleFollow(ShortcutScope.audiobook, 'audiobook_toggle_follow'),
+  audiobookResetSpeed(ShortcutScope.audiobook, 'audiobook_reset_speed'),
+  audiobookDelayIncrease(ShortcutScope.audiobook, 'audiobook_delay_increase'),
+  audiobookDelayDecrease(ShortcutScope.audiobook, 'audiobook_delay_decrease'),
 
   // Video player (TODO-134): migrated out of the hard-coded
   // buildVideoPlayerShortcuts map so they live in the remappable registry and
@@ -727,6 +741,14 @@ enum ShortcutAction {
   // 小说 / 漫画用的 I / P 在 video 组里已被快进 / 播放暂停占用，**默认不绑键**，用户自绑。
   videoOpenStatistics(ShortcutScope.video, 'video_open_statistics'),
   videoToggleStudyClock(ShortcutScope.video, 'video_toggle_study_clock'),
+  videoToggleCustomSpeed(ShortcutScope.video, 'video_toggle_custom_speed'),
+  videoToggleEpisodeList(ShortcutScope.video, 'video_toggle_episode_list'),
+  videoPreviousEpisode(ShortcutScope.video, 'video_previous_episode'),
+  videoNextEpisode(ShortcutScope.video, 'video_next_episode'),
+  videoOpenSubtitleTrack(ShortcutScope.video, 'video_open_subtitle_track'),
+  videoOpenAudioTrack(ShortcutScope.video, 'video_open_audio_track'),
+  videoOpenSettings(ShortcutScope.video, 'video_open_settings'),
+  videoToggleChapterList(ShortcutScope.video, 'video_toggle_chapter_list'),
 
   // 漫画：翻页存的是**页序语义**（forward=下一页），左右方向键再按跨页方向
   // （日漫默认 rtl）校正——与 reader 的 resolveReaderArrowPageTurn 同构，见
@@ -1041,6 +1063,7 @@ enum ShortcutAction {
   // 「点按钮不另起桥」纪律，JS 入口 `fushiPopupPlayFirstAudio`）。默认只有手柄 Y
   // ——键盘上鼠标点按钮已经够近，而手柄用户没有任何非光标模式的发音入口。
   popupPlayAudio(ShortcutScope.dictionaryPopup, 'popup_play_audio'),
+  popupAiExplain(ShortcutScope.dictionaryPopup, 'popup_ai_explain'),
 
   // 手柄查词模式（ShortcutScope.controllerLookup）。执行体是
   // `ControllerLookupMode._runAction`：模式激活时按本 scope 解析手柄键。
@@ -1162,6 +1185,10 @@ enum ShortcutAction {
     ),
     ShortcutAction.gamepadToggleVirtualCursor ||
     ShortcutAction.gamepadCursorClick => const <ShortcutChannel>{
+      ShortcutChannel.gamepad,
+    },
+    ShortcutAction.popupAiExplain => const <ShortcutChannel>{
+      ShortcutChannel.keyboard,
       ShortcutChannel.gamepad,
     },
     _ => scope.channels,

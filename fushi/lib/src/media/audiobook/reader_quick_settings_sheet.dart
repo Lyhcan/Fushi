@@ -1478,6 +1478,8 @@ class _ReaderQuickSettingsSheetState extends State<ReaderQuickSettingsSheet>
       onSwitchTtsVoice: widget.onSwitchTtsVoice,
       cueStudyOffset: widget.cueStudyOffset,
       jumpMarks: widget.audioJumpMarks,
+      rewindSeconds: _src.audiobookRewindSeconds,
+      forwardSeconds: _src.audiobookForwardSeconds,
     );
   }
 

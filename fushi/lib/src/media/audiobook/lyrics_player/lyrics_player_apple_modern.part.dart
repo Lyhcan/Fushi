@@ -203,9 +203,14 @@ List<Widget> _appleModernTransport(
     if (seekBy != null)
       sideButton(
         key: const ValueKey<String>('lyrics_seek_back_button'),
-        icon: CupertinoIcons.gobackward_10,
-        tooltip: '-10s',
-        onPressed: () => seekBy(-10),
+        icon: data.rewindSeconds == 10
+            ? CupertinoIcons.gobackward_10
+            : CupertinoIcons.gobackward,
+        tooltip: audiobookSeekTooltip(
+          forward: false,
+          seconds: data.rewindSeconds,
+        ),
+        onPressed: () => seekBy(-data.rewindSeconds),
       ),
     if (onReplay != null)
       FushiPressScale(
@@ -244,9 +249,14 @@ List<Widget> _appleModernTransport(
     if (seekBy != null)
       sideButton(
         key: const ValueKey<String>('lyrics_seek_forward_button'),
-        icon: CupertinoIcons.goforward_10,
-        tooltip: '+10s',
-        onPressed: () => seekBy(10),
+        icon: data.forwardSeconds == 10
+            ? CupertinoIcons.goforward_10
+            : CupertinoIcons.goforward,
+        tooltip: audiobookSeekTooltip(
+          forward: true,
+          seconds: data.forwardSeconds,
+        ),
+        onPressed: () => seekBy(data.forwardSeconds),
       ),
   ];
 }

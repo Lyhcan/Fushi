@@ -100,6 +100,11 @@ class ShortcutDefaults {
     // 停 / 续阅读统计计时：键盘默认 P（reader+audiobook co-active 组内未被占用；
     // video 组的 P 是播放/暂停，属不同组、绝不同时激活）。手柄留空，用户可自绑。
     ShortcutAction.readerToggleStudyClock: _kb([_key(LogicalKeyboardKey.keyP)]),
+    ShortcutAction.readerPrevChapter: const ShortcutBindingSet(),
+    ShortcutAction.readerNextChapter: const ShortcutBindingSet(),
+    ShortcutAction.readerAddBookmark: const ShortcutBindingSet(),
+    ShortcutAction.readerJumpHistoryBack: const ShortcutBindingSet(),
+    ShortcutAction.readerJumpHistoryForward: const ShortcutBindingSet(),
     // 「只关词典、绝不退出」的可选专用动作：**默认空绑定**。
     //
     // Esc 已交给 universal 的 globalBack（一键阶梯：有词典先关词典、没词典才退书），
@@ -137,6 +142,7 @@ class ShortcutDefaults {
     ShortcutAction.homeTabSettings: _kb([
       _key(LogicalKeyboardKey.digit3, {ModifierKey.ctrl}),
     ]),
+    ShortcutAction.homeTabVideo: const ShortcutBindingSet(),
     // LT/RT cycle the three home tabs (prev/next), per the global key map.
     // Keyboard stays on Ctrl+1/2/3 absolute jumps above.
     ShortcutAction.homeTabPrev: _kb([], [_gLT]),
@@ -269,6 +275,11 @@ class ShortcutDefaults {
     ShortcutAction.audiobookSpeedDown: const ShortcutBindingSet(),
     ShortcutAction.audiobookToggleLyricsMode: const ShortcutBindingSet(),
     ShortcutAction.audiobookToggleLyricsMask: const ShortcutBindingSet(),
+    ShortcutAction.audiobookToggleCustomSpeed: const ShortcutBindingSet(),
+    ShortcutAction.audiobookToggleFollow: const ShortcutBindingSet(),
+    ShortcutAction.audiobookResetSpeed: const ShortcutBindingSet(),
+    ShortcutAction.audiobookDelayIncrease: const ShortcutBindingSet(),
+    ShortcutAction.audiobookDelayDecrease: const ShortcutBindingSet(),
     // Video player defaults (TODO-134). Mirror the previous hard-coded
     // buildVideoPlayerShortcuts map exactly so migrating into the registry does
     // not change any default behaviour (Never break userspace). The video page
@@ -405,6 +416,14 @@ class ShortcutDefaults {
     // 统计侧栏 / 停续学习计时：I / P 在 video 组已被占（快进 / 播放暂停），默认空绑定。
     ShortcutAction.videoOpenStatistics: const ShortcutBindingSet(),
     ShortcutAction.videoToggleStudyClock: const ShortcutBindingSet(),
+    ShortcutAction.videoToggleCustomSpeed: const ShortcutBindingSet(),
+    ShortcutAction.videoToggleEpisodeList: const ShortcutBindingSet(),
+    ShortcutAction.videoPreviousEpisode: const ShortcutBindingSet(),
+    ShortcutAction.videoNextEpisode: const ShortcutBindingSet(),
+    ShortcutAction.videoOpenSubtitleTrack: const ShortcutBindingSet(),
+    ShortcutAction.videoOpenAudioTrack: const ShortcutBindingSet(),
+    ShortcutAction.videoOpenSettings: const ShortcutBindingSet(),
+    ShortcutAction.videoToggleChapterList: const ShortcutBindingSet(),
     // 键盘字级选词查词（对齐阅读器 readerEnterCaret）：进入后方向键移光标、Enter
     // 查词、Esc 退出（激活期按键在视频页先于注册表截获）。只有键盘通道：手柄查词
     // 统一走 ControllerLookupMode（2026-11-22）。
@@ -849,6 +868,7 @@ class ShortcutDefaults {
     ShortcutAction.popupPlayAudio: const ShortcutBindingSet(
       gamepadBindings: <GamepadBinding>[_gY],
     ),
+    ShortcutAction.popupAiExplain: const ShortcutBindingSet(),
 
     // 手柄查词模式（2026-11-22 统一设计）。制卡 X / 发音 Y 与弹窗兜底键、游戏内
     // 查词卡片同键：用户松开 L1 后对着同一个弹窗仍按同一个键。controllerLookup

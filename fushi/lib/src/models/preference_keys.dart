@@ -276,10 +276,16 @@ const Set<String> kKnownPreferenceKeys = <String>{
   // 关 = 没有正文的任务停在「缺字幕」。
   'audiobook_auto_transcribe_without_text',
   'audiobook_background_play',
+  // double (0.25..3.0, default 1.0): primary target for audiobook 2-speed toggle.
+  'audiobook_custom_speed_a',
+  // double (0.25..3.0, default 0.5): secondary target for audiobook 2-speed toggle.
+  'audiobook_custom_speed_b',
   // bool：子开关。书架「导入文件夹」/ 本地来源扫描时，书配上了有声书音频但没有
   // 字幕就排转录、转完对齐到这本书。默认关；只在总开关开时生效。设备本地（不进
   // 备份 / 同步 / Profile 快照）。见 media/audiobook/audiobook_auto_transcribe.dart。
   'audiobook_folder_import_transcribe',
+  // int seconds (1..60, default 10): audiobook relative forward seek step.
+  'audiobook_forward_seconds',
   // bool：有声书导入时音频「引用原文件」而不是复制进应用目录（两个导入对话框
   // 共用）。默认 false。见 PreferencesRepository.audiobookImportReferenceOriginal。
   'audiobook_import_reference_original',
@@ -297,6 +303,8 @@ const Set<String> kKnownPreferenceKeys = <String>{
   // String（'page_edge' | 'next_sentence'，默认 'page_edge'）：分页模式「跟随音频」
   // 遇到跨页句子时何时翻页（反馈 tUJsiLpL9d）。见 media/audiobook/audiobook_follow_style.dart。
   'audiobook_page_split_follow',
+  // int seconds (1..60, default 10): audiobook relative rewind seek step.
+  'audiobook_rewind_seconds',
   // String（'line_align' | 'margin'，默认 'line_align'）：连续模式「跟随音频」的滚动
   // 方式（反馈 tUJsiLpL9d）。见 media/audiobook/audiobook_follow_style.dart。
   'audiobook_scroll_follow',

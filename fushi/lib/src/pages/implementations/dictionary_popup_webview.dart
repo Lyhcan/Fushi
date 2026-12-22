@@ -1747,6 +1747,15 @@ JSON.stringify((function(){
     );
   }
 
+  @override
+  Future<void> triggerAiExplain() async {
+    if (_aiController.isActive) {
+      _aiController.cancel();
+    } else {
+      _aiController.regenerate();
+    }
+  }
+
   /// 弹窗内容当前的 `scrollTop`（CSS px）。原地跳转 / 后退 / 前进前由宿主读一次，
   /// 存进被离开那一页的历史快照（[DictionaryPopupHistoryPage.scrollTop]）。WebView
   /// 未就绪 / 通道已废 / 返回值非数 → null，调用方按 0 处理（回来时停在顶部，只是

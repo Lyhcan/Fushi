@@ -15,6 +15,7 @@ import 'package:fushi/src/utils/components/fushi_jump_history_controls.dart'
     show FushiJumpProgressMarks;
 import 'package:fushi/src/utils/components/fushi_motion_tokens.dart';
 import 'package:fushi/src/utils/components/fushi_press_scale.dart';
+import 'package:fushi/src/media/audiobook/audiobook_seek_button_spec.dart';
 import 'package:fushi/src/utils/components/glass/fushi_apple_palette.dart';
 import 'package:fushi/src/utils/components/glass/fushi_expressive.dart';
 import 'package:fushi/src/utils/components/glass/fushi_glass_buttons.dart';
@@ -1286,6 +1287,8 @@ class FushiTransportGroup extends StatelessWidget {
     required this.sideSize,
     required this.sideWidth,
     this.onSeekRelative,
+    this.rewindSeconds = kAudiobookSeekSecondsDefault,
+    this.forwardSeconds = kAudiobookSeekSecondsDefault,
     this.spacing = 8,
     this.showRelativeSeek = true,
     this.relativeSeekKeyPrefix = 'lyrics',
@@ -1301,6 +1304,8 @@ class FushiTransportGroup extends StatelessWidget {
 
   /// 后退 / 前进若干秒（负数后退）。null = 不显示 ±10 秒键。
   final ValueChanged<int>? onSeekRelative;
+  final int rewindSeconds;
+  final int forwardSeconds;
   final double spacing;
 
   /// false = ±10 秒不在这一行（窄屏放不下时挪到进度条两侧）。
@@ -1323,7 +1328,7 @@ class FushiTransportGroup extends StatelessWidget {
       children: <Widget>[
         if (seekBy != null)
           fushiRelativeSeekButton(
-            -10,
+            -rewindSeconds,
             seekBy,
             keyPrefix: relativeSeekKeyPrefix,
           ),
@@ -1358,7 +1363,11 @@ class FushiTransportGroup extends StatelessWidget {
           icon: FushiIcon(FushiIcons.filled(FushiIcons.skipNext)),
         ),
         if (seekBy != null)
-          fushiRelativeSeekButton(10, seekBy, keyPrefix: relativeSeekKeyPrefix),
+          fushiRelativeSeekButton(
+            forwardSeconds,
+            seekBy,
+            keyPrefix: relativeSeekKeyPrefix,
+          ),
       ],
     );
   }
@@ -1372,7 +1381,7 @@ class FushiTransportGroup extends StatelessWidget {
       children: <Widget>[
         if (seekBy != null)
           fushiRelativeSeekButton(
-            -10,
+            -rewindSeconds,
             seekBy,
             keyPrefix: relativeSeekKeyPrefix,
           ),
@@ -1396,7 +1405,11 @@ class FushiTransportGroup extends StatelessWidget {
           icon: const FushiIcon(FushiIcons.skipNext),
         ),
         if (seekBy != null)
-          fushiRelativeSeekButton(10, seekBy, keyPrefix: relativeSeekKeyPrefix),
+          fushiRelativeSeekButton(
+            forwardSeconds,
+            seekBy,
+            keyPrefix: relativeSeekKeyPrefix,
+          ),
       ],
     );
   }
@@ -1434,12 +1447,14 @@ class _RelativeSeekButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bool back = seconds < 0;
+    final int absSec = seconds.abs();
+    final String label = audiobookSeekTooltip(forward: !back, seconds: absSec);
     final Widget icon = FushiIcon(
-      back ? FushiIcons.replay10 : FushiIcons.forward10,
+      audiobookSeekIcon(forward: !back, seconds: absSec),
     );
     if (isGlassDesign(context)) {
       return FushiIconButtonControl(
-        tooltip: back ? '-10s' : '+10s',
+        tooltip: label,
         onPressed: () => seekBy(seconds),
         iconSize: 24,
         color: appleColorsOf(context).label,
@@ -1449,7 +1464,7 @@ class _RelativeSeekButton extends StatelessWidget {
     }
     return FushiIconButtonControl.filledTonal(
       size: ButtonSizeVariant.small,
-      tooltip: back ? '-10s' : '+10s',
+      tooltip: label,
       onPressed: () => seekBy(seconds),
       icon: icon,
     );

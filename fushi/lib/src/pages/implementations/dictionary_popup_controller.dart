@@ -277,6 +277,7 @@ class DictionaryPopupController extends ChangeNotifier {
           _topVisibleWebViewState?.mineFirstVisibleEntry(),
       playFirstAudio: () async =>
           _topVisibleWebViewState?.playFirstVisibleAudio(),
+      triggerAiExplain: () async => _topVisibleWebViewState?.triggerAiExplain(),
       scrollBy: (double dy) async {
         _popupScroller.add(0, dy);
       },

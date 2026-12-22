@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:fushi/i18n/strings.g.dart';
+import 'package:fushi/src/media/audiobook/audiobook_seek_button_spec.dart';
+import 'package:fushi/src/media/sources/reader_fushi_source.dart';
 import 'package:fushi/src/second_screen/companion/companion_snapshot.dart';
 import 'package:fushi/src/second_screen/companion/modules/audiobook_companion_schema.dart';
 import 'package:fushi/src/second_screen/panel/companion/companion_lookup_controller.dart';
@@ -76,6 +78,8 @@ class _AudiobookCompanionPanelState
   Widget _body(BuildContext context, Map<String, Object?> snap) {
     final int positionMs = snap.integer(AudiobookCompanionKeys.positionMs);
     final int durationMs = snap.integer(AudiobookCompanionKeys.durationMs);
+    final int rewindSec = ReaderFushiSource.instance.audiobookRewindSeconds;
+    final int forwardSec = ReaderFushiSource.instance.audiobookForwardSeconds;
     final bool playing = snap.flag(AudiobookCompanionKeys.playing);
     final double speed = snap.doubleOrNull(AudiobookCompanionKeys.speed) ?? 1.0;
     final int chapter = snap.integer(AudiobookCompanionKeys.chapterIndex);
@@ -172,12 +176,18 @@ class _AudiobookCompanionPanelState
                     ),
                     CompanionActionButton(
                       key: const ValueKey<String>('audiobook-back'),
-                      icon: FushiIcons.replay10,
-                      tooltip: t.second_screen_video_back_10,
+                      icon: audiobookSeekIcon(
+                        forward: false,
+                        seconds: rewindSec,
+                      ),
+                      tooltip: audiobookSeekTooltip(
+                        forward: false,
+                        seconds: rewindSec,
+                      ),
                       onPressed: () => _send(
                         AudiobookCompanionActions.seekRelative,
-                        const <String, Object?>{
-                          AudiobookCompanionActions.seconds: -10,
+                        <String, Object?>{
+                          AudiobookCompanionActions.seconds: -rewindSec,
                         },
                       ),
                     ),
@@ -191,12 +201,18 @@ class _AudiobookCompanionPanelState
                     ),
                     CompanionActionButton(
                       key: const ValueKey<String>('audiobook-forward'),
-                      icon: FushiIcons.forward10,
-                      tooltip: t.second_screen_video_forward_10,
+                      icon: audiobookSeekIcon(
+                        forward: true,
+                        seconds: forwardSec,
+                      ),
+                      tooltip: audiobookSeekTooltip(
+                        forward: true,
+                        seconds: forwardSec,
+                      ),
                       onPressed: () => _send(
                         AudiobookCompanionActions.seekRelative,
-                        const <String, Object?>{
-                          AudiobookCompanionActions.seconds: 10,
+                        <String, Object?>{
+                          AudiobookCompanionActions.seconds: forwardSec,
                         },
                       ),
                     ),

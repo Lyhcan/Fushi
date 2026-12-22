@@ -95,6 +95,11 @@ bool dispatchDictionaryPopupGamepadButton(
     case ShortcutAction.popupPlayAudio:
       unawaited(hooks.playFirstAudio());
       return true;
+    case ShortcutAction.popupAiExplain:
+      final Future<void> Function()? trigger = hooks.triggerAiExplain;
+      if (trigger == null) return false;
+      unawaited(trigger());
+      return true;
     default:
       return false;
   }

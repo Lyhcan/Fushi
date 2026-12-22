@@ -111,6 +111,18 @@ const Map<String, String> kCoveredElsewhere = <String, String>{
       'test/shortcuts/gamepad_cursor_visual_settings_test.dart（thin/normal/bold outline）',
   'general/Click feedback animation':
       'test/shortcuts/gamepad_cursor_visual_settings_test.dart（click press visual toggle）',
+  'listening/Rewind seconds':
+      'test/shortcuts/custom_speed_and_audio_seek_test.dart（1..60s clamp, icon & tooltip）',
+  'listening/Forward seconds':
+      'test/shortcuts/custom_speed_and_audio_seek_test.dart（1..60s clamp, icon & tooltip）',
+  'listening/Custom speed A':
+      'test/shortcuts/custom_speed_and_audio_seek_test.dart（audiobook 2-speed toggle A/B）',
+  'listening/Custom speed B':
+      'test/shortcuts/custom_speed_and_audio_seek_test.dart（audiobook 2-speed toggle A/B）',
+  'video/Custom speed A':
+      'test/shortcuts/custom_speed_and_audio_seek_test.dart（video 2-speed toggle A/B + config round-trip）',
+  'video/Custom speed B':
+      'test/shortcuts/custom_speed_and_audio_seek_test.dart（video 2-speed toggle A/B + config round-trip）',
   'general/Main goal':
       'test/pages/home_dashboard_page_test.dart（今日格目标翻页 / 主目标 / 其余目标行）',
   'general/Swipe through':

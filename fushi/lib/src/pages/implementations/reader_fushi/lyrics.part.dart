@@ -816,6 +816,8 @@ extension _ReaderLyrics on _ReaderFushiPageState {
       compactControls: ReaderFushiSource.instance.lyricsControlLayoutFor(
         compact: true,
       ),
+      rewindSeconds: ReaderFushiSource.instance.audiobookRewindSeconds,
+      forwardSeconds: ReaderFushiSource.instance.audiobookForwardSeconds,
     );
   }
 
@@ -1099,13 +1101,49 @@ extension _ReaderLyrics on _ReaderFushiPageState {
       case ShortcutAction.audiobookReplaySentence:
         unawaited(ctrl.replayCurrentCue());
       case ShortcutAction.audiobookSeekBackward:
-        unawaited(ctrl.seekRelative(-10));
+        unawaited(
+          ctrl.seekRelative(-ReaderFushiSource.instance.audiobookRewindSeconds),
+        );
       case ShortcutAction.audiobookSeekForward:
-        unawaited(ctrl.seekRelative(10));
+        unawaited(
+          ctrl.seekRelative(ReaderFushiSource.instance.audiobookForwardSeconds),
+        );
       case ShortcutAction.audiobookSpeedUp:
         unawaited(ctrl.setSpeed(AudiobookSpeedSlider.snap(ctrl.speed + 0.1)));
       case ShortcutAction.audiobookSpeedDown:
         unawaited(ctrl.setSpeed(AudiobookSpeedSlider.snap(ctrl.speed - 0.1)));
+      case ShortcutAction.audiobookToggleCustomSpeed:
+        final ReaderFushiSource src = ReaderFushiSource.instance;
+        final double next = resolveCustomSpeedToggle(
+          current: ctrl.speed,
+          speedA: src.audiobookCustomSpeedA,
+          speedB: src.audiobookCustomSpeedB,
+          min: kPlaybackSpeedMin,
+          max: kPlaybackSpeedMax,
+        );
+        unawaited(ctrl.setSpeed(next));
+        FushiToast.show(msg: AudiobookSpeedSlider.format(next));
+      case ShortcutAction.audiobookResetSpeed:
+        unawaited(ctrl.setSpeed(1.0));
+        FushiToast.show(msg: AudiobookSpeedSlider.format(1.0));
+      case ShortcutAction.audiobookToggleFollow:
+        final bool next = !ctrl.followAudio.value;
+        ctrl.setFollowAudio(next);
+        FushiToast.show(
+          msg: next ? t.follow_audio_on_tooltip : t.follow_audio_off_tooltip,
+        );
+      case ShortcutAction.audiobookDelayIncrease:
+        ctrl.setDelayMs(ctrl.delayMs.value + AudiobookAvSyncStepper.fineStepMs);
+        FushiToast.show(
+          msg:
+              '${t.av_sync}: ${AudiobookAvSyncStepper.format(ctrl.delayMs.value)}',
+        );
+      case ShortcutAction.audiobookDelayDecrease:
+        ctrl.setDelayMs(ctrl.delayMs.value - AudiobookAvSyncStepper.fineStepMs);
+        FushiToast.show(
+          msg:
+              '${t.av_sync}: ${AudiobookAvSyncStepper.format(ctrl.delayMs.value)}',
+        );
       case ShortcutAction.audiobookToggleLyricsMode:
         unawaited(_toggleLyricsMode());
       case ShortcutAction.audiobookToggleLyricsMask:

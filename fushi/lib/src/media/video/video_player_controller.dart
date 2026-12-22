@@ -630,21 +630,26 @@ class VideoPlayerController extends ChangeNotifier
   /// 直通下 mpv 的音量 / 静音不作用于压缩码流、倍速只能整帧丢弃（见
   /// [resolveAudioSpdif]），所以倍速 ≠ 1、音量 < 100 或静音时临时改为本地解码，
   /// 回到条件内再恢复直通。用户设置 [_mpvConfig] 不动。
-  Future<void> _syncAudioSpdif() async {
+  ///
+  /// 同步快路径：值未变化时直接返回 `null`，避免 [setSpeed] 在调用
+  /// `_player?.setRate(rate)` 之前多等一次无意义的微任务跳转。
+  Future<void>? _syncAudioSpdif() {
     final dynamic native = _player?.platform;
-    if (native == null) return;
+    if (native == null) return null;
     final String next = resolveAudioSpdif(
       passthrough: _mpvConfigForCurrentSource(_mpvConfig).audioPassthrough,
       playbackSpeed: _lastSpeed,
       outputVolume: _outputVolume,
     );
-    if (next == _appliedAudioSpdif) return;
+    if (next == _appliedAudioSpdif) return null;
     _appliedAudioSpdif = next;
-    try {
-      await native.setProperty('audio-spdif', next);
-    } catch (_) {
-      // 非 libmpv 后端：与 [applyMpvConfigToPlayer] 同口径静默跳过。
-    }
+    return () async {
+      try {
+        await native.setProperty('audio-spdif', next);
+      } catch (_) {
+        // 非 libmpv 后端：与 [applyMpvConfigToPlayer] 同口径静默跳过。
+      }
+    }();
   }
 
   Timer? _tick;
@@ -7001,7 +7006,10 @@ class VideoPlayerController extends ChangeNotifier
   /// 设置播放倍速（未 load 时也记下 [_lastSpeed]，下次 load 不丢）。
   Future<void> setSpeed(double rate) async {
     _lastSpeed = rate;
-    await _syncAudioSpdif();
+    final Future<void>? spdifFuture = _syncAudioSpdif();
+    if (spdifFuture != null) {
+      await spdifFuture;
+    }
     await _player?.setRate(rate);
   }
 

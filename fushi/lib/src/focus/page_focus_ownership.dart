@@ -1,6 +1,22 @@
 import 'package:flutter/widgets.dart';
 import 'package:fushi/src/sync/desktop_foreground_guard.dart';
 
+final Expando<bool> _mediaSurfaceFocusNodes = Expando<bool>(
+  'fushiMediaSurfaceFocusNodes',
+);
+
+/// Marks [node] as a full-surface media keyboard/gamepad sink (EPUB reader,
+/// video surface, manga reader). Such nodes own keyboard/gamepad shortcuts
+/// via [PageFocusOwnership] without drawing a giant [FushiFocusRing] or
+/// acting as directional / virtual-cursor landing targets.
+void markMediaSurfaceFocusNode(FocusNode node) {
+  _mediaSurfaceFocusNodes[node] = true;
+}
+
+/// Whether [node] is a registered media-surface focus sink.
+bool isMediaSurfaceFocusNode(FocusNode node) =>
+    _mediaSurfaceFocusNodes[node] == true;
+
 /// 触发「把键盘焦点收回本页正文」的原因。
 ///
 /// 每个回收点必须自证意图：页面的判据谓词按 [FocusReclaimCause] 分流，
@@ -75,7 +91,9 @@ class PageFocusOwnership {
   PageFocusOwnership({
     required this.node,
     required bool Function(FocusReclaimCause cause) canOwn,
-  }) : _canOwn = canOwn;
+  }) : _canOwn = canOwn {
+    markMediaSurfaceFocusNode(node);
+  }
 
   /// 本页正文的键盘焦点节点（唯一持有者）。
   final FocusNode node;

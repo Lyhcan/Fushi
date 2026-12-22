@@ -1655,6 +1655,11 @@ class _HomePageState extends BasePageState<HomePage>
         }
         _revealDictionary();
         return KeyEventResult.handled;
+      case ShortcutAction.homeTabVideo:
+        return _selectTabFromShortcut(
+          HomeTab.video,
+          preserveHardwareHighlight: fromGamepad,
+        );
       case ShortcutAction.homeTabSettings:
         // 设置恒在，不可能不可达；仍走同一条路保持形态一致。
         return _selectTabFromShortcut(

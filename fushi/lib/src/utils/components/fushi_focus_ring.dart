@@ -4,6 +4,8 @@ import 'package:fushi/src/focus/focus_geometry.dart';
 import 'package:fushi/src/focus/fushi_focus_controller.dart';
 import 'package:fushi/src/focus/fushi_focus_pane.dart';
 import 'package:fushi/src/focus/fushi_focus_scroll.dart';
+import 'package:fushi/src/focus/page_focus_ownership.dart'
+    show isMediaSurfaceFocusNode;
 import 'package:fushi/src/utils/app_ui_scale.dart';
 import 'package:fushi/src/utils/adaptive/adaptive_platform.dart';
 import 'package:fushi/src/utils/components/glass/fushi_apple_palette.dart';
@@ -257,6 +259,7 @@ class _FushiFocusRingState extends State<FushiFocusRing>
     if (!mounted) return null;
     final FocusNode? primary = _fm.primaryFocus;
     if (primary == null) return null;
+    if (isMediaSurfaceFocusNode(primary)) return null;
     final FushiFocusController? controller = FushiFocusRoot.maybeControllerOf(
       context,
       listen: false,

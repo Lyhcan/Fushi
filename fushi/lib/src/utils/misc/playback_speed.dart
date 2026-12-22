@@ -25,3 +25,58 @@ double snapPlaybackSpeed(double value) =>
 
 /// 1 / [kPlaybackSpeedStep]。
 const double _kStepsPerUnit = 20;
+
+/// Video playback speed bounds (0.25x–4.0x, 0.05x step = 75 divisions).
+const double kVideoPlaybackSpeedMin = 0.25;
+const double kVideoPlaybackSpeedMax = 4.0;
+const double kVideoPlaybackSpeedStep = 0.05;
+const int kVideoPlaybackSpeedDivisions = 75;
+
+/// Default custom speed toggle presets (Speed A / Speed B).
+const double kCustomSpeedToggleADefault = 1.0;
+const double kCustomSpeedToggleBDefault = 0.5;
+
+/// Snap [value] to [kPlaybackSpeedStep] within [min]..[max]. Returns exact
+/// `1.0` when within `0.001` so returning to normal speed matches reset.
+double snapSpeedInRange(
+  double value, {
+  required double min,
+  required double max,
+}) {
+  final double snapped =
+      ((value * _kStepsPerUnit).roundToDouble() / _kStepsPerUnit).clamp(
+        min,
+        max,
+      );
+  return (snapped - 1.0).abs() < 0.001 ? 1.0 : snapped;
+}
+
+/// Video variant of [snapPlaybackSpeed] (`0.25x–4.0x`, `0.05x` step).
+double snapVideoPlaybackSpeed(double value) => snapSpeedInRange(
+  value,
+  min: kVideoPlaybackSpeedMin,
+  max: kVideoPlaybackSpeedMax,
+);
+
+/// Deterministic 2-speed toggle between [speedA] and [speedB].
+///
+/// - Normalizes both targets into [min]..[max] on `0.05x` steps (exact `1.0`).
+/// - If `|A - B| <= tolerance`, returns normalized `A`.
+/// - If `|current - A| <= tolerance`, returns normalized `B`.
+/// - If `|current - B| <= tolerance`, returns normalized `A`.
+/// - Otherwise (e.g. manual `1.25x`), returns normalized `A`.
+double resolveCustomSpeedToggle({
+  required double current,
+  required double speedA,
+  required double speedB,
+  required double min,
+  required double max,
+  double tolerance = 0.02,
+}) {
+  final double a = snapSpeedInRange(speedA, min: min, max: max);
+  final double b = snapSpeedInRange(speedB, min: min, max: max);
+  if ((a - b).abs() <= tolerance) return a;
+  if ((current - a).abs() <= tolerance) return b;
+  if ((current - b).abs() <= tolerance) return a;
+  return a;
+}

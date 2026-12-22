@@ -5,6 +5,13 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:flutter/services.dart';
 import 'package:fushi/src/media/video/video_asbplayer_config.dart';
+import 'package:fushi/src/utils/misc/playback_speed.dart'
+    show
+        kVideoPlaybackSpeedDivisions,
+        kVideoPlaybackSpeedMax,
+        kVideoPlaybackSpeedMin,
+        kVideoPlaybackSpeedStep,
+        snapVideoPlaybackSpeed;
 import 'package:fushi/src/media/video/video_danmaku_model.dart';
 import 'package:fushi/src/media/video/video_horizontal_seek_gesture.dart';
 import 'package:fushi/src/media/video/video_immersive_mode.dart';
@@ -603,6 +610,50 @@ SettingsDestination buildVideoDestination() {
               );
             },
             defaultValue: VideoAsbplayerConfig.defaults.longPressSpeed,
+          ),
+          SettingsSliderItem(
+            id: 'video.playback.custom_speed_a',
+            title: t.video_setting_custom_speed_a,
+            icon: FushiIcons.speed,
+            video: VideoPlacement(group: VideoGroup.playback, order: 61),
+            min: kVideoPlaybackSpeedMin,
+            max: kVideoPlaybackSpeedMax,
+            divisions: kVideoPlaybackSpeedDivisions,
+            step: kVideoPlaybackSpeedStep,
+            label: (double v) => '${v.toStringAsFixed(2)}x',
+            value: (SettingsContext settingsContext) =>
+                currentVideoAsbConfig(settingsContext).customSpeedA,
+            commitOnRelease: true,
+            onChanged: (SettingsContext settingsContext, double v) async {
+              await commitVideoAsbConfig(
+                settingsContext,
+                (VideoAsbplayerConfig c) =>
+                    c.copyWith(customSpeedA: snapVideoPlaybackSpeed(v)),
+              );
+            },
+            defaultValue: VideoAsbplayerConfig.defaults.customSpeedA,
+          ),
+          SettingsSliderItem(
+            id: 'video.playback.custom_speed_b',
+            title: t.video_setting_custom_speed_b,
+            icon: FushiIcons.speed,
+            video: VideoPlacement(group: VideoGroup.playback, order: 62),
+            min: kVideoPlaybackSpeedMin,
+            max: kVideoPlaybackSpeedMax,
+            divisions: kVideoPlaybackSpeedDivisions,
+            step: kVideoPlaybackSpeedStep,
+            label: (double v) => '${v.toStringAsFixed(2)}x',
+            value: (SettingsContext settingsContext) =>
+                currentVideoAsbConfig(settingsContext).customSpeedB,
+            commitOnRelease: true,
+            onChanged: (SettingsContext settingsContext, double v) async {
+              await commitVideoAsbConfig(
+                settingsContext,
+                (VideoAsbplayerConfig c) =>
+                    c.copyWith(customSpeedB: snapVideoPlaybackSpeed(v)),
+              );
+            },
+            defaultValue: VideoAsbplayerConfig.defaults.customSpeedB,
           ),
           SettingsStepperItem(
             id: 'video.playback.seek_seconds',

@@ -101,6 +101,14 @@ class VideoPlayerShortcutActions {
     required this.enterCaret,
     required this.openStudyStatistics,
     required this.toggleStudyClock,
+    this.toggleCustomSpeed = _noopShortcut,
+    this.toggleEpisodeList = _noopShortcut,
+    this.previousEpisode = _noopShortcut,
+    this.nextEpisode = _noopShortcut,
+    this.openSubtitleTrack = _noopShortcut,
+    this.openAudioTrack = _noopShortcut,
+    this.openSettings = _noopShortcut,
+    this.toggleChapterList = _noopShortcut,
     required this.escape,
   });
 
@@ -123,6 +131,14 @@ class VideoPlayerShortcutActions {
   final VoidCallback speedUp;
   final VoidCallback speedDown;
   final VoidCallback resetSpeed;
+  final VoidCallback toggleCustomSpeed;
+  final VoidCallback toggleEpisodeList;
+  final VoidCallback previousEpisode;
+  final VoidCallback nextEpisode;
+  final VoidCallback openSubtitleTrack;
+  final VoidCallback openAudioTrack;
+  final VoidCallback openSettings;
+  final VoidCallback toggleChapterList;
 
   /// 按住临时倍速（对齐手机长按画面，默认裸 E）。**键盘与手柄都不经本表**：按住
   /// 语义需要松开沿，键盘由视频页最外层 Focus.onKeyEvent 判定（_handleHoldSpeedKey），
@@ -311,6 +327,14 @@ const List<ShortcutAction> kVideoAssignableActions = <ShortcutAction>[
   ShortcutAction.videoEnterCaret,
   ShortcutAction.videoOpenStatistics,
   ShortcutAction.videoToggleStudyClock,
+  ShortcutAction.videoToggleCustomSpeed,
+  ShortcutAction.videoToggleEpisodeList,
+  ShortcutAction.videoPreviousEpisode,
+  ShortcutAction.videoNextEpisode,
+  ShortcutAction.videoOpenSubtitleTrack,
+  ShortcutAction.videoOpenAudioTrack,
+  ShortcutAction.videoOpenSettings,
+  ShortcutAction.videoToggleChapterList,
   // 「返回上一级」：视频页把它解释成逐级退出阶梯（关字幕列表 → 退侧栏 → … → 退页）。
   ShortcutAction.globalBack,
   // 全局全屏键（默认 F11）：视频页把它解释成**与双击 / F 完全相同**的视频全屏
@@ -339,6 +363,14 @@ Map<ShortcutAction, VoidCallback> videoActionCallbacks(
     ShortcutAction.videoSpeedUp: actions.speedUp,
     ShortcutAction.videoSpeedDown: actions.speedDown,
     ShortcutAction.videoResetSpeed: actions.resetSpeed,
+    ShortcutAction.videoToggleCustomSpeed: actions.toggleCustomSpeed,
+    ShortcutAction.videoToggleEpisodeList: actions.toggleEpisodeList,
+    ShortcutAction.videoPreviousEpisode: actions.previousEpisode,
+    ShortcutAction.videoNextEpisode: actions.nextEpisode,
+    ShortcutAction.videoOpenSubtitleTrack: actions.openSubtitleTrack,
+    ShortcutAction.videoOpenAudioTrack: actions.openAudioTrack,
+    ShortcutAction.videoOpenSettings: actions.openSettings,
+    ShortcutAction.videoToggleChapterList: actions.toggleChapterList,
     ShortcutAction.videoHoldSpeed: actions.toggleHoldSpeed,
     ShortcutAction.videoPreviousFrame: actions.previousFrame,
     ShortcutAction.videoNextFrame: actions.nextFrame,
@@ -423,6 +455,14 @@ const Set<ShortcutAction> kVideoPressEdgeOnlyActions = <ShortcutAction>{
   // 统计侧栏开关 / 计时停续都是翻转型：按住连发 = 侧栏开关闪烁、计时来回翻。
   ShortcutAction.videoOpenStatistics,
   ShortcutAction.videoToggleStudyClock,
+  ShortcutAction.videoToggleCustomSpeed,
+  ShortcutAction.videoToggleEpisodeList,
+  ShortcutAction.videoPreviousEpisode,
+  ShortcutAction.videoNextEpisode,
+  ShortcutAction.videoOpenSubtitleTrack,
+  ShortcutAction.videoOpenAudioTrack,
+  ShortcutAction.videoOpenSettings,
+  ShortcutAction.videoToggleChapterList,
 };
 
 /// 把注册表里的视频键盘绑定冻结成一张 `Map<ShortcutActivator, VoidCallback>`

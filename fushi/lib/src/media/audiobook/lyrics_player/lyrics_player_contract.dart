@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/widgets.dart';
 
+import 'package:fushi/src/media/audiobook/audiobook_seek_button_spec.dart';
 import 'package:fushi/src/media/audiobook/lyrics_player/lyrics_control_layout.dart';
 import 'package:fushi/src/media/audiobook/lyrics_player/lyrics_illustrations.dart';
 import 'package:fushi/src/utils/components/fushi_floating_toolbar.dart'
@@ -150,6 +151,8 @@ class LyricsPlayerData {
     this.sidesMirrored = false,
     this.controlsStyle = LyricsControlsStyle.modern,
     this.compactControlsExpanded = false,
+    this.rewindSeconds = kAudiobookSeekSecondsDefault,
+    this.forwardSeconds = kAudiobookSeekSecondsDefault,
     this.jumpActions = const <FushiToolbarItem>[],
     this.jumpMarks,
     LyricsControlLayout? wideControls,
@@ -194,6 +197,10 @@ class LyricsPlayerData {
   /// 新版窄屏播放卡是否展开（偏好 `lyrics_controls_expanded`，默认收起）。
   /// 宽屏 / 经典布局不读它。
   final bool compactControlsExpanded;
+
+  /// Configurable audiobook relative rewind / forward step (seconds).
+  final int rewindSeconds;
+  final int forwardSeconds;
 
   /// 书中插图（播放走过插图时封面位换成插图，见 lyrics_illustrations.dart）。
   /// null = 这本书没有可显示的插图（或还在探测），封面位照旧只显示封面。

@@ -1,7 +1,10 @@
 import 'package:fushi/src/lookup/lookup_match_measure.dart';
 import 'package:fushi/src/anki/mined_card_undo.dart';
 import 'package:fushi/src/media/import/import_surface_spec.dart';
+import 'package:fushi/src/media/audiobook/audiobook_av_sync_stepper.dart';
 import 'package:fushi/src/media/audiobook/audiobook_controller.dart';
+import 'package:fushi/src/media/audiobook/audiobook_seek_button_spec.dart';
+import 'package:fushi/src/utils/misc/playback_speed.dart';
 import 'package:fushi/src/utils/components/glass/fushi_icon.dart';
 import 'package:fushi_dictionary/fushi_dictionary.dart';
 import 'dart:async';
@@ -5012,60 +5015,6 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
                                     width: 1,
                                     height: 1,
                                   ),
-                                ),
-                              ),
-                            ),
-                          // On-screen focus indicator for the "reading content" layer,
-                          // matching the app's standard focus ring (FushiFocusRing:
-                          // colorScheme.primary, 2.5px, 8px radius). Shown while the reader
-                          // content holds primary focus and no char cursor is active (the
-                          // cursor draws its own ring). Inset by the chrome insets so the
-                          // ring sits inside the reading viewport and the bottom bar never
-                          // occludes it — and so it is always on-screen (unlike the native
-                          // WebView focus outline, which drew off-screen at the scroll pos).
-                          if (_readerContentReady && !_lyricsMode)
-                            Positioned.fill(
-                              child: IgnorePointer(
-                                child: AnimatedBuilder(
-                                  animation: _focusNode,
-                                  builder: (context, _) {
-                                    // Only in keyboard/gamepad highlight mode — matches the
-                                    // app-wide FushiFocusRing convention (no focus ring in
-                                    // touch mode). Rebuilt on highlight change via
-                                    // _onHighlightModeChanged.
-                                    final bool show =
-                                        _focusNavEnabled &&
-                                        _focusNode.hasPrimaryFocus &&
-                                        _caretSurface == CaretSurface.none &&
-                                        FocusManager.instance.highlightMode ==
-                                            FocusHighlightMode.traditional;
-                                    if (!show) return const SizedBox.shrink();
-                                    // TODO-975：焦点环预留与喂 WebView 同源 _readerBottomReserve
-                                    // （悬浮 0 / 挤压含底栏），保证环始终落在正文视口内。
-                                    final double bottomInset =
-                                        _readerBottomReserve;
-                                    return Padding(
-                                      padding: EdgeInsets.fromLTRB(
-                                        1.5,
-                                        _readerTopOffset,
-                                        1.5,
-                                        bottomInset,
-                                      ),
-                                      child: DecoratedBox(
-                                        decoration: BoxDecoration(
-                                          borderRadius: BorderRadius.circular(
-                                            8,
-                                          ),
-                                          border: Border.all(
-                                            color: Theme.of(
-                                              context,
-                                            ).colorScheme.primary,
-                                            width: 2.5,
-                                          ),
-                                        ),
-                                      ),
-                                    );
-                                  },
                                 ),
                               ),
                             ),

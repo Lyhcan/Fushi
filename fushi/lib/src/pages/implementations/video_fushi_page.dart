@@ -1,4 +1,5 @@
 import 'package:fushi/src/utils/components/fushi_typography.dart';
+import 'package:fushi/src/utils/misc/playback_speed.dart';
 import 'package:fushi/src/utils/components/glass/fushi_icon.dart';
 import 'package:fushi_dictionary/fushi_dictionary.dart';
 import 'dart:async';
@@ -10500,6 +10501,42 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
       // 统计 / 计时与控制条按钮同一入口；回看态不建 tracker，统计侧栏本就不进切换条。
       openStudyStatistics: () => _toggleVideoStatisticsPanel(),
       toggleStudyClock: _toggleVideoStudyClockManualPause,
+      toggleCustomSpeed: () => _runWhenImmersiveAllowsShortcuts(
+        () => unawaited(_toggleCustomSpeed()),
+      ),
+      toggleEpisodeList: () =>
+          _runWhenImmersiveAllowsShortcuts(_showEpisodeList),
+      previousEpisode: () => _runWhenImmersiveAllowsShortcuts(() {
+        if (_isPlaylist && _currentEpisode > 0) {
+          _switchEpisode(
+            _currentEpisode - 1,
+            intent: EpisodeStartIntent.manualPrevious,
+          );
+        }
+      }),
+      nextEpisode: () => _runWhenImmersiveAllowsShortcuts(() {
+        if (_isPlaylist && _currentEpisode < _episodes.length - 1) {
+          _switchEpisode(
+            _currentEpisode + 1,
+            intent: EpisodeStartIntent.manualNext,
+          );
+        }
+      }),
+      openSubtitleTrack: () => _runWhenImmersiveAllowsShortcuts(
+        () => unawaited(_showSubtitleSourceMenu(controller)),
+      ),
+      openAudioTrack: () => _runWhenImmersiveAllowsShortcuts(
+        () => _showAudioTrackMenu(controller),
+      ),
+      openSettings: () => _runWhenImmersiveAllowsShortcuts(() {
+        if (_videoSidePanel.value?.kind == _VideoSidePanelKind.settings) {
+          _hideVideoSidePanel();
+        } else {
+          _showVideoSidePanel(_VideoSidePanelKind.settings);
+        }
+      }),
+      toggleChapterList: () =>
+          _runWhenImmersiveAllowsShortcuts(() => _showChapterPanel(controller)),
       escape: _handleVideoEscapeAction,
     );
   }
