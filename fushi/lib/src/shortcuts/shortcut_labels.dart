@@ -12,6 +12,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:fushi/i18n/strings.g.dart';
 import 'package:fushi/src/shortcuts/input_binding.dart';
 import 'package:fushi/src/shortcuts/shortcut_action.dart';
+import 'package:fushi/src/shortcuts/shortcut_registry.dart';
 import 'package:fushi/src/utils/fushi_icons.dart';
 
 /// Localised label for a [ShortcutAction].
@@ -358,6 +359,8 @@ extension ShortcutActionLabel on ShortcutAction {
         return t.shortcut_action_focus_activate;
       case ShortcutAction.gamepadToggleVirtualCursor:
         return t.shortcut_action_gamepad_toggle_virtual_cursor;
+      case ShortcutAction.gamepadCursorClick:
+        return t.shortcut_action_gamepad_cursor_click;
       case ShortcutAction.globalExternalLookup:
         return t.shortcut_action_global_external_lookup;
       case ShortcutAction.globalExternalOpenLookupPage:
@@ -479,6 +482,59 @@ extension ShortcutScopeLabel on ShortcutScope {
         return t.shortcut_scope_srs_review;
     }
   }
+}
+
+/// Formats overlapping cross-scope actions (and optional active controller
+/// lookup trigger) into a concise human-readable list, capping visible entries
+/// at [maxVisible] with a `+N` suffix when more exist.
+String formatGamepadCursorOverlapActions(
+  GamepadCrossScopeOverlap overlap, {
+  String? lookupTriggerLabel,
+  int maxVisible = 3,
+}) {
+  final List<String> entries = <String>[];
+  void addUnique(String entry) {
+    if (!entries.contains(entry)) entries.add(entry);
+  }
+
+  for (final ShortcutAction action in overlap.actions) {
+    if (action.scope == ShortcutScope.universal) {
+      addUnique(action.label);
+    }
+  }
+  if (overlap.conflictsWithLookupTrigger && lookupTriggerLabel != null) {
+    addUnique(lookupTriggerLabel);
+  }
+  for (final ShortcutAction action in overlap.actions) {
+    if (action.scope != ShortcutScope.universal) {
+      addUnique('${action.label} (${action.scope.label})');
+    }
+  }
+  if (entries.length <= maxVisible) {
+    return entries.join(', ');
+  }
+  final String head = entries.take(maxVisible).join(', ');
+  return '$head +${entries.length - maxVisible}';
+}
+
+/// Formats the contextual non-destructive warning message for
+/// [ShortcutAction.gamepadCursorClick] or
+/// [ShortcutAction.gamepadToggleVirtualCursor].
+String formatGamepadCursorOverlapWarning(
+  ShortcutAction targetAction,
+  GamepadCrossScopeOverlap overlap, {
+  String? lookupTriggerLabel,
+  int maxVisible = 3,
+}) {
+  final String summary = formatGamepadCursorOverlapActions(
+    overlap,
+    lookupTriggerLabel: lookupTriggerLabel,
+    maxVisible: maxVisible,
+  );
+  if (targetAction == ShortcutAction.gamepadToggleVirtualCursor) {
+    return t.shortcut_cursor_toggle_overlap_warning(actions: summary);
+  }
+  return t.shortcut_cursor_click_overlap_warning(actions: summary);
 }
 
 /// 滚轮绑定的本地化显示名与小图标（与 [MouseBindingLabel] 同形，供设置页的

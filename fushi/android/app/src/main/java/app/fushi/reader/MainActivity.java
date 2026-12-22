@@ -128,6 +128,8 @@ public class MainActivity extends AudioServiceActivity {
     private final GamepadTriggerKeySynthesizer gamepadTriggers =
             new GamepadTriggerKeySynthesizer(this::dispatchSynthesizedTriggerKey);
     private GamepadAnalogBridge gamepadAnalog;
+    private final java.util.IdentityHashMap<KeyEvent, Boolean> directFlutterGamepadEvents =
+            new java.util.IdentityHashMap<>();
 
     private final InputManager.InputDeviceListener inputDeviceListener =
             new InputManager.InputDeviceListener() {
@@ -542,6 +544,9 @@ public class MainActivity extends AudioServiceActivity {
             if (dispatchingSynthesizedDpadKey && gamepadAnalog != null) {
                 gamepadAnalog.recordDispatchedSynthesizedDpadKey(narrowed);
             }
+            if (dispatchGamepadKeyAroundExternalWebView(narrowed)) {
+                return true;
+            }
             return super.dispatchKeyEvent(narrowed);
         }
         if (dispatchingSynthesizedTriggerKey) {
@@ -550,7 +555,62 @@ public class MainActivity extends AudioServiceActivity {
         if (dispatchingSynthesizedDpadKey && gamepadAnalog != null) {
             gamepadAnalog.recordDispatchedSynthesizedDpadKey(event);
         }
+        if (dispatchGamepadKeyAroundExternalWebView(event)) {
+            return true;
+        }
         return super.dispatchKeyEvent(event);
+    }
+
+    private static boolean isSameOrDescendantOf(android.view.View view, android.view.View ancestor) {
+        android.view.View current = view;
+        while (current != null) {
+            if (current == ancestor) return true;
+            android.view.ViewParent parent = current.getParent();
+            current = parent instanceof android.view.View ? (android.view.View) parent : null;
+        }
+        return false;
+    }
+
+    private static boolean isInsideWebView(android.view.View view) {
+        android.view.View current = view;
+        while (current != null) {
+            if (current instanceof android.webkit.WebView) return true;
+            android.view.ViewParent parent = current.getParent();
+            current = parent instanceof android.view.View ? (android.view.View) parent : null;
+        }
+        return false;
+    }
+
+    /**
+     * Routes an unconsumed gamepad KeyEvent directly to {@code FlutterView.dispatchKeyEvent}
+     * if focus sits on a WebView outside {@code FlutterView}, without calling
+     * {@code requestFocus()} (preserving WebView focus and avoiding {@code window.blur}
+     * that would cancel 120 Hz rAF analog scroll).
+     */
+    private boolean dispatchGamepadKeyAroundExternalWebView(KeyEvent event) {
+        if (directFlutterGamepadEvents.remove(event) != null) {
+            return false;
+        }
+        final android.view.View flutterView = findViewById(FLUTTER_VIEW_ID);
+        final android.view.View focused = getCurrentFocus();
+        final boolean insideFlutter =
+                flutterView != null && focused != null && isSameOrDescendantOf(focused, flutterView);
+        final boolean insideWebView = focused != null && isInsideWebView(focused);
+        if (!GamepadAnalogBridge.shouldRouteGamepadKeyDirectlyToFlutterView(
+                event.getKeyCode(),
+                event.getSource(),
+                flutterView != null,
+                focused != null,
+                insideFlutter,
+                insideWebView,
+                /* alreadyDirectDispatching= */ false)) {
+            return false;
+        }
+        if (directFlutterGamepadEvents.size() > 16) {
+            directFlutterGamepadEvents.clear();
+        }
+        directFlutterGamepadEvents.put(event, Boolean.TRUE);
+        return flutterView.dispatchKeyEvent(event);
     }
 
     @Override
@@ -893,6 +953,17 @@ public class MainActivity extends AudioServiceActivity {
                     } else {
                         keyCodes = new int[0];
                     }
+                    final List<?> rawClickCodes = call.argument("clickKeyCodes");
+                    final int[] clickKeyCodes;
+                    if (rawClickCodes != null) {
+                        clickKeyCodes = new int[rawClickCodes.size()];
+                        for (int i = 0; i < rawClickCodes.size(); i++) {
+                            final Object item = rawClickCodes.get(i);
+                            clickKeyCodes[i] = item instanceof Number ? ((Number) item).intValue() : 0;
+                        }
+                    } else {
+                        clickKeyCodes = new int[] { KeyEvent.KEYCODE_BUTTON_A };
+                    }
                     final boolean captureActive =
                             Boolean.TRUE.equals(call.argument("shortcutCaptureActive"));
                     final boolean rawInputClaimed =
@@ -919,6 +990,7 @@ public class MainActivity extends AudioServiceActivity {
                     gamepadAnalog.syncConfig(
                             enabled,
                             keyCodes,
+                            clickKeyCodes,
                             captureActive,
                             rawInputClaimed,
                             suspendSelect,
@@ -946,15 +1018,24 @@ public class MainActivity extends AudioServiceActivity {
                 case "syncCursorStyle": {
                     final String style = call.argument("style");
                     final Number sizeDp = call.argument("sizeDp");
+                    final Number sizeScale = call.argument("sizeScale");
                     final Number colorArgb = call.argument("colorArgb");
                     final Number pressedColorArgb = call.argument("pressedColorArgb");
                     final Number pressedFillArgb = call.argument("pressedFillArgb");
+                    final Number outlineColorArgb = call.argument("outlineColorArgb");
+                    final Number centerHaloColorArgb = call.argument("centerHaloColorArgb");
+                    final Number centerDotColorArgb = call.argument("centerDotColorArgb");
                     final Number opacity = call.argument("opacity");
+                    final Number outlineScale = call.argument("outlineScale");
+                    final Boolean clickFeedback = call.argument("clickFeedback");
                     gamepadAnalog.setCursorStyle(new GamepadCursorStyle(
                             style,
                             sizeDp != null
                                     ? sizeDp.floatValue()
                                     : GamepadCursorStyle.DEFAULT_SIZE_DP,
+                            sizeScale != null
+                                    ? sizeScale.floatValue()
+                                    : GamepadCursorStyle.DEFAULT_SIZE_SCALE,
                             colorArgb != null
                                     ? colorArgb.intValue()
                                     : GamepadCursorStyle.DEFAULT_COLOR_ARGB,
@@ -964,9 +1045,24 @@ public class MainActivity extends AudioServiceActivity {
                             pressedFillArgb != null
                                     ? pressedFillArgb.intValue()
                                     : GamepadCursorStyle.DEFAULT_PRESSED_FILL_ARGB,
+                            outlineColorArgb != null
+                                    ? outlineColorArgb.intValue()
+                                    : GamepadCursorStyle.DEFAULT_OUTLINE_COLOR_ARGB,
+                            centerHaloColorArgb != null
+                                    ? centerHaloColorArgb.intValue()
+                                    : GamepadCursorStyle.DEFAULT_CENTER_HALO_COLOR_ARGB,
+                            centerDotColorArgb != null
+                                    ? centerDotColorArgb.intValue()
+                                    : GamepadCursorStyle.DEFAULT_CENTER_DOT_COLOR_ARGB,
                             opacity != null
                                     ? opacity.floatValue()
-                                    : GamepadCursorStyle.DEFAULT_OPACITY));
+                                    : GamepadCursorStyle.DEFAULT_OPACITY,
+                            outlineScale != null
+                                    ? outlineScale.floatValue()
+                                    : GamepadCursorStyle.DEFAULT_OUTLINE_SCALE,
+                            clickFeedback != null
+                                    ? clickFeedback
+                                    : GamepadCursorStyle.DEFAULT_CLICK_FEEDBACK));
                     result.success(null);
                     break;
                 }

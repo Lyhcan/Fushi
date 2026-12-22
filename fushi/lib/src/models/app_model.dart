@@ -14541,6 +14541,44 @@ class AppModel
     syncGamepadCursorConfig();
   }
 
+  GamepadCursorStyleKind get gamepadCursorStyle => prefsRepo.gamepadCursorStyle;
+  Future<void> setGamepadCursorStyle(GamepadCursorStyleKind value) async {
+    await prefsRepo.setGamepadCursorStyle(value);
+    syncGamepadCursorConfig();
+  }
+
+  double get gamepadCursorSize => prefsRepo.gamepadCursorSize;
+  Future<void> setGamepadCursorSize(double value) async {
+    await prefsRepo.setGamepadCursorSize(value);
+    syncGamepadCursorConfig();
+  }
+
+  GamepadCursorColorPreset get gamepadCursorColor =>
+      prefsRepo.gamepadCursorColor;
+  Future<void> setGamepadCursorColor(GamepadCursorColorPreset value) async {
+    await prefsRepo.setGamepadCursorColor(value);
+    syncGamepadCursorConfig();
+  }
+
+  double get gamepadCursorOpacity => prefsRepo.gamepadCursorOpacity;
+  Future<void> setGamepadCursorOpacity(double value) async {
+    await prefsRepo.setGamepadCursorOpacity(value);
+    syncGamepadCursorConfig();
+  }
+
+  GamepadCursorOutline get gamepadCursorOutline =>
+      prefsRepo.gamepadCursorOutline;
+  Future<void> setGamepadCursorOutline(GamepadCursorOutline value) async {
+    await prefsRepo.setGamepadCursorOutline(value);
+    syncGamepadCursorConfig();
+  }
+
+  bool get gamepadCursorClickAnimation => prefsRepo.gamepadCursorClickAnimation;
+  Future<void> setGamepadCursorClickAnimation(bool value) async {
+    await prefsRepo.setGamepadCursorClickAnimation(value);
+    syncGamepadCursorConfig();
+  }
+
   GamepadCursorConfig buildGamepadCursorConfig() => GamepadCursorConfig(
     enabled: gamepadVirtualCursorEnabled,
     activationMode: gamepadCursorActivationMode,
@@ -14551,6 +14589,12 @@ class AppModel
     deadzone: gamepadAnalogDeadzone,
     autoHide: gamepadCursorAutoHide,
     hoverLookup: gamepadCursorHoverLookup,
+    style: gamepadCursorStyle,
+    sizeScale: gamepadCursorSize,
+    colorPreset: gamepadCursorColor,
+    opacity: gamepadCursorOpacity,
+    outline: gamepadCursorOutline,
+    clickAnimation: gamepadCursorClickAnimation,
   );
 
   void syncGamepadCursorConfig() {

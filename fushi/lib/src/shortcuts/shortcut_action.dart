@@ -888,6 +888,12 @@ enum ShortcutAction {
     ShortcutScope.gamepad,
     'gamepad_toggle_virtual_cursor',
   ),
+  // Primary click for the virtual analog cursor (default A, remappable in
+  // Settings). Modally shares its default button with [focusActivate]: active
+  // only while the virtual cursor is visible so remapping it frees A for
+  // playback actions (e.g. audiobook/video play-pause) even with the cursor
+  // visible on screen.
+  gamepadCursorClick(ShortcutScope.gamepad, 'gamepad_cursor_click'),
 
   // Global external lookup (TODO-1066)：桌面「app 外全局查词」的系统级触发热键。
   // 执行体是 GlobalLookupController（读本 action 的键盘绑定注册到 hotkey_manager，
@@ -1154,11 +1160,21 @@ enum ShortcutAction {
     ShortcutAction.readerLookupAtCursor => scope.channels.difference(
       const <ShortcutChannel>{ShortcutChannel.gamepad},
     ),
-    ShortcutAction.gamepadToggleVirtualCursor => const <ShortcutChannel>{
+    ShortcutAction.gamepadToggleVirtualCursor ||
+    ShortcutAction.gamepadCursorClick => const <ShortcutChannel>{
       ShortcutChannel.gamepad,
     },
     _ => scope.channels,
   };
+
+  /// Whether this action is modally mutually exclusive with [other] on the
+  /// gamepad channel and may share the same physical button without conflict
+  /// (cursor visible -> `gamepadCursorClick`; cursor hidden -> `focusActivate`).
+  bool sharesGamepadSlotWith(ShortcutAction other) =>
+      (this == ShortcutAction.gamepadCursorClick &&
+          other == ShortcutAction.focusActivate) ||
+      (this == ShortcutAction.focusActivate &&
+          other == ShortcutAction.gamepadCursorClick);
 
   static ShortcutAction? fromKey(String key) {
     for (final action in values) {

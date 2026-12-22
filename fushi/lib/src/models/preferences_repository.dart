@@ -1443,6 +1443,88 @@ class PreferencesRepository extends ChangeNotifier
     notifyListeners();
   }
 
+  GamepadCursorStyleKind get gamepadCursorStyle =>
+      GamepadCursorStyleKind.resolve(
+        getPref(
+          kGamepadCursorStylePrefKey,
+          defaultValue: GamepadCursorDefaults.style.wireValue,
+        ),
+      );
+
+  Future<void> setGamepadCursorStyle(GamepadCursorStyleKind value) async {
+    await setPref(kGamepadCursorStylePrefKey, value.wireValue);
+    notifyListeners();
+  }
+
+  double get gamepadCursorSize => clampGamepadCursorSizeScale(
+    getPref(
+          kGamepadCursorSizePrefKey,
+          defaultValue: GamepadCursorDefaults.sizeScale,
+        )
+        as num?,
+  );
+
+  Future<void> setGamepadCursorSize(double value) async {
+    await setPref(
+      kGamepadCursorSizePrefKey,
+      clampGamepadCursorSizeScale(value),
+    );
+    notifyListeners();
+  }
+
+  GamepadCursorColorPreset get gamepadCursorColor =>
+      GamepadCursorColorPreset.resolve(
+        getPref(
+          kGamepadCursorColorPrefKey,
+          defaultValue: GamepadCursorDefaults.color.wireValue,
+        ),
+      );
+
+  Future<void> setGamepadCursorColor(GamepadCursorColorPreset value) async {
+    await setPref(kGamepadCursorColorPrefKey, value.wireValue);
+    notifyListeners();
+  }
+
+  double get gamepadCursorOpacity => clampGamepadCursorOpacity(
+    getPref(
+          kGamepadCursorOpacityPrefKey,
+          defaultValue: GamepadCursorDefaults.opacity,
+        )
+        as num?,
+  );
+
+  Future<void> setGamepadCursorOpacity(double value) async {
+    await setPref(
+      kGamepadCursorOpacityPrefKey,
+      clampGamepadCursorOpacity(value),
+    );
+    notifyListeners();
+  }
+
+  GamepadCursorOutline get gamepadCursorOutline => GamepadCursorOutline.resolve(
+    getPref(
+      kGamepadCursorOutlinePrefKey,
+      defaultValue: GamepadCursorDefaults.outline.wireValue,
+    ),
+  );
+
+  Future<void> setGamepadCursorOutline(GamepadCursorOutline value) async {
+    await setPref(kGamepadCursorOutlinePrefKey, value.wireValue);
+    notifyListeners();
+  }
+
+  bool get gamepadCursorClickAnimation =>
+      getPref(
+            kGamepadCursorClickAnimationPrefKey,
+            defaultValue: GamepadCursorDefaults.clickAnimation,
+          )
+          as bool;
+
+  Future<void> setGamepadCursorClickAnimation(bool value) async {
+    await setPref(kGamepadCursorClickAnimationPrefKey, value);
+    notifyListeners();
+  }
+
   // ── texthooker ───────────────────────────────────────────────────────
 
   static const String _texthookerDefaultUrls =

@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart'
+    show HitTestEntry, HitTestResult, HitTestTarget;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/scheduler.dart' show SchedulerPhase;
 import 'package:fushi/src/focus/focus_geometry.dart';
@@ -28,6 +30,19 @@ class FushiFocusId {
 }
 
 enum FushiFocusDirection { up, down, left, right }
+
+/// Outcome of resolving a virtual cursor position into focus (`Opção B`).
+enum FushiCursorFocusResult {
+  /// Focus landed on the target under (or near) the cursor; consume 1st D-pad press.
+  landed,
+
+  /// The exact target under the cursor already held visible traditional focus;
+  /// proceed immediately with normal directional movement.
+  alreadyFocused,
+
+  /// No eligible target found within scope/radius; fall through to normal move.
+  none,
+}
 
 FushiFocusDirection fushiFocusDirectionFromTraversal(
   TraversalDirection direction,
@@ -381,6 +396,132 @@ class FushiFocusController extends ChangeNotifier {
     if (reveal) _scheduleReveal(candidate.context, candidate.node);
     if (id != null) notifyListeners();
     return true;
+  }
+
+  /// Resolves [globalPos] (logical `FlutterView` coordinates) to the eligible
+  /// focusable target directly under the cursor — or, when in empty space, the
+  /// nearest visible target within [maxDistance] logical pixels (`Opção B`).
+  ///
+  /// Uses strictly `_candidates()` (so modal/menu scopes like `showFushiMenu`
+  /// never leak behind), [globalRectOfContext] (`FushiAppUiScale`-safe),
+  /// [FushiChromeOcclusionScope], and `WidgetsBinding.instance.hitTestInView`
+  /// (zero `debugCreator`; 100% `--profile`/`--release` safe).
+  FushiCursorFocusResult focusAtGlobalPosition(
+    Offset globalPos, {
+    double maxDistance = 160.0,
+    int? viewId,
+  }) {
+    final List<_FocusCandidate> targets = _candidates();
+    if (targets.isEmpty) return FushiCursorFocusResult.none;
+
+    final List<({_FocusCandidate candidate, Rect rect})> visible =
+        <({_FocusCandidate candidate, Rect rect})>[];
+    for (final _FocusCandidate c in targets) {
+      final Rect? rect = globalRectOfContext(c.context);
+      if (rect == null || rect.isEmpty) continue;
+      if (_isOccludedByChrome(c.context, rect)) continue;
+      visible.add((candidate: c, rect: rect));
+    }
+    if (visible.isEmpty) return FushiCursorFocusResult.none;
+
+    final List<({_FocusCandidate candidate, Rect rect})> directHits =
+        <({_FocusCandidate candidate, Rect rect})>[];
+    for (final item in visible) {
+      if (item.rect.contains(globalPos)) {
+        directHits.add(item);
+      }
+    }
+
+    _FocusCandidate? best;
+    if (directHits.length == 1) {
+      best = directHits.first.candidate;
+    } else if (directHits.length > 1) {
+      final int? resolvedViewId =
+          viewId ??
+          WidgetsBinding.instance.platformDispatcher.implicitView?.viewId;
+      Map<RenderObject, int> hitRanks = const <RenderObject, int>{};
+      if (resolvedViewId != null) {
+        final HitTestResult result = HitTestResult();
+        WidgetsBinding.instance.hitTestInView(
+          result,
+          globalPos,
+          resolvedViewId,
+        );
+        final Map<RenderObject, int> ranks = <RenderObject, int>{};
+        int idx = 0;
+        for (final HitTestEntry<HitTestTarget> entry in result.path) {
+          final HitTestTarget target = entry.target;
+          if (target is RenderObject) {
+            ranks.putIfAbsent(target, () => idx);
+          }
+          idx++;
+        }
+        hitRanks = ranks;
+      }
+
+      int bestRank = 1 << 30;
+      double bestArea = double.infinity;
+      for (final item in directHits) {
+        final RenderObject? ro = item.candidate.context.findRenderObject();
+        final int rank = ro != null ? (hitRanks[ro] ?? (1 << 29)) : (1 << 29);
+        final double area = item.rect.width * item.rect.height;
+        if (rank < bestRank || (rank == bestRank && area < bestArea)) {
+          bestRank = rank;
+          bestArea = area;
+          best = item.candidate;
+        }
+      }
+    } else {
+      double bestDist = double.infinity;
+      for (final item in visible) {
+        final double dx = math.max(
+          0.0,
+          math.max(
+            item.rect.left - globalPos.dx,
+            globalPos.dx - item.rect.right,
+          ),
+        );
+        final double dy = math.max(
+          0.0,
+          math.max(
+            item.rect.top - globalPos.dy,
+            globalPos.dy - item.rect.bottom,
+          ),
+        );
+        final double dist = math.sqrt(dx * dx + dy * dy);
+        if (dist <= maxDistance && dist < bestDist) {
+          bestDist = dist;
+          best = item.candidate;
+        }
+      }
+    }
+
+    if (best == null) return FushiCursorFocusResult.none;
+
+    final bool isAlreadyPrimary = identical(
+      best.node,
+      FocusManager.instance.primaryFocus,
+    );
+    final bool highlightVisible =
+        FocusManager.instance.highlightMode == FocusHighlightMode.traditional;
+    if (isAlreadyPrimary && highlightVisible) {
+      return FushiCursorFocusResult.alreadyFocused;
+    }
+
+    _focusCandidate(best, reveal: false);
+    return FushiCursorFocusResult.landed;
+  }
+
+  bool _isOccludedByChrome(BuildContext context, Rect rect) {
+    final double? topY = FushiChromeOcclusionScope.topOcclusionGlobalYOf(
+      context,
+    );
+    if (topY != null && rect.bottom <= topY) return true;
+    final double? bottomY = FushiChromeOcclusionScope.bottomOcclusionGlobalYOf(
+      context,
+    );
+    if (bottomY != null && rect.top >= bottomY) return true;
+    return false;
   }
 
   bool move(FushiFocusDirection direction) {

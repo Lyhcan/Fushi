@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io' show Platform;
+import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
@@ -9,6 +10,7 @@ import 'package:flutter/widgets.dart';
 // `GamepadButton` enum that would clash with Fushi's.
 import 'package:gamepads/gamepads.dart' as gp;
 
+import 'package:fushi/src/focus/focus_geometry.dart';
 import 'package:fushi/src/focus/fushi_focus_controller.dart';
 import 'package:fushi/src/focus/fushi_focus_scroll.dart';
 import 'package:fushi/src/lookup/lookup_overlay_navigator.dart';
@@ -19,6 +21,7 @@ import 'package:fushi/src/second_screen/input/controller_lookup_target.dart'
 import 'package:fushi/src/shortcuts/dictionary_popup_gamepad.dart';
 import 'package:fushi/src/shortcuts/focus_navigation_shortcuts.dart';
 import 'package:fushi/src/shortcuts/global_external_lookup_route.dart';
+import 'package:fushi/src/shortcuts/gamepad_analog_bridge.dart';
 import 'package:fushi/src/shortcuts/gamepad_cursor_controller.dart';
 import 'package:fushi/src/shortcuts/input_binding.dart';
 import 'package:fushi/src/shortcuts/key_event_device_type.dart';
@@ -418,6 +421,7 @@ class GamepadService {
   }
 
   ControllerLookupBadgeHost? _lookupBadge;
+  GamepadButton? _activeCursorClickButton;
 
   void start() {
     if (_inputRoutesInstalled) return; // already started (idempotent)
@@ -486,6 +490,10 @@ class GamepadService {
   }
 
   void dispose() {
+    if (_activeCursorClickButton != null) {
+      _activeCursorClickButton = null;
+      GamepadCursorController.instance.onCursorPrimaryButton(false);
+    }
     _lookupBadge?.dispose();
     _lookupBadge = null;
     if (ControllerLookupMode.instance.redispatch == _dispatchButtonCore) {
@@ -529,7 +537,26 @@ class GamepadService {
       _onGamepadNav();
       return;
     }
+    if (!GamepadShortcutCaptureGuard.isActive &&
+        GamepadCursorController.instance.config.enabled &&
+        GamepadCursorController.instance.visible &&
+        _matchesCursorClickButton(button)) {
+      _activeCursorClickButton = button;
+      GamepadCursorController.instance.onCursorPrimaryButton(true);
+      return;
+    }
     _dispatchButtonCore(button);
+  }
+
+  bool _matchesCursorClickButton(GamepadButton button) {
+    final FushiShortcutRegistry? reg = registry;
+    final List<GamepadBinding> bindings = reg == null
+        ? const <GamepadBinding>[GamepadBinding(GamepadButton.a)]
+        : reg.bindingsFor(ShortcutAction.gamepadCursorClick).gamepadBindings;
+    for (final GamepadBinding binding in bindings) {
+      if (binding.button == button) return true;
+    }
+    return false;
   }
 
   /// 测试入口：把 [button] 当成桌面轮询器的一次按下派发（与 `onButton` 同一条路）。
@@ -651,6 +678,11 @@ class GamepadService {
   /// releases are swallowed like presses.
   void _dispatchButtonRelease(GamepadButton button) {
     if (GalIngameLookupGamepadRoute.current != null) return;
+    if (_activeCursorClickButton == button) {
+      _activeCursorClickButton = null;
+      GamepadCursorController.instance.onCursorPrimaryButton(false);
+      return;
+    }
     if (ControllerLookupMode.instance.onRelease(button)) return;
     final BuildContext? ctx = _dispatchContext;
     if (ctx == null) return;
@@ -903,6 +935,7 @@ class GamepadService {
   /// the explicit strategy now owned by this service, the reset is no longer
   /// immediately clobbered by `automatic` on the next input — it actually holds.
   void resetHighlightForScreenSwitch() {
+    GamepadCursorController.instance.clearPendingDpadHandoff();
     FocusManager.instance.highlightStrategy =
         FocusHighlightStrategy.alwaysTouch;
   }
@@ -1076,7 +1109,18 @@ bool gamepadMoveFocusInDirection(
   final FushiFocusController? controller = FushiFocusRoot.maybeControllerOf(
     context,
   );
+  final Offset? cursorPos = GamepadCursorController.instance
+      .consumeDpadHandoffPosition();
   if (controller != null) {
+    if (cursorPos != null) {
+      final FushiCursorFocusResult handoff = controller.focusAtGlobalPosition(
+        cursorPos,
+        viewId: View.maybeOf(context)?.viewId,
+      );
+      if (handoff == FushiCursorFocusResult.landed) {
+        return true;
+      }
+    }
     if (controller.move(fushiFocusDirectionFromTraversal(direction))) {
       return true;
     }
@@ -1103,12 +1147,111 @@ bool gamepadMoveFocusInDirection(
     return false;
   }
 
+  if (cursorPos != null) {
+    final FushiCursorFocusResult handoff = _focusNativeNodeAtGlobalPosition(
+      context,
+      cursorPos,
+    );
+    if (handoff == FushiCursorFocusResult.landed) {
+      return true;
+    }
+  }
+
   return moveNativeDirectionalFocus(
     context,
     direction,
     allowBootstrap: true,
     allowReadingOrderFallback: true,
   );
+}
+
+FushiCursorFocusResult _focusNativeNodeAtGlobalPosition(
+  BuildContext context,
+  Offset globalPos, {
+  double maxDistance = 160.0,
+}) {
+  final FocusScopeNode scope = FocusScope.of(context);
+  final List<({FocusNode node, Rect rect})> candidates =
+      <({FocusNode node, Rect rect})>[];
+  for (final FocusNode node in scope.traversalDescendants) {
+    if (node is FocusScopeNode || !node.canRequestFocus || node.skipTraversal) {
+      continue;
+    }
+    final BuildContext? nodeCtx = node.context;
+    if (nodeCtx == null) continue;
+    final Rect? rect = globalRectOfContext(nodeCtx);
+    if (rect == null || rect.isEmpty) continue;
+    candidates.add((node: node, rect: rect));
+  }
+  if (candidates.isEmpty) return FushiCursorFocusResult.none;
+
+  final List<({FocusNode node, Rect rect})> directHits =
+      <({FocusNode node, Rect rect})>[
+        for (final item in candidates)
+          if (item.rect.contains(globalPos)) item,
+      ];
+
+  FocusNode? best;
+  if (directHits.length == 1) {
+    best = directHits.first.node;
+  } else if (directHits.length > 1) {
+    final int? resolvedViewId = View.maybeOf(context)?.viewId;
+    final Map<RenderObject, int> hitRanks = <RenderObject, int>{};
+    if (resolvedViewId != null) {
+      final HitTestResult result = HitTestResult();
+      WidgetsBinding.instance.hitTestInView(result, globalPos, resolvedViewId);
+      int idx = 0;
+      for (final HitTestEntry<HitTestTarget> entry in result.path) {
+        final HitTestTarget target = entry.target;
+        if (target is RenderObject) {
+          hitRanks.putIfAbsent(target, () => idx);
+        }
+        idx++;
+      }
+    }
+    int bestRank = 1 << 30;
+    double bestArea = double.infinity;
+    for (final item in directHits) {
+      final RenderObject? ro = item.node.context?.findRenderObject();
+      final int rank = ro != null ? (hitRanks[ro] ?? (1 << 29)) : (1 << 29);
+      final double area = item.rect.width * item.rect.height;
+      if (rank < bestRank || (rank == bestRank && area < bestArea)) {
+        bestRank = rank;
+        bestArea = area;
+        best = item.node;
+      }
+    }
+  } else {
+    double bestDist = double.infinity;
+    for (final item in candidates) {
+      final double dx = math.max(
+        0.0,
+        math.max(item.rect.left - globalPos.dx, globalPos.dx - item.rect.right),
+      );
+      final double dy = math.max(
+        0.0,
+        math.max(item.rect.top - globalPos.dy, globalPos.dy - item.rect.bottom),
+      );
+      final double dist = math.sqrt(dx * dx + dy * dy);
+      if (dist <= maxDistance && dist < bestDist) {
+        bestDist = dist;
+        best = item.node;
+      }
+    }
+  }
+
+  if (best == null) return FushiCursorFocusResult.none;
+  final bool isAlreadyPrimary = identical(
+    best,
+    FocusManager.instance.primaryFocus,
+  );
+  final bool highlightVisible =
+      FocusManager.instance.highlightMode == FocusHighlightMode.traditional;
+  if (isAlreadyPrimary && highlightVisible) {
+    return FushiCursorFocusResult.alreadyFocused;
+  }
+  best.requestFocus();
+  return FushiCursorFocusResult.landed;
 }
 
 /// 键盘 ↑/↓ 的「先移焦、无目标才让给滚动」仲裁——与 D-pad 边缘接管同一套判据，

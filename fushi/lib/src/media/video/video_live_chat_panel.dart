@@ -153,6 +153,7 @@ class _VideoLiveChatPanelState extends State<VideoLiveChatPanel> {
         onActivate: _onGamepadActivate,
         onSecondaryAction: _onGamepadSecondaryAction,
         onScrollBy: _onGamepadScrollBy,
+        onSelectAtGlobalPosition: _onGamepadSelectAtGlobalPosition,
       );
 
   VideoSidebarGamepadController? get _effectiveGamepadController =>
@@ -485,13 +486,17 @@ class _VideoLiveChatPanelState extends State<VideoLiveChatPanel> {
           itemCount: shown,
           itemBuilder: fushiStaggeredItemBuilder((BuildContext context, int i) {
             final YoutubeChatMessage m = messages[shown - 1 - i];
-            return _buildRow(
-              context,
-              cs,
-              m,
-              textStyle,
-              current: videoLiveChatIsCurrent(m, pos),
-              gamepadSelected: i == _gamepadSelectedIndex,
+            return MetaData(
+              behavior: HitTestBehavior.translucent,
+              metaData: VideoSidebarRowHitTag(owner: this, index: i),
+              child: _buildRow(
+                context,
+                cs,
+                m,
+                textStyle,
+                current: videoLiveChatIsCurrent(m, pos),
+                gamepadSelected: i == _gamepadSelectedIndex,
+              ),
             );
           }),
         ),
@@ -521,6 +526,31 @@ class _VideoLiveChatPanelState extends State<VideoLiveChatPanel> {
   void _onGamepadExit() {
     if (!mounted || _gamepadSelectedIndex == null) return;
     setState(() => _gamepadSelectedIndex = null);
+  }
+
+  bool _onGamepadSelectAtGlobalPosition(Offset globalPos) {
+    if (!mounted) return false;
+    final int shown = _layoutKey().shown;
+    if (shown <= 0) return false;
+    final int? hitIndex = hitTestVideoSidebarRowIndex(
+      owner: this,
+      globalPos: globalPos,
+      viewId: View.maybeOf(context)?.viewId,
+    );
+    if (hitIndex == null || hitIndex < 0 || hitIndex >= shown) {
+      return false;
+    }
+    if (_gamepadSelectedIndex == hitIndex) {
+      return false;
+    }
+    setState(() {
+      _gamepadSelectedIndex = hitIndex;
+      if (_following && hitIndex > 0) {
+        _following = false;
+        _frozenAtMs = widget.chat.positionMs;
+      }
+    });
+    return true;
   }
 
   bool _onGamepadMove(int delta) {

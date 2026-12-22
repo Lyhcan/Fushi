@@ -1,18 +1,16 @@
 import 'dart:ui' show FlutterView;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
-import 'package:flutter/widgets.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:fushi/src/shortcuts/gamepad_cursor_controller.dart';
-
-const double _kCursorBoxSize = 48.0;
-const double _kCursorBoxHalf = _kCursorBoxSize / 2.0;
+import 'package:fushi/src/shortcuts/gamepad_cursor_settings.dart';
 
 /// Mounts the 120 Hz virtual cursor overlay **OUTSIDE `FushiAppUiScale`**
 /// (at the top of `MaterialApp.builder`) so logical coordinates match
 /// `FlutterView` 1:1 with **0 px drift** across portrait, landscape (left or
 /// right camera cutout), edge-to-edge, and any `app_ui_scale`.
 ///
-/// Uses a compact 48x48 [RepaintBoundary] translated on the GPU via [Flow] so
+/// Uses a compact [RepaintBoundary] translated on the GPU via [Flow] so
 /// moving the cursor at 120 Hz triggers zero widget rebuilds, zero reticle
 /// repaints, and never allocates/destroys a full-screen overlay swapchain layer
 /// over Hybrid Composition WebViews.
@@ -60,7 +58,7 @@ class _GamepadVirtualCursorHostState extends State<GamepadVirtualCursorHost>
     super.dispose();
   }
 
-  void _syncViewport(BuildContext context) {
+  void _syncViewportAndTheme(BuildContext context) {
     final FlutterView view = View.of(context);
     final double dpr = view.devicePixelRatio;
     final Size logical = Size(
@@ -72,11 +70,16 @@ class _GamepadVirtualCursorHostState extends State<GamepadVirtualCursorHost>
       devicePixelRatio: dpr,
       viewId: view.viewId,
     );
+    if (context.findAncestorWidgetOfExactType<Theme>() != null) {
+      _controller.updateThemePrimaryColor(
+        Theme.of(context).colorScheme.primary,
+      );
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    _syncViewport(context);
+    _syncViewportAndTheme(context);
     // On Android, the virtual cursor lives inside an isolated native
     // TYPE_APPLICATION_PANEL sub-window so Flutter never allocates an overlay
     // surface above Hybrid Composition WebViews.
@@ -90,20 +93,38 @@ class _GamepadVirtualCursorHostState extends State<GamepadVirtualCursorHost>
         IgnorePointer(
           ignoring: true,
           child: ExcludeSemantics(
-            child: Flow(
-              delegate: _VirtualCursorFlowDelegate(_controller),
-              children: <Widget>[
-                RepaintBoundary(
-                  child: SizedBox.square(
-                    dimension: _kCursorBoxSize,
-                    child: CustomPaint(
-                      painter: _VirtualCursorPainter(
-                        pressedListenable: _controller.primaryPressedListenable,
+            child: ValueListenableBuilder<ResolvedGamepadCursorVisuals>(
+              valueListenable: _controller.visualsListenable,
+              builder:
+                  (
+                    BuildContext context,
+                    ResolvedGamepadCursorVisuals visuals,
+                    _,
+                  ) {
+                    return Flow(
+                      delegate: _VirtualCursorFlowDelegate(
+                        _controller,
+                        boxSize: visuals.boxSizeDp,
                       ),
-                    ),
-                  ),
-                ),
-              ],
+                      children: <Widget>[
+                        RepaintBoundary(
+                          child: Opacity(
+                            opacity: visuals.opacity,
+                            child: SizedBox.square(
+                              dimension: visuals.boxSizeDp,
+                              child: CustomPaint(
+                                painter: GamepadCursorPainter(
+                                  visuals: visuals,
+                                  pressedListenable:
+                                      _controller.primaryPressedListenable,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    );
+                  },
             ),
           ),
         ),
@@ -113,81 +134,273 @@ class _GamepadVirtualCursorHostState extends State<GamepadVirtualCursorHost>
 }
 
 class _VirtualCursorFlowDelegate extends FlowDelegate {
-  _VirtualCursorFlowDelegate(this.controller) : super(repaint: controller);
+  _VirtualCursorFlowDelegate(this.controller, {required this.boxSize})
+    : super(repaint: controller);
 
   final GamepadCursorController controller;
+  final double boxSize;
 
   @override
   BoxConstraints getConstraintsForChild(int i, BoxConstraints constraints) =>
-      BoxConstraints.tight(const Size.square(_kCursorBoxSize));
+      BoxConstraints.tight(Size.square(boxSize));
 
   @override
   void paintChildren(FlowPaintingContext context) {
     if (!controller.visible) return;
     final Offset pos = controller.position;
+    final double half = boxSize * 0.5;
     context.paintChild(
       0,
-      transform: Matrix4.translationValues(
-        pos.dx - _kCursorBoxHalf,
-        pos.dy - _kCursorBoxHalf,
-        0.0,
-      ),
+      transform: Matrix4.translationValues(pos.dx - half, pos.dy - half, 0.0),
     );
   }
 
   @override
   bool shouldRepaint(covariant _VirtualCursorFlowDelegate oldDelegate) =>
-      !identical(oldDelegate.controller, controller);
+      !identical(oldDelegate.controller, controller) ||
+      oldDelegate.boxSize != boxSize;
 }
 
-class _VirtualCursorPainter extends CustomPainter {
-  _VirtualCursorPainter({required this.pressedListenable})
-    : super(repaint: pressedListenable);
+/// Shared cursor painter used by both the Desktop/iOS overlay and the live
+/// preview card in Settings. Geometry matches `GamepadCursorView.java` 1:1.
+class GamepadCursorPainter extends CustomPainter {
+  GamepadCursorPainter({
+    required this.visuals,
+    this.pressedListenable,
+    this.pressed = false,
+  }) : super(repaint: pressedListenable);
 
-  final ValueListenable<bool> pressedListenable;
+  final ResolvedGamepadCursorVisuals visuals;
+  final ValueListenable<bool>? pressedListenable;
+  final bool pressed;
 
   @override
   void paint(Canvas canvas, Size size) {
-    const Offset center = Offset(_kCursorBoxHalf, _kCursorBoxHalf);
-    final bool pressed = pressedListenable.value;
-    final double outerRadius = pressed ? 11.0 : 13.5;
-    final double innerRadius = pressed ? 3.5 : 2.8;
+    final Offset center = Offset(size.width * 0.5, size.height * 0.5);
+    final double scale = visuals.sizeScale;
+    final double outlineScale = visuals.outlineScale;
+    final bool isPressed =
+        (pressedListenable?.value ?? pressed) && visuals.clickFeedback;
 
-    // Subtle dark halo for contrast over white EPUB pages and light cards.
+    switch (visuals.style) {
+      case GamepadCursorStyleKind.dot:
+        _drawDot(canvas, center, scale, outlineScale, isPressed);
+      case GamepadCursorStyleKind.pointer:
+        _drawPointer(canvas, center, scale, outlineScale, isPressed);
+      case GamepadCursorStyleKind.crosshair:
+        _drawCrosshair(canvas, center, scale, outlineScale, isPressed);
+      case GamepadCursorStyleKind.ring:
+        _drawRingDot(canvas, center, scale, outlineScale, isPressed);
+    }
+  }
+
+  void _drawRingDot(
+    Canvas canvas,
+    Offset center,
+    double scale,
+    double outlineScale,
+    bool isPressed,
+  ) {
+    final double outerRadius = (isPressed ? 11.0 : 13.5) * scale;
+    final double innerRadius = (isPressed ? 3.5 : 2.8) * scale;
+
     final Paint haloPaint = Paint()
-      ..color = const Color(0x99000000)
+      ..color = visuals.outlineColor
       ..style = PaintingStyle.stroke
-      ..strokeWidth = pressed ? 3.4 : 3.0;
+      ..strokeWidth = (isPressed ? 3.4 : 3.0) * outlineScale * scale;
     canvas.drawCircle(center, outerRadius, haloPaint);
 
-    // Crisp white outer ring for contrast over dark Stremio / OLED video.
     final Paint ringPaint = Paint()
-      ..color = pressed ? const Color(0xFFE0F2FE) : const Color(0xF5FFFFFF)
+      ..color = isPressed ? visuals.pressedColor : visuals.color
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.8;
+      ..strokeWidth = 1.8 * scale;
     canvas.drawCircle(center, outerRadius, ringPaint);
 
-    // Translucent fill when pressing A so click/long-press/drag feels tactile.
-    if (pressed) {
+    if (isPressed) {
       final Paint fillPaint = Paint()
-        ..color = const Color(0x4438BDF8)
+        ..color = visuals.pressedFill
         ..style = PaintingStyle.fill;
-      canvas.drawCircle(center, outerRadius - 1.0, fillPaint);
+      final double fillRadius = (outerRadius - 1.0 * scale).clamp(
+        0.5,
+        double.infinity,
+      );
+      canvas.drawCircle(center, fillRadius, fillPaint);
     }
 
-    // Center dot pinpointing the exact 0 px tap target.
     final Paint centerHalo = Paint()
-      ..color = const Color(0xB3000000)
+      ..color = visuals.centerHaloColor
       ..style = PaintingStyle.fill;
-    canvas.drawCircle(center, innerRadius + 1.1, centerHalo);
+    canvas.drawCircle(
+      center,
+      innerRadius + 1.1 * outlineScale * scale,
+      centerHalo,
+    );
 
     final Paint centerDot = Paint()
-      ..color = const Color(0xFFFFFFFF)
+      ..color = visuals.centerDotColor
       ..style = PaintingStyle.fill;
     canvas.drawCircle(center, innerRadius, centerDot);
   }
 
+  void _drawDot(
+    Canvas canvas,
+    Offset center,
+    double scale,
+    double outlineScale,
+    bool isPressed,
+  ) {
+    final double dotRadius = (isPressed ? 7.2 : 6.0) * scale;
+    if (isPressed) {
+      canvas.drawCircle(
+        center,
+        10.5 * scale,
+        Paint()
+          ..color = visuals.pressedFill
+          ..style = PaintingStyle.fill,
+      );
+    }
+    canvas.drawCircle(
+      center,
+      dotRadius,
+      Paint()
+        ..color = visuals.outlineColor
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.6 * outlineScale * scale,
+    );
+    canvas.drawCircle(
+      center,
+      dotRadius,
+      Paint()
+        ..color = isPressed ? visuals.pressedColor : visuals.color
+        ..style = PaintingStyle.fill,
+    );
+    canvas.drawCircle(
+      center,
+      1.5 * scale,
+      Paint()
+        ..color = visuals.centerHaloColor
+        ..style = PaintingStyle.fill,
+    );
+  }
+
+  void _drawPointer(
+    Canvas canvas,
+    Offset center,
+    double scale,
+    double outlineScale,
+    bool isPressed,
+  ) {
+    final double pScale = scale * (isPressed ? 0.90 : 1.0);
+    if (isPressed) {
+      canvas.drawCircle(
+        center,
+        6.5 * scale,
+        Paint()
+          ..color = visuals.pressedFill
+          ..style = PaintingStyle.fill,
+      );
+    }
+    final Path path = Path()
+      ..moveTo(center.dx, center.dy)
+      ..lineTo(center.dx, center.dy + 21.5 * pScale)
+      ..lineTo(center.dx + 5.2 * pScale, center.dy + 16.8 * pScale)
+      ..lineTo(center.dx + 8.6 * pScale, center.dy + 23.6 * pScale)
+      ..lineTo(center.dx + 11.8 * pScale, center.dy + 22.1 * pScale)
+      ..lineTo(center.dx + 8.4 * pScale, center.dy + 15.3 * pScale)
+      ..lineTo(center.dx + 15.2 * pScale, center.dy + 14.8 * pScale)
+      ..close();
+
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = visuals.outlineColor
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.8 * outlineScale * scale
+        ..strokeJoin = StrokeJoin.round
+        ..strokeCap = StrokeCap.round,
+    );
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = isPressed ? visuals.pressedColor : visuals.color
+        ..style = PaintingStyle.fill,
+    );
+  }
+
+  void _drawCrosshair(
+    Canvas canvas,
+    Offset center,
+    double scale,
+    double outlineScale,
+    bool isPressed,
+  ) {
+    final double gap = (isPressed ? 3.2 : 4.2) * scale;
+    final double end = gap + (isPressed ? 8.2 : 9.6) * scale;
+    final double dotRadius = (isPressed ? 2.2 : 1.8) * scale;
+
+    if (isPressed) {
+      canvas.drawCircle(
+        center,
+        9.5 * scale,
+        Paint()
+          ..color = visuals.pressedFill
+          ..style = PaintingStyle.fill,
+      );
+    }
+
+    final Paint halo = Paint()
+      ..color = visuals.outlineColor
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3.4 * outlineScale * scale
+      ..strokeCap = StrokeCap.round;
+    final Paint fg = Paint()
+      ..color = isPressed ? visuals.pressedColor : visuals.color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.8 * scale
+      ..strokeCap = StrokeCap.round;
+
+    for (final Paint p in <Paint>[halo, fg]) {
+      canvas.drawLine(
+        Offset(center.dx, center.dy - gap),
+        Offset(center.dx, center.dy - end),
+        p,
+      );
+      canvas.drawLine(
+        Offset(center.dx, center.dy + gap),
+        Offset(center.dx, center.dy + end),
+        p,
+      );
+      canvas.drawLine(
+        Offset(center.dx - gap, center.dy),
+        Offset(center.dx - end, center.dy),
+        p,
+      );
+      canvas.drawLine(
+        Offset(center.dx + gap, center.dy),
+        Offset(center.dx + end, center.dy),
+        p,
+      );
+    }
+
+    canvas.drawCircle(
+      center,
+      dotRadius + 1.0 * outlineScale * scale,
+      Paint()
+        ..color = visuals.centerHaloColor
+        ..style = PaintingStyle.fill,
+    );
+    canvas.drawCircle(
+      center,
+      dotRadius,
+      Paint()
+        ..color = visuals.centerDotColor
+        ..style = PaintingStyle.fill,
+    );
+  }
+
   @override
-  bool shouldRepaint(covariant _VirtualCursorPainter oldDelegate) =>
+  bool shouldRepaint(covariant GamepadCursorPainter oldDelegate) =>
+      oldDelegate.visuals != visuals ||
+      oldDelegate.pressed != pressed ||
       !identical(oldDelegate.pressedListenable, pressedListenable);
 }

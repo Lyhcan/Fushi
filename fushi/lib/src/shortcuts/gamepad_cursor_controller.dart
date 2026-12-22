@@ -63,6 +63,12 @@ class GamepadCursorConfig {
     this.deadzone = GamepadCursorDefaults.deadzone,
     this.autoHide = GamepadCursorDefaults.autoHide,
     this.hoverLookup = GamepadCursorDefaults.hoverLookup,
+    this.style = GamepadCursorDefaults.style,
+    this.sizeScale = GamepadCursorDefaults.sizeScale,
+    this.colorPreset = GamepadCursorDefaults.color,
+    this.opacity = GamepadCursorDefaults.opacity,
+    this.outline = GamepadCursorDefaults.outline,
+    this.clickAnimation = GamepadCursorDefaults.clickAnimation,
   });
 
   final bool enabled;
@@ -74,6 +80,12 @@ class GamepadCursorConfig {
   final double deadzone;
   final GamepadCursorAutoHide autoHide;
   final bool hoverLookup;
+  final GamepadCursorStyleKind style;
+  final double sizeScale;
+  final GamepadCursorColorPreset colorPreset;
+  final double opacity;
+  final GamepadCursorOutline outline;
+  final bool clickAnimation;
 
   @override
   bool operator ==(Object other) =>
@@ -87,7 +99,13 @@ class GamepadCursorConfig {
           scrollSpeed == other.scrollSpeed &&
           deadzone == other.deadzone &&
           autoHide == other.autoHide &&
-          hoverLookup == other.hoverLookup;
+          hoverLookup == other.hoverLookup &&
+          style == other.style &&
+          sizeScale == other.sizeScale &&
+          colorPreset == other.colorPreset &&
+          opacity == other.opacity &&
+          outline == other.outline &&
+          clickAnimation == other.clickAnimation;
 
   @override
   int get hashCode => Object.hash(
@@ -100,6 +118,12 @@ class GamepadCursorConfig {
     deadzone,
     autoHide,
     hoverLookup,
+    style,
+    sizeScale,
+    colorPreset,
+    opacity,
+    outline,
+    clickAnimation,
   );
 }
 
@@ -121,7 +145,9 @@ class GamepadCursorController extends ChangeNotifier
   GamepadCursorController({
     GamepadAnalogBridge? bridge,
     TickerProvider? tickerProvider,
-  }) : _bridge = bridge ?? GamepadAnalogBridge.createDefault() {
+    DateTime Function()? clock,
+  }) : _bridge = bridge ?? GamepadAnalogBridge.createDefault(),
+       _clock = clock ?? DateTime.now {
     _webViewVelocityDriver = WebViewAnalogVelocityDriver(
       onSend: _sendWebViewVelocity,
     );
@@ -135,6 +161,7 @@ class GamepadCursorController extends ChangeNotifier
   static const Duration _hoverLookupThrottle = Duration(milliseconds: 120);
 
   GamepadAnalogBridge _bridge;
+  final DateTime Function() _clock;
   late final WebViewAnalogVelocityDriver _webViewVelocityDriver;
   _ActiveWebViewScrollTarget _activeWebViewTarget =
       _ActiveWebViewScrollTarget.none;
@@ -146,6 +173,17 @@ class GamepadCursorController extends ChangeNotifier
   Timer? _hoverLookupTimer;
 
   GamepadCursorConfig _config = const GamepadCursorConfig();
+  Color? _themePrimaryColor;
+  late ResolvedGamepadCursorVisuals _visuals = resolveGamepadCursorVisuals(
+    style: GamepadCursorDefaults.style,
+    sizeScale: GamepadCursorDefaults.sizeScale,
+    colorPreset: GamepadCursorDefaults.color,
+    opacity: GamepadCursorDefaults.opacity,
+    outline: GamepadCursorDefaults.outline,
+    clickAnimation: GamepadCursorDefaults.clickAnimation,
+  );
+  late final ValueNotifier<ResolvedGamepadCursorVisuals> _visualsNotifier =
+      ValueNotifier<ResolvedGamepadCursorVisuals>(_visuals);
   GamepadAnalogSample _sample = GamepadAnalogSample.zero;
   AnalogScrollAxisLock _scrollAxisLock = AnalogScrollAxisLock.none;
   final SubPixelAccumulator _cursorAccum = SubPixelAccumulator();
@@ -164,6 +202,7 @@ class GamepadCursorController extends ChangeNotifier
   bool _hasPosition = false;
   Offset _position = Offset.zero;
   Offset? _lastHiddenByDpadPosition;
+  DateTime? _lastHiddenByDpadAt;
   bool _primaryPressed = false;
   final ValueNotifier<bool> _primaryPressedNotifier = ValueNotifier<bool>(
     false,
@@ -176,6 +215,7 @@ class GamepadCursorController extends ChangeNotifier
   List<int> _toggleKeyCodes = const <int>[
     107,
   ]; // default R3 = KEYCODE_BUTTON_THUMBR
+  List<int> _clickKeyCodes = const <int>[96]; // default A = KEYCODE_BUTTON_A
 
   /// Tracks Flutter pointer IDs belonging to synthetic cursor touches so global
   /// pointer listeners never mistake a cursor click for a real finger touch.
@@ -189,6 +229,10 @@ class GamepadCursorController extends ChangeNotifier
   bool get primaryPressed => _primaryPressed;
   ValueListenable<bool> get primaryPressedListenable => _primaryPressedNotifier;
   GamepadCursorConfig get config => _config;
+  ResolvedGamepadCursorVisuals get visuals => _visuals;
+  ValueListenable<ResolvedGamepadCursorVisuals> get visualsListenable =>
+      _visualsNotifier;
+  List<int> get clickKeyCodes => List<int>.unmodifiable(_clickKeyCodes);
   bool get isTickerActive => _ticker?.isActive ?? false;
   bool get hasAutoHideTimer => _autoHideTimer?.isActive ?? false;
   bool get isSyntheticTouchActive => _syntheticPointerDepth > 0;
@@ -232,6 +276,7 @@ class GamepadCursorController extends ChangeNotifier
     }
     bindShortcutRegistry(registry);
     _pushFullConfigToNative();
+    _bridge.syncCursorStyle(_visuals);
   }
 
   void stop() {
@@ -263,10 +308,12 @@ class GamepadCursorController extends ChangeNotifier
     _registry = registry;
     _registry?.addListener(_onRegistryChanged);
     _refreshToggleKeyCodes();
+    _refreshClickKeyCodes();
   }
 
   void _onRegistryChanged() {
     _refreshToggleKeyCodes();
+    _refreshClickKeyCodes();
     _pushFullConfigToNative();
   }
 
@@ -289,6 +336,76 @@ class GamepadCursorController extends ChangeNotifier
     _toggleKeyCodes = codes;
   }
 
+  void _refreshClickKeyCodes() {
+    final FushiShortcutRegistry? reg = _registry;
+    if (reg == null) {
+      _clickKeyCodes = const <int>[96]; // KEYCODE_BUTTON_A
+      return;
+    }
+    final List<GamepadBinding> bindings = reg
+        .bindingsFor(ShortcutAction.gamepadCursorClick)
+        .gamepadBindings;
+    final List<int> codes = <int>[];
+    for (final GamepadBinding b in bindings) {
+      final int? code = androidKeyCodeForGamepadButton(b.button);
+      if (code != null && !codes.contains(code)) {
+        codes.add(code);
+      }
+    }
+    _clickKeyCodes = codes;
+  }
+
+  /// Updates the active theme primary color used when
+  /// [GamepadCursorColorPreset.theme] is selected.
+  void updateThemePrimaryColor(Color color) {
+    if (_themePrimaryColor == color) return;
+    _themePrimaryColor = color;
+    _refreshVisualsAndSyncStyle();
+  }
+
+  void _refreshVisualsAndSyncStyle() {
+    final ResolvedGamepadCursorVisuals next = resolveGamepadCursorVisuals(
+      style: _config.style,
+      sizeScale: _config.sizeScale,
+      colorPreset: _config.colorPreset,
+      opacity: _config.opacity,
+      outline: _config.outline,
+      clickAnimation: _config.clickAnimation,
+      themePrimary: _themePrimaryColor,
+    );
+    if (next == _visuals) return;
+    _visuals = next;
+    _visualsNotifier.value = next;
+    _bridge.syncCursorStyle(next);
+  }
+
+  /// Clears any pending D-pad handoff position (e.g. route change / touch).
+  void clearPendingDpadHandoff() {
+    _lastHiddenByDpadPosition = null;
+    _lastHiddenByDpadAt = null;
+  }
+
+  /// Consumes the cursor logical position for D-pad Option B handoff.
+  /// On Desktop/iOS (where D-pad may arrive in Dart before a native hide
+  /// event), hides the visible cursor immediately and returns its position.
+  Offset? consumeDpadHandoffPosition({
+    Duration maxAge = const Duration(milliseconds: 250),
+  }) {
+    if (_visible && _config.enabled && _hasPosition) {
+      final Offset pos = _position;
+      clearPendingDpadHandoff();
+      _hideInternal(notifyNative: true);
+      return pos;
+    }
+    final Offset? pending = _lastHiddenByDpadPosition;
+    final DateTime? at = _lastHiddenByDpadAt;
+    _lastHiddenByDpadPosition = null;
+    _lastHiddenByDpadAt = null;
+    if (pending == null) return null;
+    if (at != null && _clock().difference(at) > maxAge) return null;
+    return pending;
+  }
+
   void _onShortcutCaptureChanged(bool active) {
     _shortcutCaptureActive = active;
     _bridge.setShortcutCaptureActive(active);
@@ -302,6 +419,7 @@ class GamepadCursorController extends ChangeNotifier
     _config = next;
 
     if (!next.enabled) {
+      clearPendingDpadHandoff();
       _sample = GamepadAnalogSample.zero;
       _scrollAxisLock = AnalogScrollAxisLock.none;
       _cursorAccum.reset();
@@ -318,6 +436,7 @@ class GamepadCursorController extends ChangeNotifier
       _syncAutoHideTimer();
     }
 
+    _refreshVisualsAndSyncStyle();
     _pushFullConfigToNative();
     notifyListeners();
   }
@@ -371,6 +490,7 @@ class GamepadCursorController extends ChangeNotifier
     _bridge.syncConfig(
       enabled: _config.enabled,
       toggleKeyCodes: _toggleKeyCodes,
+      clickKeyCodes: _clickKeyCodes,
       shortcutCaptureActive: _shortcutCaptureActive,
       rawInputClaimed: _rawInputClaimed,
       suspendSelectForLookup: _suspendSelectForLookup,
@@ -406,6 +526,7 @@ class GamepadCursorController extends ChangeNotifier
 
   void _show({bool resetTimer = true}) {
     if (!_config.enabled) return;
+    clearPendingDpadHandoff();
     final bool wasVisible = _visible;
     _ensureInitialPosition();
     _visible = true;
@@ -593,6 +714,7 @@ class GamepadCursorController extends ChangeNotifier
     }
     if (visible) {
       if (!_config.enabled) return;
+      clearPendingDpadHandoff();
       final bool wasVisible = _visible;
       _visible = true;
       _visibleNotifier.value = true;
@@ -682,6 +804,7 @@ class GamepadCursorController extends ChangeNotifier
       _position = position;
       _hasPosition = true;
     }
+    clearPendingDpadHandoff();
     _stopActiveWebViewScroll();
     _hideInternal(notifyNative: false);
   }
@@ -693,6 +816,7 @@ class GamepadCursorController extends ChangeNotifier
       _hasPosition = true;
     }
     _lastHiddenByDpadPosition = position ?? _position;
+    _lastHiddenByDpadAt = _clock();
     _hideInternal(notifyNative: false);
   }
 

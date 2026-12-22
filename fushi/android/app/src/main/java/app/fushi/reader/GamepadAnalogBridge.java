@@ -221,6 +221,30 @@ public final class GamepadAnalogBridge {
                 || (keyCode >= KeyEvent.KEYCODE_BUTTON_1 && keyCode <= KeyEvent.KEYCODE_BUTTON_16);
     }
 
+    /**
+     * Returns true when an unconsumed gamepad key event should be routed
+     * directly to {@code FlutterView.dispatchKeyEvent} WITHOUT calling
+     * {@code flutterView.requestFocus()} (avoiding WebView {@code window.blur}
+     * that would cancel 120 Hz rAF analog scroll or disturb text selection).
+     */
+    static boolean shouldRouteGamepadKeyDirectlyToFlutterView(
+            int keyCode,
+            int source,
+            boolean hasFlutterView,
+            boolean hasFocusedView,
+            boolean focusedIsInsideFlutterView,
+            boolean focusedIsWebView,
+            boolean alreadyDirectDispatching) {
+        if (!hasFlutterView
+                || !hasFocusedView
+                || focusedIsInsideFlutterView
+                || !focusedIsWebView
+                || alreadyDirectDispatching) {
+            return false;
+        }
+        return isGamepadButtonKeyCode(keyCode) || isGamepadKeySource(source);
+    }
+
     static float clampUnit(float v) {
         if (Float.isNaN(v)) return 0f;
         if (v < -1f) return -1f;
@@ -506,6 +530,7 @@ public final class GamepadAnalogBridge {
         private boolean suspendSelectForLookup = false;
         private boolean inPictureInPicture = false;
         private final Set<Integer> toggleKeyCodes = new HashSet<>();
+        private final Set<Integer> clickKeyCodes = new HashSet<>();
 
         // Unified cursor configuration (single source of truth pushed from Dart).
         private boolean activationAutoWake = true;
@@ -553,6 +578,7 @@ public final class GamepadAnalogBridge {
         private final Runnable autoHideTask = this::onAutoHideTimerFired;
 
         private boolean cursorButtonDown = false;
+        private int activeClickKeyCode = KeyEvent.KEYCODE_UNKNOWN;
         private boolean syntheticTouchActive = false;
         private long syntheticDownTime = 0L;
         private float cursorWindowX = 0f;
@@ -626,6 +652,7 @@ public final class GamepadAnalogBridge {
             this.nativeCursorMode = nativeCursorMode;
             this.hatDpad = new HatDpadSynthesizer(
                     callbacks, scheduler, clock, repeatDelayMs, repeatIntervalMs);
+            this.clickKeyCodes.add(KeyEvent.KEYCODE_BUTTON_A);
         }
 
         void setCursorOverlay(CursorOverlaySink overlay) {
@@ -1047,6 +1074,50 @@ public final class GamepadAnalogBridge {
                 int autoHideSeconds,
                 boolean hoverLookup,
                 long now) {
+            final int[] currentClickCodes = copyClickKeyCodes();
+            syncConfig(
+                    enabled,
+                    toggleKeyCodes,
+                    currentClickCodes,
+                    shortcutCaptureActive,
+                    rawInputClaimed,
+                    suspendSelectForLookup,
+                    cursorVisible,
+                    activationAutoWake,
+                    shortcutAutoHide,
+                    cursorStickRight,
+                    cursorSpeedPxPerSec,
+                    deadzone,
+                    autoHideSeconds,
+                    hoverLookup,
+                    now);
+        }
+
+        private int[] copyClickKeyCodes() {
+            final int[] copy = new int[clickKeyCodes.size()];
+            int idx = 0;
+            for (Integer code : clickKeyCodes) {
+                copy[idx++] = code;
+            }
+            return copy;
+        }
+
+        void syncConfig(
+                boolean enabled,
+                int[] toggleKeyCodes,
+                int[] clickKeyCodes,
+                boolean shortcutCaptureActive,
+                boolean rawInputClaimed,
+                boolean suspendSelectForLookup,
+                boolean cursorVisible,
+                boolean activationAutoWake,
+                boolean shortcutAutoHide,
+                boolean cursorStickRight,
+                float cursorSpeedPxPerSec,
+                float deadzone,
+                int autoHideSeconds,
+                boolean hoverLookup,
+                long now) {
             final boolean wasEnabled = this.enabled;
             final boolean stickChanged = this.cursorStickRight != cursorStickRight;
             this.enabled = enabled;
@@ -1055,6 +1126,17 @@ public final class GamepadAnalogBridge {
                 for (int code : toggleKeyCodes) {
                     if (code > 0) this.toggleKeyCodes.add(code);
                 }
+            }
+            this.clickKeyCodes.clear();
+            if (clickKeyCodes != null) {
+                for (int code : clickKeyCodes) {
+                    if (code > 0) this.clickKeyCodes.add(code);
+                }
+            }
+            if ((cursorButtonDown || syntheticTouchActive)
+                    && activeClickKeyCode != KeyEvent.KEYCODE_UNKNOWN
+                    && !this.clickKeyCodes.contains(activeClickKeyCode)) {
+                cancelSyntheticTouch(now);
             }
             this.shortcutCaptureActive = shortcutCaptureActive;
             this.rawInputClaimed = rawInputClaimed;
@@ -1202,6 +1284,7 @@ public final class GamepadAnalogBridge {
             final boolean wasButton = cursorButtonDown;
             syntheticTouchActive = false;
             cursorButtonDown = false;
+            activeClickKeyCode = KeyEvent.KEYCODE_UNKNOWN;
             if (overlay != null) {
                 overlay.setPressedVisual(false);
             }
@@ -1328,6 +1411,14 @@ public final class GamepadAnalogBridge {
             return true;
         }
 
+        private boolean isClickKeyIntercepted(int keyCode, int source) {
+            if (!enabled || !cursorVisible || shortcutCaptureActive || rawInputClaimed) {
+                return false;
+            }
+            if (!clickKeyCodes.contains(keyCode)) return false;
+            return isGamepadButtonKeyCode(keyCode) || isGamepadKeySource(source);
+        }
+
         private boolean isToggleKeyIntercepted(int keyCode, int source) {
             if (!enabled || shortcutCaptureActive) return false;
             if (!toggleKeyCodes.contains(keyCode)) return false;
@@ -1390,12 +1481,13 @@ public final class GamepadAnalogBridge {
                 return true;
             }
 
-            if (cursorVisible
-                    && !shortcutCaptureActive
-                    && keyCode == KeyEvent.KEYCODE_BUTTON_A
-                    && isGamepadKeySource(source)) {
+            if (isClickKeyIntercepted(keyCode, source)
+                    || (cursorButtonDown
+                            && keyCode == activeClickKeyCode
+                            && action == KeyEvent.ACTION_UP)) {
                 if (action == KeyEvent.ACTION_DOWN) {
                     if (repeatCount == 0 && !cursorButtonDown) {
+                        activeClickKeyCode = keyCode;
                         cursorButtonDown = true;
                         if (nativeCursorMode) {
                             cancelAutoHideTimer();
@@ -1430,7 +1522,10 @@ public final class GamepadAnalogBridge {
                     return true;
                 }
                 if (action == KeyEvent.ACTION_UP) {
-                    if (cursorButtonDown) {
+                    if (cursorButtonDown
+                            && (activeClickKeyCode == KeyEvent.KEYCODE_UNKNOWN
+                                    || keyCode == activeClickKeyCode)) {
+                        activeClickKeyCode = KeyEvent.KEYCODE_UNKNOWN;
                         cursorButtonDown = false;
                         if (nativeCursorMode) {
                             if (overlay != null) {
@@ -1824,6 +1919,39 @@ public final class GamepadAnalogBridge {
 
     public boolean isEnabled() {
         return core.isEnabled();
+    }
+
+    public void syncConfig(
+            boolean enabled,
+            int[] toggleKeyCodes,
+            int[] clickKeyCodes,
+            boolean shortcutCaptureActive,
+            boolean rawInputClaimed,
+            boolean suspendSelectForLookup,
+            boolean cursorVisible,
+            boolean activationAutoWake,
+            boolean shortcutAutoHide,
+            boolean cursorStickRight,
+            float cursorSpeedPxPerSec,
+            float deadzone,
+            int autoHideSeconds,
+            boolean hoverLookup) {
+        core.syncConfig(
+                enabled,
+                toggleKeyCodes,
+                clickKeyCodes,
+                shortcutCaptureActive,
+                rawInputClaimed,
+                suspendSelectForLookup,
+                cursorVisible,
+                activationAutoWake,
+                shortcutAutoHide,
+                cursorStickRight,
+                cursorSpeedPxPerSec,
+                deadzone,
+                autoHideSeconds,
+                hoverLookup,
+                SystemClock.uptimeMillis());
     }
 
     public void syncConfig(

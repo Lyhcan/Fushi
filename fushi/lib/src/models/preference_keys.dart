@@ -507,14 +507,26 @@ const Set<String> kKnownPreferenceKeys = <String>{
   'gamepad_cursor_activation_mode',
   // int（2/3/5/10/0，默认 3）：虚拟光标自动隐藏秒数，0 = 从不（设备本地）。
   'gamepad_cursor_auto_hide_seconds',
+  // bool（默认 true）：虚拟光标点击缩放动画（设备本地）。
+  'gamepad_cursor_click_animation',
+  // String（预设名，默认 'white'）：虚拟光标颜色（设备本地）。
+  'gamepad_cursor_color',
   // bool（默认 false）：虚拟光标悬停时自动查词（设备本地）。
   'gamepad_cursor_hover_lookup',
+  // double（0.35..1.00，默认 1.00）：虚拟光标不透明度（设备本地）。
+  'gamepad_cursor_opacity',
+  // String（'thin' | 'normal' | 'bold'，默认 'normal'）：虚拟光标描边粗细（设备本地）。
+  'gamepad_cursor_outline',
   // bool（默认 false）：快捷键切换模式下是否仍按自动隐藏计时隐藏（设备本地）。
   'gamepad_cursor_shortcut_auto_hide',
+  // double（0.60..2.00，默认 1.00）：虚拟光标大小倍率（设备本地）。
+  'gamepad_cursor_size',
   // double（300..2000，默认 900）：虚拟光标移动速度 px/s（设备本地）。
   'gamepad_cursor_speed',
   // String（'right' | 'left'，默认 'right'）：控制虚拟光标的摇杆（设备本地）。
   'gamepad_cursor_stick',
+  // String（'ring_dot' | 'dot' | 'pointer' | 'crosshair'，默认 'ring_dot'）：虚拟光标样式（设备本地）。
+  'gamepad_cursor_style',
   // bool（默认 true）：启用 120 Hz 手柄虚拟光标与摇杆滚动引擎（设备本地）。
   'gamepad_virtual_cursor_enabled',
   'games_collapsed_collection_ids',

@@ -35,6 +35,7 @@ class _FakeBridge extends GamepadAnalogBridge {
   void syncConfig({
     required bool enabled,
     required List<int> toggleKeyCodes,
+    List<int> clickKeyCodes = const <int>[96],
     required bool shortcutCaptureActive,
     required bool rawInputClaimed,
     required bool suspendSelectForLookup,

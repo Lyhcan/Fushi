@@ -760,6 +760,11 @@ class ShortcutDefaults {
     ShortcutAction.gamepadToggleVirtualCursor: const ShortcutBindingSet(
       gamepadBindings: <GamepadBinding>[_gR3],
     ),
+    // Virtual cursor click (default A, modally coexists with focusActivate).
+    // Remapping frees A for playback actions even while the cursor is visible.
+    ShortcutAction.gamepadCursorClick: const ShortcutBindingSet(
+      gamepadBindings: <GamepadBinding>[_gA],
+    ),
     // TODO-1066：桌面「app 外全局查词」系统级触发热键，默认 Ctrl+Alt+D（与旧硬
     // 编码一致，行为不变，只是变成可改键）。GlobalLookupController 读此绑定注册到
     // hotkey_manager；macOS 表把 Ctrl 换成 Meta（见 _macOS）。globalExternal 是独立

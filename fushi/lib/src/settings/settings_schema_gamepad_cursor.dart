@@ -1,12 +1,14 @@
 import 'package:fushi/i18n/strings.g.dart';
+import 'package:fushi/src/settings/gamepad_cursor_appearance_widgets.dart';
 import 'package:fushi/src/settings/settings_context.dart';
 import 'package:fushi/src/settings/settings_destination.dart';
 import 'package:fushi/src/shortcuts/gamepad_cursor_settings.dart';
 import 'package:fushi/src/utils/fushi_icons.dart';
 
-/// Builds the 9 device-local settings rows under
+/// Builds the device-local settings rows under
 /// `Settings → General → Keyboard & controller` for the 120 Hz gamepad virtual
-/// cursor and analog scroll engine. Uses exclusively `FushiIcons.*`.
+/// cursor, analog scroll engine, and visual customization. Uses exclusively
+/// `FushiIcons.*`.
 List<SettingsItem> buildGamepadVirtualCursorItems() {
   bool isEnabled(SettingsContext c) => c.appModel.gamepadVirtualCursorEnabled;
   bool isShortcutMode(SettingsContext c) =>
@@ -187,6 +189,163 @@ List<SettingsItem> buildGamepadVirtualCursorItems() {
         c.refresh();
       },
       defaultValue: GamepadCursorDefaults.hoverLookup,
+    ),
+    SettingsCustomItem(
+      id: 'general.gamepad_cursor_preview',
+      icon: FushiIcons.visibility,
+      searchTitle: t.settings_gamepad_cursor_preview,
+      visible: isEnabled,
+      builder: (SettingsContext c) => GamepadCursorLivePreviewCard(
+        config: c.appModel.buildGamepadCursorConfig(),
+        title: t.settings_gamepad_cursor_preview,
+        lightLabel: t.settings_gamepad_cursor_preview_light,
+        darkLabel: t.settings_gamepad_cursor_preview_dark,
+        testClickLabel: t.settings_gamepad_cursor_test_click,
+      ),
+    ),
+    SettingsSegmentedItem<GamepadCursorStyleKind>(
+      id: 'general.gamepad_cursor_style',
+      title: t.settings_gamepad_cursor_style,
+      subtitle: t.settings_gamepad_cursor_style_hint,
+      icon: FushiIcons.formatShapes,
+      visible: isEnabled,
+      options: <SettingsSegmentOption<GamepadCursorStyleKind>>[
+        SettingsSegmentOption<GamepadCursorStyleKind>(
+          value: GamepadCursorStyleKind.ring,
+          label: t.settings_gamepad_cursor_style_ring,
+        ),
+        SettingsSegmentOption<GamepadCursorStyleKind>(
+          value: GamepadCursorStyleKind.dot,
+          label: t.settings_gamepad_cursor_style_dot,
+        ),
+        SettingsSegmentOption<GamepadCursorStyleKind>(
+          value: GamepadCursorStyleKind.pointer,
+          label: t.settings_gamepad_cursor_style_pointer,
+        ),
+        SettingsSegmentOption<GamepadCursorStyleKind>(
+          value: GamepadCursorStyleKind.crosshair,
+          label: t.settings_gamepad_cursor_style_crosshair,
+        ),
+      ],
+      selected: (SettingsContext c) => c.appModel.gamepadCursorStyle,
+      onChanged: (SettingsContext c, GamepadCursorStyleKind value) async {
+        await c.appModel.setGamepadCursorStyle(value);
+        c.refresh();
+      },
+      defaultValue: GamepadCursorDefaults.style,
+    ),
+    SettingsSliderItem(
+      id: 'general.gamepad_cursor_size',
+      title: t.settings_gamepad_cursor_size,
+      subtitle: t.settings_gamepad_cursor_size_hint,
+      icon: FushiIcons.zoomIn,
+      visible: isEnabled,
+      min: GamepadCursorDefaults.sizeScaleMin,
+      max: GamepadCursorDefaults.sizeScaleMax,
+      divisions: 28,
+      titleReadout: true,
+      value: (SettingsContext c) => c.appModel.gamepadCursorSize,
+      label: (double v) => '${(v * 100).round()}%',
+      onChanged: (SettingsContext c, double value) async {
+        await c.appModel.setGamepadCursorSize(value);
+        c.refresh();
+      },
+      defaultValue: GamepadCursorDefaults.sizeScale,
+    ),
+    SettingsCustomItem(
+      id: 'general.gamepad_cursor_color',
+      icon: FushiIcons.outlineColor,
+      searchTitle: t.settings_gamepad_cursor_color,
+      visible: isEnabled,
+      reset: SettingsCustomReset(
+        isModified: (SettingsContext c) =>
+            c.appModel.gamepadCursorColor != GamepadCursorDefaults.color,
+        reset: (SettingsContext c) async {
+          await c.appModel.setGamepadCursorColor(GamepadCursorDefaults.color);
+          c.refresh();
+        },
+        currentLabel: (SettingsContext c) =>
+            gamepadCursorColorLabel(c.appModel.gamepadCursorColor),
+        defaultLabel: (SettingsContext c) =>
+            gamepadCursorColorLabel(GamepadCursorDefaults.color),
+      ),
+      cliValue: SettingsCliValue(
+        help:
+            'white | theme | cyan | yellow | green | coral | purple | obsidian',
+        read: (SettingsContext c) => c.appModel.gamepadCursorColor.wireValue,
+        write: (SettingsContext c, String raw) async {
+          await c.appModel.setGamepadCursorColor(
+            GamepadCursorColorPreset.resolve(raw.trim().toLowerCase()),
+          );
+          c.refresh();
+        },
+      ),
+      builder: (SettingsContext c) => GamepadCursorColorRow(
+        title: t.settings_gamepad_cursor_color,
+        subtitle: t.settings_gamepad_cursor_color_hint,
+        selected: c.appModel.gamepadCursorColor,
+        onSelected: (GamepadCursorColorPreset preset) {
+          c.appModel.setGamepadCursorColor(preset).then((_) => c.refresh());
+        },
+      ),
+    ),
+    SettingsSliderItem(
+      id: 'general.gamepad_cursor_opacity',
+      title: t.settings_gamepad_cursor_opacity,
+      subtitle: t.settings_gamepad_cursor_opacity_hint,
+      icon: FushiIcons.opacity,
+      visible: isEnabled,
+      min: GamepadCursorDefaults.opacityMin,
+      max: GamepadCursorDefaults.opacityMax,
+      divisions: 13,
+      titleReadout: true,
+      value: (SettingsContext c) => c.appModel.gamepadCursorOpacity,
+      label: (double v) => '${(v * 100).round()}%',
+      onChanged: (SettingsContext c, double value) async {
+        await c.appModel.setGamepadCursorOpacity(value);
+        c.refresh();
+      },
+      defaultValue: GamepadCursorDefaults.opacity,
+    ),
+    SettingsSegmentedItem<GamepadCursorOutline>(
+      id: 'general.gamepad_cursor_outline',
+      title: t.settings_gamepad_cursor_outline,
+      subtitle: t.settings_gamepad_cursor_outline_hint,
+      icon: FushiIcons.outline,
+      visible: isEnabled,
+      options: <SettingsSegmentOption<GamepadCursorOutline>>[
+        SettingsSegmentOption<GamepadCursorOutline>(
+          value: GamepadCursorOutline.thin,
+          label: t.settings_gamepad_cursor_outline_thin,
+        ),
+        SettingsSegmentOption<GamepadCursorOutline>(
+          value: GamepadCursorOutline.normal,
+          label: t.settings_gamepad_cursor_outline_normal,
+        ),
+        SettingsSegmentOption<GamepadCursorOutline>(
+          value: GamepadCursorOutline.bold,
+          label: t.settings_gamepad_cursor_outline_bold,
+        ),
+      ],
+      selected: (SettingsContext c) => c.appModel.gamepadCursorOutline,
+      onChanged: (SettingsContext c, GamepadCursorOutline value) async {
+        await c.appModel.setGamepadCursorOutline(value);
+        c.refresh();
+      },
+      defaultValue: GamepadCursorDefaults.outline,
+    ),
+    SettingsSwitchItem(
+      id: 'general.gamepad_cursor_click_animation',
+      title: t.settings_gamepad_cursor_click_animation,
+      subtitle: t.settings_gamepad_cursor_click_animation_hint,
+      icon: FushiIcons.touch,
+      visible: isEnabled,
+      value: (SettingsContext c) => c.appModel.gamepadCursorClickAnimation,
+      onChanged: (SettingsContext c, bool value) async {
+        await c.appModel.setGamepadCursorClickAnimation(value);
+        c.refresh();
+      },
+      defaultValue: GamepadCursorDefaults.clickAnimation,
     ),
   ];
 }

@@ -2,17 +2,26 @@
 /// and analog scroll engine (Stage 2.3B).
 library;
 
+import 'dart:ui' show Color;
+
 const String kGamepadAnalogDeadzonePrefKey = 'gamepad_analog_deadzone';
 const String kGamepadAnalogScrollSpeedPrefKey = 'gamepad_analog_scroll_speed';
 const String kGamepadCursorActivationModePrefKey =
     'gamepad_cursor_activation_mode';
 const String kGamepadCursorAutoHideSecondsPrefKey =
     'gamepad_cursor_auto_hide_seconds';
+const String kGamepadCursorClickAnimationPrefKey =
+    'gamepad_cursor_click_animation';
+const String kGamepadCursorColorPrefKey = 'gamepad_cursor_color';
 const String kGamepadCursorHoverLookupPrefKey = 'gamepad_cursor_hover_lookup';
+const String kGamepadCursorOpacityPrefKey = 'gamepad_cursor_opacity';
+const String kGamepadCursorOutlinePrefKey = 'gamepad_cursor_outline';
 const String kGamepadCursorShortcutAutoHidePrefKey =
     'gamepad_cursor_shortcut_auto_hide';
+const String kGamepadCursorSizePrefKey = 'gamepad_cursor_size';
 const String kGamepadCursorSpeedPrefKey = 'gamepad_cursor_speed';
 const String kGamepadCursorStickPrefKey = 'gamepad_cursor_stick';
+const String kGamepadCursorStylePrefKey = 'gamepad_cursor_style';
 const String kGamepadVirtualCursorEnabledPrefKey =
     'gamepad_virtual_cursor_enabled';
 
@@ -35,6 +44,20 @@ abstract final class GamepadCursorDefaults {
   static const GamepadCursorAutoHide autoHide =
       GamepadCursorAutoHide.threeSeconds;
   static const bool hoverLookup = false;
+  static const GamepadCursorStyleKind style = GamepadCursorStyleKind.ring;
+  static const double baseBoxSizeDp = 48.0;
+  static const double pointerBaseBoxSizeDp = 64.0;
+  static const double minBoxSizeDp = 24.0;
+  static const double maxBoxSizeDp = 128.0;
+  static const double sizeScale = 1.0;
+  static const double sizeScaleMin = 0.60;
+  static const double sizeScaleMax = 2.00;
+  static const GamepadCursorColorPreset color = GamepadCursorColorPreset.white;
+  static const double opacity = 1.0;
+  static const double opacityMin = 0.35;
+  static const double opacityMax = 1.00;
+  static const GamepadCursorOutline outline = GamepadCursorOutline.normal;
+  static const bool clickAnimation = true;
 }
 
 /// How the virtual cursor wakes up when [kGamepadVirtualCursorEnabledPrefKey]
@@ -130,5 +153,225 @@ double clampGamepadDeadzone(num? raw) {
   return v.clamp(
     GamepadCursorDefaults.deadzoneMin,
     GamepadCursorDefaults.deadzoneMax,
+  );
+}
+
+double clampGamepadCursorSizeScale(num? raw) {
+  final double v = raw?.toDouble() ?? GamepadCursorDefaults.sizeScale;
+  if (v.isNaN || v.isInfinite) return GamepadCursorDefaults.sizeScale;
+  return v.clamp(
+    GamepadCursorDefaults.sizeScaleMin,
+    GamepadCursorDefaults.sizeScaleMax,
+  );
+}
+
+double clampGamepadCursorOpacity(num? raw) {
+  final double v = raw?.toDouble() ?? GamepadCursorDefaults.opacity;
+  if (v.isNaN || v.isInfinite) return GamepadCursorDefaults.opacity;
+  return v.clamp(
+    GamepadCursorDefaults.opacityMin,
+    GamepadCursorDefaults.opacityMax,
+  );
+}
+
+/// Visual shape of the virtual cursor (mirrored 1:1 in `GamepadCursorStyle.java`).
+enum GamepadCursorStyleKind {
+  ring('ring_dot'),
+  dot('dot'),
+  pointer('pointer'),
+  crosshair('crosshair');
+
+  const GamepadCursorStyleKind(this.wireValue);
+  final String wireValue;
+
+  static GamepadCursorStyleKind resolve(Object? raw) {
+    if (raw is String) {
+      for (final GamepadCursorStyleKind kind in values) {
+        if (kind.wireValue == raw || kind.name == raw) return kind;
+      }
+    }
+    return GamepadCursorDefaults.style;
+  }
+}
+
+/// High-contrast color presets for the virtual cursor.
+enum GamepadCursorColorPreset {
+  white('white', Color(0xF5FFFFFF)),
+  theme('theme', null),
+  cyan('cyan', Color(0xFF38BDF8)),
+  yellow('yellow', Color(0xFFFACC15)),
+  green('green', Color(0xFF4ADE80)),
+  coral('coral', Color(0xFFFB7185)),
+  purple('purple', Color(0xFFC084FC)),
+  obsidian('obsidian', Color(0xFF111827));
+
+  const GamepadCursorColorPreset(this.wireValue, this.fixedColor);
+  final String wireValue;
+  final Color? fixedColor;
+
+  static GamepadCursorColorPreset resolve(Object? raw) {
+    if (raw is String) {
+      for (final GamepadCursorColorPreset preset in values) {
+        if (preset.wireValue == raw || preset.name == raw) return preset;
+      }
+    }
+    return GamepadCursorDefaults.color;
+  }
+}
+
+/// Contrast outline thickness multiplier for the virtual cursor.
+enum GamepadCursorOutline {
+  thin('thin', 0.65),
+  normal('normal', 1.0),
+  bold('bold', 1.45);
+
+  const GamepadCursorOutline(this.wireValue, this.scale);
+  final String wireValue;
+  final double scale;
+
+  static GamepadCursorOutline resolve(Object? raw) {
+    if (raw is String) {
+      for (final GamepadCursorOutline thickness in values) {
+        if (thickness.wireValue == raw || thickness.name == raw) {
+          return thickness;
+        }
+      }
+    }
+    return GamepadCursorDefaults.outline;
+  }
+}
+
+/// Immutable resolved visual style shared between Flutter (`GamepadCursorPainter`)
+/// and native Android (`GamepadCursorStyle.java` / `GamepadCursorView.java`).
+class ResolvedGamepadCursorVisuals {
+  const ResolvedGamepadCursorVisuals({
+    required this.style,
+    required this.boxSizeDp,
+    required this.sizeScale,
+    required this.color,
+    required this.pressedColor,
+    required this.pressedFill,
+    required this.outlineColor,
+    required this.centerHaloColor,
+    required this.centerDotColor,
+    required this.opacity,
+    required this.outlineScale,
+    required this.clickFeedback,
+  });
+
+  final GamepadCursorStyleKind style;
+  final double boxSizeDp;
+  final double sizeScale;
+  final Color color;
+  final Color pressedColor;
+  final Color pressedFill;
+  final Color outlineColor;
+  final Color centerHaloColor;
+  final Color centerDotColor;
+  final double opacity;
+  final double outlineScale;
+  final bool clickFeedback;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ResolvedGamepadCursorVisuals &&
+          style == other.style &&
+          boxSizeDp == other.boxSizeDp &&
+          sizeScale == other.sizeScale &&
+          color == other.color &&
+          pressedColor == other.pressedColor &&
+          pressedFill == other.pressedFill &&
+          outlineColor == other.outlineColor &&
+          centerHaloColor == other.centerHaloColor &&
+          centerDotColor == other.centerDotColor &&
+          opacity == other.opacity &&
+          outlineScale == other.outlineScale &&
+          clickFeedback == other.clickFeedback;
+
+  @override
+  int get hashCode => Object.hash(
+    style,
+    boxSizeDp,
+    sizeScale,
+    color,
+    pressedColor,
+    pressedFill,
+    outlineColor,
+    centerHaloColor,
+    centerDotColor,
+    opacity,
+    outlineScale,
+    clickFeedback,
+  );
+}
+
+/// Resolves exact cursor geometry and automatic contrast colors.
+/// Defaults (`white`, `ring`, `100%`, `normal`, `opacity=1.0`, `click=true`)
+/// reproduce checkpoint `114f39b3de` pixel-for-pixel.
+ResolvedGamepadCursorVisuals resolveGamepadCursorVisuals({
+  required GamepadCursorStyleKind style,
+  required double sizeScale,
+  required GamepadCursorColorPreset colorPreset,
+  required double opacity,
+  required GamepadCursorOutline outline,
+  required bool clickAnimation,
+  Color? themePrimary,
+}) {
+  final double scale = clampGamepadCursorSizeScale(sizeScale);
+  final double baseDp = style == GamepadCursorStyleKind.pointer
+      ? GamepadCursorDefaults.pointerBaseBoxSizeDp
+      : GamepadCursorDefaults.baseBoxSizeDp;
+  final double boxSizeDp = (baseDp * scale).clamp(
+    GamepadCursorDefaults.minBoxSizeDp,
+    GamepadCursorDefaults.maxBoxSizeDp,
+  );
+  final double resolvedOpacity = clampGamepadCursorOpacity(opacity);
+
+  if (colorPreset == GamepadCursorColorPreset.white) {
+    return ResolvedGamepadCursorVisuals(
+      style: style,
+      boxSizeDp: boxSizeDp,
+      sizeScale: scale,
+      color: const Color(0xF5FFFFFF),
+      pressedColor: const Color(0xFFE0F2FE),
+      pressedFill: const Color(0x4438BDF8),
+      outlineColor: const Color(0x99000000),
+      centerHaloColor: const Color(0xB3000000),
+      centerDotColor: const Color(0xFFFFFFFF),
+      opacity: resolvedOpacity,
+      outlineScale: outline.scale,
+      clickFeedback: clickAnimation,
+    );
+  }
+
+  final Color fg = colorPreset == GamepadCursorColorPreset.theme
+      ? (themePrimary ?? const Color(0xFF38BDF8))
+      : colorPreset.fixedColor!;
+  final bool darkForeground = fg.computeLuminance() < 0.35;
+  final Color pressedColor =
+      Color.lerp(fg, const Color(0xFFFFFFFF), darkForeground ? 0.38 : 0.35) ??
+      fg;
+  final Color pressedFill = darkForeground
+      ? const Color(0x52FFFFFF)
+      : fg.withValues(alpha: 0.30);
+
+  return ResolvedGamepadCursorVisuals(
+    style: style,
+    boxSizeDp: boxSizeDp,
+    sizeScale: scale,
+    color: fg,
+    pressedColor: pressedColor,
+    pressedFill: pressedFill,
+    outlineColor: darkForeground
+        ? const Color(0xD9FFFFFF)
+        : const Color(0xB3000000),
+    centerHaloColor: darkForeground
+        ? const Color(0xE6FFFFFF)
+        : const Color(0xCC000000),
+    centerDotColor: darkForeground ? fg : const Color(0xFFFFFFFF),
+    opacity: resolvedOpacity,
+    outlineScale: outline.scale,
+    clickFeedback: clickAnimation,
   );
 }

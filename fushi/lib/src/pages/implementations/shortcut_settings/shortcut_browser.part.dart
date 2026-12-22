@@ -181,6 +181,23 @@ class _PendingConflict {
   final bool replace;
 }
 
+@immutable
+class _PendingOverlap {
+  const _PendingOverlap({
+    required this.action,
+    required this.binding,
+    required this.overlap,
+    required this.replace,
+  });
+
+  final ShortcutAction action;
+  final GamepadBinding binding;
+  final GamepadCrossScopeOverlap overlap;
+
+  /// 录制时是「替换本动作在该通道的绑定」还是「追加一条」。
+  final bool replace;
+}
+
 /// 快捷键浏览器：搜索 + 域筛选 + 输入设备切换 + 行内录制 / 冲突处理。
 ///
 /// 只依赖注册表与回调，不读 AppModel，因此能在 widget 测试里独立挂载（页面级
@@ -205,6 +222,7 @@ class ShortcutBindingsBrowser extends StatefulWidget {
     this.toolbarTrailing = const <Widget>[],
     this.deviceAccessory,
     this.banner,
+    this.controllerLookupStyle,
   });
 
   final FushiShortcutRegistry registry;
@@ -255,6 +273,10 @@ class ShortcutBindingsBrowser extends StatefulWidget {
   /// 工具区上方的提示条（GameInput 不可用等）。
   final Widget? banner;
 
+  /// Optional override for the active controller lookup entry style (defaults
+  /// to [ControllerLookupMode.instance.style]).
+  final ControllerLookupStyle? controllerLookupStyle;
+
   @override
   State<ShortcutBindingsBrowser> createState() =>
       _ShortcutBindingsBrowserState();
@@ -284,6 +306,7 @@ class _ShortcutBindingsBrowserState extends State<ShortcutBindingsBrowser> {
   String? _recordWarning;
   ShortcutAction? _warningAction;
   _PendingConflict? _pending;
+  _PendingOverlap? _pendingOverlap;
 
   late Map<ShortcutAction, ShortcutBindingSet> _defaults =
       ShortcutDefaults.forPlatform(widget.platform);
@@ -485,6 +508,7 @@ class _ShortcutBindingsBrowserState extends State<ShortcutBindingsBrowser> {
       _recordWarning = null;
       _warningAction = null;
       _pending = null;
+      _pendingOverlap = null;
       _keySearchArmed = false;
     });
   }
@@ -494,6 +518,7 @@ class _ShortcutBindingsBrowserState extends State<ShortcutBindingsBrowser> {
     _recordWarning = null;
     _warningAction = null;
     _pending = null;
+    _pendingOverlap = null;
   }
 
   void _warn(ShortcutAction action, String message) {
@@ -504,7 +529,8 @@ class _ShortcutBindingsBrowserState extends State<ShortcutBindingsBrowser> {
   }
 
   void _cancelRecording() {
-    final ShortcutAction? action = _recording ?? _pending?.action;
+    final ShortcutAction? action =
+        _recording ?? _pending?.action ?? _pendingOverlap?.action;
     setState(_cancelRecordingState);
     if (action != null) _refocusRow(action);
   }
@@ -660,6 +686,7 @@ class _ShortcutBindingsBrowserState extends State<ShortcutBindingsBrowser> {
         _recording = null;
         _recordWarning = null;
         _warningAction = null;
+        _pendingOverlap = null;
         _pending = _PendingConflict(
           action: action,
           binding: binding,
@@ -669,11 +696,39 @@ class _ShortcutBindingsBrowserState extends State<ShortcutBindingsBrowser> {
       });
       return;
     }
+    if (binding is GamepadBinding) {
+      final ControllerLookupStyle lookupStyle =
+          widget.controllerLookupStyle ?? ControllerLookupMode.instance.style;
+      final GamepadCrossScopeOverlap overlap = _registry
+          .findGamepadCursorOverlaps(
+            action,
+            binding,
+            controllerLookupTrigger: _controllerLookupTriggerButton(
+              lookupStyle,
+            ),
+          );
+      if (overlap.isNotEmpty) {
+        setState(() {
+          _recording = null;
+          _recordWarning = null;
+          _warningAction = null;
+          _pending = null;
+          _pendingOverlap = _PendingOverlap(
+            action: action,
+            binding: binding,
+            overlap: overlap,
+            replace: _recordReplace,
+          );
+        });
+        return;
+      }
+    }
     final bool replace = _recordReplace;
     setState(() {
       _recording = null;
       _recordWarning = null;
       _warningAction = null;
+      _pendingOverlap = null;
     });
     unawaited(_commit(action, binding, replace: replace));
     _refocusRow(action);
@@ -690,6 +745,14 @@ class _ShortcutBindingsBrowserState extends State<ShortcutBindingsBrowser> {
       conflict: pending.conflict,
       choice: choice,
     );
+    _refocusRow(pending.action);
+  }
+
+  Future<void> _confirmPendingOverlap() async {
+    final _PendingOverlap? pending = _pendingOverlap;
+    if (pending == null) return;
+    setState(() => _pendingOverlap = null);
+    await _commit(pending.action, pending.binding, replace: pending.replace);
     _refocusRow(pending.action);
   }
 
@@ -1176,6 +1239,11 @@ class _ShortcutBindingsBrowserState extends State<ShortcutBindingsBrowser> {
     final _PendingConflict? pending = _pending?.action == action
         ? _pending
         : null;
+    final _PendingOverlap? pendingOverlap = _pendingOverlap?.action == action
+        ? _pendingOverlap
+        : null;
+    final ControllerLookupStyle lookupStyle =
+        widget.controllerLookupStyle ?? ControllerLookupMode.instance.style;
     return _ActionTile(
       key: ValueKey<String>('shortcut-row-${action.name}'),
       action: action,
@@ -1189,6 +1257,8 @@ class _ShortcutBindingsBrowserState extends State<ShortcutBindingsBrowser> {
           ? _recordWarning
           : null,
       pending: pending,
+      pendingOverlap: pendingOverlap,
+      lookupTriggerLabel: _controllerLookupTriggerLabel(lookupStyle),
       conflictFor: (Object binding) => _conflictFor(action, binding),
       // 点整行 = 改键：该设备只有 0 / 1 条绑定时替换它；已有多条时改为追加，
       // 免得一按就把其余几条一起冲掉（删单条走键帽上的 ×）。
@@ -1205,6 +1275,7 @@ class _ShortcutBindingsBrowserState extends State<ShortcutBindingsBrowser> {
       recorder: _recording == action ? _buildRecorder(context) : null,
       onResolve: (_InlineConflictChoice choice) =>
           unawaited(_resolvePending(choice)),
+      onConfirmOverlap: () => unawaited(_confirmPendingOverlap()),
       onCancel: _cancelRecording,
     );
   }
@@ -1842,6 +1913,106 @@ class _ConflictStrip extends StatelessWidget {
                   autofocus: true,
                   onPressed: () => onResolve(_InlineConflictChoice.replace),
                   child: Text(t.shortcut_conflict_replace),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _OverlapStrip extends StatelessWidget {
+  const _OverlapStrip({
+    required this.pending,
+    required this.brand,
+    required this.lookupTriggerLabel,
+    required this.onConfirm,
+    required this.onCancel,
+  });
+
+  final _PendingOverlap pending;
+  final GamepadBrand brand;
+  final String? lookupTriggerLabel;
+  final VoidCallback onConfirm;
+  final VoidCallback onCancel;
+
+  @override
+  Widget build(BuildContext context) {
+    final FushiDesignTokens tokens = FushiDesignTokens.of(context);
+    final ThemeData theme = Theme.of(context);
+    final bool glass = isGlassDesign(context);
+    final FushiAppleColors apple = appleColorsOf(context);
+    final Color fg = glass
+        ? apple.label
+        : theme.colorScheme.onSecondaryContainer;
+    final Color warningIconColor = glass
+        ? apple.warning
+        : theme.colorScheme.onSecondaryContainer;
+    final String message = formatGamepadCursorOverlapWarning(
+      pending.action,
+      pending.overlap,
+      lookupTriggerLabel: lookupTriggerLabel,
+    );
+    return CallbackShortcuts(
+      bindings: <ShortcutActivator, VoidCallback>{
+        const SingleActivator(LogicalKeyboardKey.escape): onCancel,
+      },
+      child: Container(
+        key: const ValueKey<String>('shortcut-overlap-strip'),
+        padding: EdgeInsets.fromLTRB(
+          tokens.spacing.card,
+          tokens.spacing.gap,
+          tokens.spacing.gap / 2,
+          tokens.spacing.gap / 2,
+        ),
+        decoration: BoxDecoration(
+          color: glass
+              ? apple.tertiaryFill
+              : theme.colorScheme.secondaryContainer,
+          borderRadius: BorderRadius.all(Radius.circular(glass ? 10 : 20)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: FushiIcon(
+                    FushiIcons.warning,
+                    size: 18,
+                    color: warningIconColor,
+                  ),
+                ),
+                SizedBox(width: tokens.spacing.gap),
+                _BindingKeycap(binding: pending.binding, brand: brand),
+                SizedBox(width: tokens.spacing.gap),
+                Expanded(
+                  child: Text(
+                    message,
+                    style: theme.textTheme.bodyMedium?.copyWith(color: fg),
+                  ),
+                ),
+              ],
+            ),
+            Wrap(
+              alignment: WrapAlignment.end,
+              spacing: tokens.spacing.gap / 2,
+              children: <Widget>[
+                FushiTextButton(
+                  key: const Key('shortcut_overlap_cancel'),
+                  onPressed: onCancel,
+                  child: Text(t.dialog_cancel),
+                ),
+                FushiTextButton(
+                  key: const Key('shortcut_overlap_use_anyway'),
+                  autofocus: true,
+                  onPressed: onConfirm,
+                  child: Text(t.shortcut_overlap_use_anyway),
                 ),
               ],
             ),

@@ -899,6 +899,7 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
         onActivate: _onGamepadActivate,
         onSecondaryAction: _onGamepadSecondaryAction,
         onScrollBy: _onGamepadScrollBy,
+        onSelectAtGlobalPosition: _onGamepadSelectAtGlobalPosition,
       );
 
   VideoSidebarGamepadController? get _effectiveGamepadController =>
@@ -1623,6 +1624,29 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
     });
   }
 
+  bool _onGamepadSelectAtGlobalPosition(Offset globalPos) {
+    if (!mounted) return false;
+    final List<AudioCue> cues = widget.controller.cues;
+    final List<int> visibleIndexes = _visibleCueIndexes(cues);
+    if (visibleIndexes.isEmpty) return false;
+    final int? hitIndex = hitTestVideoSidebarRowIndex(
+      owner: this,
+      globalPos: globalPos,
+      viewId: View.maybeOf(context)?.viewId,
+    );
+    if (hitIndex == null || hitIndex < 0 || hitIndex >= visibleIndexes.length) {
+      return false;
+    }
+    if (_gamepadSelectedIndex == hitIndex) {
+      return false;
+    }
+    setState(() {
+      _gamepadSelectedIndex = hitIndex;
+      _gamepadBrowsing = true;
+    });
+    return true;
+  }
+
   bool _onGamepadMove(int delta) {
     if (!mounted) return false;
     final List<AudioCue> cues = widget.controller.cues;
@@ -2288,9 +2312,16 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
                           final Key rowKey = trackKey
                               ? _rowKeys.putIfAbsent(rawIndex, GlobalKey.new)
                               : ValueKey<int>(rawIndex);
-                          return KeyedSubtree(
-                            key: rowKey,
-                            child: _buildRow(cs, cue, i, rawIndex, selected),
+                          return MetaData(
+                            behavior: HitTestBehavior.translucent,
+                            metaData: VideoSidebarRowHitTag(
+                              owner: this,
+                              index: i,
+                            ),
+                            child: KeyedSubtree(
+                              key: rowKey,
+                              child: _buildRow(cs, cue, i, rawIndex, selected),
+                            ),
                           );
                         },
                       ),
@@ -2903,9 +2934,13 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
           final Key rowKey = trackKey
               ? _rowKeys.putIfAbsent(rawIndex, GlobalKey.new)
               : ValueKey<int>(rawIndex);
-          return KeyedSubtree(
-            key: rowKey,
-            child: _buildM3eRow(context, cs, cue, i, rawIndex, selected),
+          return MetaData(
+            behavior: HitTestBehavior.translucent,
+            metaData: VideoSidebarRowHitTag(owner: this, index: i),
+            child: KeyedSubtree(
+              key: rowKey,
+              child: _buildM3eRow(context, cs, cue, i, rawIndex, selected),
+            ),
           );
         },
       );

@@ -67,6 +67,7 @@ abstract class GamepadAnalogBridge {
   void syncConfig({
     required bool enabled,
     required List<int> toggleKeyCodes,
+    List<int> clickKeyCodes = const <int>[96],
     required bool shortcutCaptureActive,
     required bool rawInputClaimed,
     required bool suspendSelectForLookup,
@@ -80,6 +81,8 @@ abstract class GamepadAnalogBridge {
     int autoHideSeconds = 3,
     bool hoverLookup = GamepadCursorDefaults.hoverLookup,
   });
+
+  void syncCursorStyle(ResolvedGamepadCursorVisuals visuals) {}
 
   void toggleCursor() {}
   void setCursorVisible(bool visible);
@@ -123,6 +126,7 @@ class NoopGamepadAnalogBridge extends GamepadAnalogBridge {
   void syncConfig({
     required bool enabled,
     required List<int> toggleKeyCodes,
+    List<int> clickKeyCodes = const <int>[96],
     required bool shortcutCaptureActive,
     required bool rawInputClaimed,
     required bool suspendSelectForLookup,
@@ -136,6 +140,9 @@ class NoopGamepadAnalogBridge extends GamepadAnalogBridge {
     int autoHideSeconds = 3,
     bool hoverLookup = GamepadCursorDefaults.hoverLookup,
   }) {}
+
+  @override
+  void syncCursorStyle(ResolvedGamepadCursorVisuals visuals) {}
 
   @override
   void setCursorVisible(bool visible) {}
@@ -286,6 +293,7 @@ class MethodChannelGamepadAnalogBridge extends GamepadAnalogBridge {
   void syncConfig({
     required bool enabled,
     required List<int> toggleKeyCodes,
+    List<int> clickKeyCodes = const <int>[96],
     required bool shortcutCaptureActive,
     required bool rawInputClaimed,
     required bool suspendSelectForLookup,
@@ -302,6 +310,7 @@ class MethodChannelGamepadAnalogBridge extends GamepadAnalogBridge {
     _invoke('syncConfig', <String, Object>{
       'enabled': enabled,
       'toggleKeyCodes': toggleKeyCodes,
+      'clickKeyCodes': clickKeyCodes,
       'shortcutCaptureActive': shortcutCaptureActive,
       'rawInputClaimed': rawInputClaimed,
       'suspendSelectForLookup': suspendSelectForLookup,
@@ -313,6 +322,24 @@ class MethodChannelGamepadAnalogBridge extends GamepadAnalogBridge {
       'deadzone': deadzone,
       'autoHideSeconds': autoHideSeconds,
       'hoverLookup': hoverLookup,
+    });
+  }
+
+  @override
+  void syncCursorStyle(ResolvedGamepadCursorVisuals visuals) {
+    _invoke('syncCursorStyle', <String, Object>{
+      'style': visuals.style.wireValue,
+      'sizeDp': visuals.boxSizeDp,
+      'sizeScale': visuals.sizeScale,
+      'colorArgb': visuals.color.toARGB32(),
+      'pressedColorArgb': visuals.pressedColor.toARGB32(),
+      'pressedFillArgb': visuals.pressedFill.toARGB32(),
+      'outlineColorArgb': visuals.outlineColor.toARGB32(),
+      'centerHaloColorArgb': visuals.centerHaloColor.toARGB32(),
+      'centerDotColorArgb': visuals.centerDotColor.toARGB32(),
+      'opacity': visuals.opacity,
+      'outlineScale': visuals.outlineScale,
+      'clickFeedback': visuals.clickFeedback,
     });
   }
 

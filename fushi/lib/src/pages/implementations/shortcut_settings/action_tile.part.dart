@@ -31,8 +31,11 @@ class _ActionTile extends StatefulWidget {
     super.key,
     this.warning,
     this.pending,
+    this.pendingOverlap,
+    this.lookupTriggerLabel,
     this.recorder,
     this.onOpenEditor,
+    this.onConfirmOverlap,
   });
 
   final ShortcutAction action;
@@ -47,6 +50,8 @@ class _ActionTile extends StatefulWidget {
   final bool recording;
   final String? warning;
   final _PendingConflict? pending;
+  final _PendingOverlap? pendingOverlap;
+  final String? lookupTriggerLabel;
   final Widget? recorder;
   final ShortcutAction? Function(Object binding) conflictFor;
 
@@ -57,6 +62,7 @@ class _ActionTile extends StatefulWidget {
   final VoidCallback onReset;
   final VoidCallback? onOpenEditor;
   final ValueChanged<_InlineConflictChoice> onResolve;
+  final VoidCallback? onConfirmOverlap;
   final VoidCallback onCancel;
 
   @override
@@ -84,6 +90,16 @@ class _ActionTileState extends State<_ActionTile> {
             current.length == 1 &&
             current.single != pending.binding,
         onResolve: w.onResolve,
+        onCancel: w.onCancel,
+      );
+    }
+    final _PendingOverlap? pendingOverlap = w.pendingOverlap;
+    if (pendingOverlap != null) {
+      return _OverlapStrip(
+        pending: pendingOverlap,
+        brand: w.brand,
+        lookupTriggerLabel: w.lookupTriggerLabel,
+        onConfirm: w.onConfirmOverlap ?? w.onCancel,
         onCancel: w.onCancel,
       );
     }
@@ -222,6 +238,8 @@ class _ActionTileState extends State<_ActionTile> {
         ? 'recording'
         : w.pending != null
         ? 'conflict'
+        : w.pendingOverlap != null
+        ? 'overlap'
         : 'chips';
     final Duration motion = fushiMotionDuration(context, FushiMotion.short);
     return MouseRegion(
@@ -230,7 +248,7 @@ class _ActionTileState extends State<_ActionTile> {
       child: FushiListItem(
         onTap: w.readOnly ? null : w.onEdit,
         focusId: _rowFocusId(action),
-        selected: w.recording || w.pending != null,
+        selected: w.recording || w.pending != null || w.pendingOverlap != null,
         subtitleMaxLines: 6,
         title: Row(
           children: <Widget>[

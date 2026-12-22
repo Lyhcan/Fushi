@@ -97,6 +97,20 @@ const Map<String, String> kCoveredElsewhere = <String, String>{
       'test/shortcuts/gamepad_cursor_controller_test.dart（auto-hide timer）',
   'general/Hover lookup with virtual cursor':
       'test/shortcuts/gamepad_cursor_controller_test.dart（hover lookup strictly off by default）',
+  'general/Cursor preview':
+      'test/shortcuts/gamepad_cursor_visual_settings_test.dart（live split preview + Test click）',
+  'general/Cursor style':
+      'test/shortcuts/gamepad_cursor_visual_settings_test.dart（ring/dot/pointer/crosshair）',
+  'general/Cursor size':
+      'test/shortcuts/gamepad_cursor_visual_settings_test.dart（60%-200% scale & clamping）',
+  'general/Cursor color':
+      'test/shortcuts/gamepad_cursor_visual_settings_test.dart（8 presets + auto-contrast outline）',
+  'general/Cursor opacity':
+      'test/shortcuts/gamepad_cursor_visual_settings_test.dart（35%-100% opacity & clamping）',
+  'general/Cursor outline':
+      'test/shortcuts/gamepad_cursor_visual_settings_test.dart（thin/normal/bold outline）',
+  'general/Click feedback animation':
+      'test/shortcuts/gamepad_cursor_visual_settings_test.dart（click press visual toggle）',
   'general/Main goal':
       'test/pages/home_dashboard_page_test.dart（今日格目标翻页 / 主目标 / 其余目标行）',
   'general/Swipe through':

@@ -56,6 +56,7 @@ class ShortcutBindingEditDialog extends StatefulWidget {
     required this.initial,
     this.prefillKey,
     this.prefillButton,
+    this.controllerLookupStyle,
   });
 
   final ShortcutAction action;
@@ -68,6 +69,10 @@ class ShortcutBindingEditDialog extends StatefulWidget {
 
   /// 从可视化手柄图上点空白按钮进入时预填的手柄按钮（同上语义）。
   final GamepadButton? prefillButton;
+
+  /// Optional override for the active controller lookup entry style (defaults
+  /// to [ControllerLookupMode.instance.style]).
+  final ControllerLookupStyle? controllerLookupStyle;
 
   @override
   State<ShortcutBindingEditDialog> createState() =>
@@ -682,6 +687,104 @@ class _ShortcutBindingEditDialogState extends State<ShortcutBindingEditDialog> {
     return KeyEventResult.handled;
   }
 
+  ControllerLookupStyle get _lookupStyle =>
+      widget.controllerLookupStyle ?? ControllerLookupMode.instance.style;
+
+  Future<bool?> _showOverlapConfirmationDialog(
+    GamepadCrossScopeOverlap overlap,
+    ControllerLookupStyle style,
+  ) {
+    final String message = formatGamepadCursorOverlapWarning(
+      widget.action,
+      overlap,
+      lookupTriggerLabel: _controllerLookupTriggerLabel(style),
+    );
+    return showAppDialog<bool>(
+      context: context,
+      builder: (BuildContext ctx) {
+        final FushiDesignTokens tokens = FushiDesignTokens.of(ctx);
+        return FushiDialogFrame(
+          maxWidth: 420,
+          maxHeightFactor: 0.78,
+          scrollable: false,
+          child: FushiModalSheetFrame(
+            title: t.shortcut_overlap_title,
+            leadingIcon: FushiIcons.warning,
+            scrollable: true,
+            bodyPadding: EdgeInsets.fromLTRB(
+              tokens.spacing.card,
+              0,
+              tokens.spacing.card,
+              tokens.spacing.gap,
+            ),
+            footerPadding: EdgeInsets.fromLTRB(
+              tokens.spacing.card,
+              tokens.spacing.gap,
+              tokens.spacing.card,
+              tokens.spacing.card,
+            ),
+            body: Text(message),
+            footer: Wrap(
+              alignment: WrapAlignment.end,
+              spacing: tokens.spacing.gap,
+              runSpacing: tokens.spacing.gap,
+              children: <Widget>[
+                FushiDialogAction(
+                  key: const Key('shortcut_overlap_dialog_cancel'),
+                  label: t.dialog_cancel,
+                  onPressed: () => Navigator.pop(ctx, false),
+                ),
+                FushiDialogAction(
+                  key: const Key('shortcut_overlap_dialog_confirm'),
+                  label: t.shortcut_overlap_use_anyway,
+                  kind: FushiDialogActionKind.primary,
+                  onPressed: () => Navigator.pop(ctx, true),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  String? _buildDraftOverlapNotice() {
+    if (widget.action != ShortcutAction.gamepadCursorClick &&
+        widget.action != ShortcutAction.gamepadToggleVirtualCursor) {
+      return null;
+    }
+    final ControllerLookupStyle style = _lookupStyle;
+    final GamepadButton? trigger = _controllerLookupTriggerButton(style);
+    final List<ShortcutAction> mergedActions = <ShortcutAction>[];
+    bool lookupConflict = false;
+    for (final GamepadBinding binding in _gamepad) {
+      final GamepadCrossScopeOverlap overlap = widget.registry
+          .findGamepadCursorOverlaps(
+            widget.action,
+            binding,
+            controllerLookupTrigger: trigger,
+          );
+      if (overlap.conflictsWithLookupTrigger) {
+        lookupConflict = true;
+      }
+      for (final ShortcutAction action in overlap.actions) {
+        if (!mergedActions.contains(action)) {
+          mergedActions.add(action);
+        }
+      }
+    }
+    final GamepadCrossScopeOverlap merged = GamepadCrossScopeOverlap(
+      actions: mergedActions,
+      conflictsWithLookupTrigger: lookupConflict,
+    );
+    if (merged.isEmpty) return null;
+    return formatGamepadCursorOverlapWarning(
+      widget.action,
+      merged,
+      lookupTriggerLabel: _controllerLookupTriggerLabel(style),
+    );
+  }
+
   Future<void> _addGamepad(GamepadButton button) async {
     final GamepadBinding binding = GamepadBinding(button);
     if (_gamepad.contains(binding)) return;
@@ -708,6 +811,27 @@ class _ShortcutBindingEditDialogState extends State<ShortcutBindingEditDialog> {
             !_gamepadReassignments.contains(binding)) {
           _gamepadReassignments.add(binding);
         }
+        _conflictWarning = null;
+      });
+      return;
+    }
+
+    final ControllerLookupStyle style = _lookupStyle;
+    final GamepadCrossScopeOverlap overlap = widget.registry
+        .findGamepadCursorOverlaps(
+          widget.action,
+          binding,
+          controllerLookupTrigger: _controllerLookupTriggerButton(style),
+        );
+    if (overlap.isNotEmpty) {
+      final bool? confirmed = await _showOverlapConfirmationDialog(
+        overlap,
+        style,
+      );
+      if (confirmed != true || !mounted) return;
+      if (_gamepad.contains(binding)) return;
+      setState(() {
+        _gamepad.add(binding);
         _conflictWarning = null;
       });
       return;
@@ -749,6 +873,7 @@ class _ShortcutBindingEditDialogState extends State<ShortcutBindingEditDialog> {
         channels.contains(ShortcutChannel.mouse) &&
         _mouseBindingSupported(defaultTargetPlatform);
     final bool canAddWheel = channels.contains(ShortcutChannel.wheel);
+    final String? draftOverlapNotice = _buildDraftOverlapNotice();
 
     return FushiDialogFrame(
       maxWidth: 520,
@@ -1093,6 +1218,13 @@ class _ShortcutBindingEditDialogState extends State<ShortcutBindingEditDialog> {
               FushiInlineNotice(
                 severity: FushiNoticeSeverity.warning,
                 message: _conflictWarning!,
+              ),
+            ] else if (draftOverlapNotice != null) ...[
+              SizedBox(height: tokens.spacing.gap),
+              FushiInlineNotice(
+                key: const Key('shortcut_cursor_overlap_notice'),
+                severity: FushiNoticeSeverity.warning,
+                message: draftOverlapNotice,
               ),
             ],
           ],

@@ -289,6 +289,7 @@ import 'package:fushi/src/media/video/underlay_composition.dart'
         releaseUnderlayComposition,
         underlayCompositionSupported;
 import 'package:fushi/src/lookup/global_lookup_controller.dart';
+import 'package:fushi/src/shortcuts/gamepad_cursor_controller.dart';
 import 'package:fushi/src/media/video/web_mine_return_state.dart';
 import 'package:fushi/src/media/video/web_video_resume.dart';
 import 'package:fushi/src/media/video/web_video_hosting.dart'
@@ -10657,11 +10658,27 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
   bool _handleVideoSidebarGamepadButton(GamepadButton button) {
     switch (button) {
       case GamepadButton.dpadUp:
-        _sidebarGamepadController.moveSelection(-1);
-        return true;
+        {
+          final Offset? cursorPos = GamepadCursorController.instance
+              .consumeDpadHandoffPosition();
+          if (cursorPos != null &&
+              _sidebarGamepadController.selectAtGlobalPosition(cursorPos)) {
+            return true;
+          }
+          _sidebarGamepadController.moveSelection(-1);
+          return true;
+        }
       case GamepadButton.dpadDown:
-        _sidebarGamepadController.moveSelection(1);
-        return true;
+        {
+          final Offset? cursorPos = GamepadCursorController.instance
+              .consumeDpadHandoffPosition();
+          if (cursorPos != null &&
+              _sidebarGamepadController.selectAtGlobalPosition(cursorPos)) {
+            return true;
+          }
+          _sidebarGamepadController.moveSelection(1);
+          return true;
+        }
       case GamepadButton.lb:
         _sidebarGamepadController.pageSelection(-1);
         return true;

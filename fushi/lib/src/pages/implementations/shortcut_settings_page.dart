@@ -49,6 +49,8 @@ import 'package:fushi/src/settings/settings_destination.dart';
 import 'package:fushi/src/settings/settings_destination_id.dart';
 import 'package:fushi/src/settings/settings_detail_page.dart';
 import 'package:fushi/src/shortcuts/focus_navigation_shortcuts.dart';
+import 'package:fushi/src/second_screen/input/controller_lookup_mode.dart';
+import 'package:fushi/src/second_screen/input/controller_lookup_target.dart';
 import 'package:fushi/src/shortcuts/global_hotkey_backend.dart'
     show GlobalHotKeyBackendKind;
 import 'package:fushi/src/shortcuts/input_binding.dart';
@@ -67,6 +69,23 @@ import 'package:fushi/src/shortcuts/visual/keyboard_layout_view.dart';
 part 'shortcut_settings/action_tile.part.dart';
 part 'shortcut_settings/binding_edit_dialog.part.dart';
 part 'shortcut_settings/shortcut_browser.part.dart';
+
+GamepadButton? _controllerLookupTriggerButton(ControllerLookupStyle style) =>
+    switch (style) {
+      ControllerLookupStyle.holdL1 => GamepadButton.lb,
+      ControllerLookupStyle.selectToggle => GamepadButton.select,
+      ControllerLookupStyle.off => null,
+    };
+
+String? _controllerLookupTriggerLabel(
+  ControllerLookupStyle style,
+) => switch (style) {
+  ControllerLookupStyle.holdL1 =>
+    '${t.second_screen_controller_lookup_title} (${t.second_screen_controller_lookup_hold_l1})',
+  ControllerLookupStyle.selectToggle =>
+    '${t.second_screen_controller_lookup_title} (${t.second_screen_controller_lookup_select})',
+  ControllerLookupStyle.off => null,
+};
 
 class ShortcutSettingsPage extends BasePage {
   const ShortcutSettingsPage({super.key, this.initialScope});

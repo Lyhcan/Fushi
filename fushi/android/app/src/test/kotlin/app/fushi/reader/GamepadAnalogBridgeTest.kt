@@ -1020,4 +1020,293 @@ class GamepadAnalogBridgeTest {
         h.cursorFramePacer.fire(t)
         assertEquals(0f, h.core.cursorLogicalX, 0.001f)
     }
+
+    @Test
+    fun dynamicClickKeyCodesRemapToXAndLtWhileFreeingA() {
+        val h = Harness()
+        // Remap click to X and LT (synthesized KEYCODE_BUTTON_L2).
+        h.core.syncConfig(
+            true,
+            intArrayOf(KeyEvent.KEYCODE_BUTTON_THUMBR),
+            intArrayOf(KeyEvent.KEYCODE_BUTTON_X, KeyEvent.KEYCODE_BUTTON_L2),
+            false,
+            false,
+            false,
+            true,
+            true,
+            false,
+            true,
+            900f,
+            0.24f,
+            3,
+            false,
+            100L,
+        )
+        // Pressing A must NOT be intercepted when cursor click was remapped.
+        assertFalse(
+            h.core.handleKeyEvent(
+                Any(),
+                1,
+                KeyEvent.KEYCODE_BUTTON_A,
+                KeyEvent.ACTION_DOWN,
+                0,
+                110L,
+                110L,
+                0,
+                InputDevice.SOURCE_GAMEPAD,
+                false,
+            ),
+        )
+        assertTrue(h.primaryButtonEvents.isEmpty())
+
+        // Pressing X clicks; repeat is swallowed; releasing X ends click.
+        assertTrue(
+            h.core.handleKeyEvent(
+                Any(),
+                1,
+                KeyEvent.KEYCODE_BUTTON_X,
+                KeyEvent.ACTION_DOWN,
+                0,
+                120L,
+                120L,
+                0,
+                InputDevice.SOURCE_GAMEPAD,
+                false,
+            ),
+        )
+        assertTrue(
+            h.core.handleKeyEvent(
+                Any(),
+                1,
+                KeyEvent.KEYCODE_BUTTON_X,
+                KeyEvent.ACTION_DOWN,
+                1,
+                120L,
+                150L,
+                0,
+                InputDevice.SOURCE_GAMEPAD,
+                false,
+            ),
+        )
+        assertEquals(listOf(true), h.primaryButtonEvents)
+        assertTrue(
+            h.core.handleKeyEvent(
+                Any(),
+                1,
+                KeyEvent.KEYCODE_BUTTON_X,
+                KeyEvent.ACTION_UP,
+                0,
+                120L,
+                180L,
+                0,
+                InputDevice.SOURCE_GAMEPAD,
+                false,
+            ),
+        )
+        assertEquals(listOf(true, false), h.primaryButtonEvents)
+
+        // Synthesized LT (KEYCODE_BUTTON_L2) clicks cleanly too.
+        assertTrue(
+            h.core.handleKeyEvent(
+                Any(),
+                1,
+                KeyEvent.KEYCODE_BUTTON_L2,
+                KeyEvent.ACTION_DOWN,
+                0,
+                200L,
+                200L,
+                0,
+                InputDevice.SOURCE_GAMEPAD,
+                false,
+            ),
+        )
+        assertTrue(
+            h.core.handleKeyEvent(
+                Any(),
+                1,
+                KeyEvent.KEYCODE_BUTTON_L2,
+                KeyEvent.ACTION_UP,
+                0,
+                200L,
+                240L,
+                0,
+                InputDevice.SOURCE_GAMEPAD,
+                false,
+            ),
+        )
+        assertEquals(listOf(true, false, true, false), h.primaryButtonEvents)
+    }
+
+    @Test
+    fun clickInterceptionHonorsEmptyListCaptureRawInputAndCancelsHeldRemovedKey() {
+        val h = Harness()
+        // Empty clickKeyCodes disables click even for A.
+        h.core.syncConfig(
+            true,
+            intArrayOf(),
+            intArrayOf(),
+            false,
+            false,
+            false,
+            true,
+            true,
+            false,
+            true,
+            900f,
+            0.24f,
+            3,
+            false,
+            10L,
+        )
+        assertFalse(
+            h.core.handleKeyEvent(
+                Any(), 1, KeyEvent.KEYCODE_BUTTON_A, KeyEvent.ACTION_DOWN, 0,
+                20L, 20L, 0, InputDevice.SOURCE_GAMEPAD, false,
+            ),
+        )
+
+        // Enable A click, block during rawInputClaimed and shortcutCaptureActive.
+        h.core.syncConfig(
+            true, intArrayOf(), intArrayOf(KeyEvent.KEYCODE_BUTTON_A),
+            false, true, false, true, true, false, true, 900f, 0.24f, 3, false, 30L,
+        )
+        assertFalse(
+            h.core.handleKeyEvent(
+                Any(), 1, KeyEvent.KEYCODE_BUTTON_A, KeyEvent.ACTION_DOWN, 0,
+                40L, 40L, 0, InputDevice.SOURCE_GAMEPAD, false,
+            ),
+        )
+        h.core.syncConfig(
+            true, intArrayOf(), intArrayOf(KeyEvent.KEYCODE_BUTTON_A),
+            true, false, false, true, true, false, true, 900f, 0.24f, 3, false, 50L,
+        )
+        assertFalse(
+            h.core.handleKeyEvent(
+                Any(), 1, KeyEvent.KEYCODE_BUTTON_A, KeyEvent.ACTION_DOWN, 0,
+                60L, 60L, 0, InputDevice.SOURCE_GAMEPAD, false,
+            ),
+        )
+
+        // Hold A, then remove A from clickKeyCodes -> cancels active synthetic touch cleanly.
+        h.core.syncConfig(
+            true, intArrayOf(), intArrayOf(KeyEvent.KEYCODE_BUTTON_A),
+            false, false, false, true, true, false, true, 900f, 0.24f, 3, false, 70L,
+        )
+        assertTrue(
+            h.core.handleKeyEvent(
+                Any(), 1, KeyEvent.KEYCODE_BUTTON_A, KeyEvent.ACTION_DOWN, 0,
+                80L, 80L, 0, InputDevice.SOURCE_GAMEPAD, false,
+            ),
+        )
+        assertEquals(listOf(true), h.primaryButtonEvents)
+        h.core.syncConfig(
+            true, intArrayOf(), intArrayOf(KeyEvent.KEYCODE_BUTTON_X),
+            false, false, false, true, true, false, true, 900f, 0.24f, 3, false, 90L,
+        )
+        assertEquals(listOf(true, false), h.primaryButtonEvents)
+    }
+
+    @Test
+    fun shouldRouteGamepadKeyDirectlyToFlutterViewAvoidsWebViewBlur() {
+        // External WebView + gamepad key -> direct dispatch (no requestFocus / blur).
+        assertTrue(
+            GamepadAnalogBridge.shouldRouteGamepadKeyDirectlyToFlutterView(
+                KeyEvent.KEYCODE_BUTTON_A,
+                InputDevice.SOURCE_GAMEPAD,
+                true,
+                true,
+                false,
+                true,
+                false,
+            ),
+        )
+        // WebView inside FlutterView -> normal dispatch already hits FlutterView first.
+        assertFalse(
+            GamepadAnalogBridge.shouldRouteGamepadKeyDirectlyToFlutterView(
+                KeyEvent.KEYCODE_BUTTON_A,
+                InputDevice.SOURCE_GAMEPAD,
+                true,
+                true,
+                true,
+                true,
+                false,
+            ),
+        )
+        // Keyboard typing in external WebView -> never hijacked.
+        assertFalse(
+            GamepadAnalogBridge.shouldRouteGamepadKeyDirectlyToFlutterView(
+                KeyEvent.KEYCODE_A,
+                InputDevice.SOURCE_KEYBOARD,
+                true,
+                true,
+                false,
+                true,
+                false,
+            ),
+        )
+        // Re-entry guard stops recursion.
+        assertFalse(
+            GamepadAnalogBridge.shouldRouteGamepadKeyDirectlyToFlutterView(
+                KeyEvent.KEYCODE_BUTTON_A,
+                InputDevice.SOURCE_GAMEPAD,
+                true,
+                true,
+                false,
+                true,
+                true,
+            ),
+        )
+    }
+
+    @Test
+    fun cursorStyleDefaultsAndPointer200PercentBounds() {
+        val d = GamepadCursorStyle.DEFAULT
+        assertEquals(GamepadCursorStyle.STYLE_RING_DOT, d.style)
+        assertEquals(48.0f, d.sizeDp, 0.001f)
+        assertEquals(1.0f, d.sizeScale, 0.001f)
+        assertEquals(0xF5FFFFFF.toInt(), d.colorArgb)
+        assertEquals(1.0f, d.opacity, 0.001f)
+        assertEquals(1.0f, d.outlineScale, 0.001f)
+        assertTrue(d.clickFeedback)
+
+        val ptr = GamepadCursorStyle(
+            GamepadCursorStyle.STYLE_POINTER,
+            48.0f,
+            2.0f,
+            0xFF38BDF8.toInt(),
+            0xFFE0F2FE.toInt(),
+            0x4438BDF8,
+            0xB3000000.toInt(),
+            0xCC000000.toInt(),
+            0xFFFFFFFF.toInt(),
+            0.95f,
+            1.45f,
+            false,
+        )
+        assertEquals(GamepadCursorStyle.STYLE_POINTER, ptr.style)
+        assertEquals(128.0f, ptr.sizeDp, 0.001f)
+        assertEquals(2.0f, ptr.sizeScale, 0.001f)
+        assertEquals(1.45f, ptr.outlineScale, 0.001f)
+        assertFalse(ptr.clickFeedback)
+
+        val clamped = GamepadCursorStyle(
+            "unknown",
+            999.0f,
+            9.0f,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0.05f,
+            9.0f,
+            true,
+        )
+        assertEquals(GamepadCursorStyle.STYLE_RING_DOT, clamped.style)
+        assertEquals(128.0f, clamped.sizeDp, 0.001f)
+        assertEquals(2.0f, clamped.sizeScale, 0.001f)
+        assertEquals(0.35f, clamped.opacity, 0.001f)
+        assertEquals(2.0f, clamped.outlineScale, 0.001f)
+    }
 }

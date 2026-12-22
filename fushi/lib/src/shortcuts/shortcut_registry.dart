@@ -793,6 +793,7 @@ class FushiShortcutRegistry extends ChangeNotifier {
     for (final coactive in scopes) {
       for (final action in ShortcutAction.actionsForScope(coactive)) {
         if (action == exclude) continue;
+        if (exclude != null && exclude.sharesGamepadSlotWith(action)) continue;
         final bindings = _bindings[action];
         if (bindings == null) continue;
         for (final gp in bindings.gamepadBindings) {
@@ -843,4 +844,87 @@ class FushiShortcutRegistry extends ChangeNotifier {
     }
     return null;
   }
+
+  /// Cross-scope scopes checked for non-destructive overlap warnings when
+  /// remapping [ShortcutAction.gamepadCursorClick] or
+  /// [ShortcutAction.gamepadToggleVirtualCursor].
+  ///
+  /// Deliberately separate from [ShortcutScope.coactiveScopes] and
+  /// [hasGamepadConflict] so existing hard-conflict flows (especially
+  /// destructive "Replace") never strip normal bindings like `B` (Back) or
+  /// `A` (focus activate), and defaults never get permanent red error borders.
+  static const List<ShortcutScope> _gamepadCursorOverlapScopes =
+      <ShortcutScope>[
+        ShortcutScope.universal,
+        ShortcutScope.global,
+        ShortcutScope.home,
+        ShortcutScope.reader,
+        ShortcutScope.audiobook,
+        ShortcutScope.video,
+        ShortcutScope.manga,
+        ShortcutScope.webBrowser,
+        ShortcutScope.music,
+        ShortcutScope.musicPlayer,
+        ShortcutScope.srsReview,
+        ShortcutScope.dictionaryPopup,
+      ];
+
+  /// Returns non-destructive cross-scope overlaps (plus the active
+  /// `ControllerLookupMode` entry trigger, if supplied) for
+  /// [ShortcutAction.gamepadCursorClick] or
+  /// [ShortcutAction.gamepadToggleVirtualCursor].
+  ///
+  /// For any other [targetAction], returns [GamepadCrossScopeOverlap.empty].
+  GamepadCrossScopeOverlap findGamepadCursorOverlaps(
+    ShortcutAction targetAction,
+    GamepadBinding binding, {
+    GamepadButton? controllerLookupTrigger,
+  }) {
+    if (targetAction != ShortcutAction.gamepadCursorClick &&
+        targetAction != ShortcutAction.gamepadToggleVirtualCursor) {
+      return GamepadCrossScopeOverlap.empty;
+    }
+    final List<ShortcutAction> matched = <ShortcutAction>[];
+    for (final ShortcutScope scope in _gamepadCursorOverlapScopes) {
+      for (final ShortcutAction action in ShortcutAction.actionsForScope(
+        scope,
+      )) {
+        final ShortcutBindingSet? bindings = _bindings[action];
+        if (bindings == null) continue;
+        if (bindings.gamepadBindings.contains(binding) &&
+            !matched.contains(action)) {
+          matched.add(action);
+        }
+      }
+    }
+    final bool conflictsWithLookupTrigger =
+        controllerLookupTrigger != null &&
+        controllerLookupTrigger == binding.button;
+    if (matched.isEmpty && !conflictsWithLookupTrigger) {
+      return GamepadCrossScopeOverlap.empty;
+    }
+    return GamepadCrossScopeOverlap(
+      actions: List<ShortcutAction>.unmodifiable(matched),
+      conflictsWithLookupTrigger: conflictsWithLookupTrigger,
+    );
+  }
+}
+
+/// Non-destructive cross-scope overlaps detected when binding the virtual
+/// cursor click or toggle actions to a gamepad button.
+@immutable
+class GamepadCrossScopeOverlap {
+  const GamepadCrossScopeOverlap({
+    this.actions = const <ShortcutAction>[],
+    this.conflictsWithLookupTrigger = false,
+  });
+
+  static const GamepadCrossScopeOverlap empty = GamepadCrossScopeOverlap();
+
+  final List<ShortcutAction> actions;
+  final bool conflictsWithLookupTrigger;
+
+  bool get isEmpty => actions.isEmpty && !conflictsWithLookupTrigger;
+  bool get isNotEmpty => !isEmpty;
+  int get totalCount => actions.length + (conflictsWithLookupTrigger ? 1 : 0);
 }
