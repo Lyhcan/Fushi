@@ -91,27 +91,39 @@ void main() {
     });
   });
 
-  group('TODO-899 正向守卫 — 移动端 media_kit 竖滑保留', () {
+  group('TODO-899 / G2 正向守卫 — 移动端统一手势引擎承接音量与亮度竖滑', () {
     final String page = readVideoFushiSource();
 
-    test('移动控制条仍启用 media_kit volumeGesture / brightnessGesture', () {
-      // 移动端竖滑是独立路径，与被删的桌面手势零共享，必须保留。#1525 起它接在
-      // 用户开关上（默认开 = 旧行为，默认值由 video_asbplayer_config_test 钉），
-      // 守卫钉的是「仍接线到开关」，不是写死 true。
+    test('移动控制条关闭旧手势并交由 VideoTouchGestureSurface 接管音量 / 亮度', () {
       expect(
-        page.contains('volumeGesture: _asbConfig.volumeSwipeGesture'),
+        page.contains('externalTouchGestures: true'),
         isTrue,
-        reason: '移动端 media_kit 音量竖滑不应被误删',
+        reason: 'G2 must enable externalTouchGestures on media_kit themes',
       );
       expect(
-        page.contains('_asbConfig.brightnessSwipeGesture'),
+        page.contains('volumeGesture: false,'),
         isTrue,
-        reason: '移动端 media_kit 亮度竖滑不应被误删',
+        reason: 'legacy media_kit volumeGesture must be disabled in G2',
       );
       expect(
-        page.contains('brightnessGesture:'),
+        page.contains('brightnessGesture: false,'),
         isTrue,
-        reason: '移动端 media_kit 亮度竖滑不应被误删',
+        reason: 'legacy media_kit brightnessGesture must be disabled in G2',
+      );
+      expect(
+        page.contains('case VideoTouchAction.adjustVolume:'),
+        isTrue,
+        reason: 'G2 engine must wire adjustVolume',
+      );
+      expect(
+        page.contains('case VideoTouchAction.adjustBrightness:'),
+        isTrue,
+        reason: 'G2 engine must wire adjustBrightness',
+      );
+      expect(
+        page.contains('if (!_brightness.canControl) return null;'),
+        isTrue,
+        reason: 'brightness drag stays honestly gated to mobile',
       );
     });
   });

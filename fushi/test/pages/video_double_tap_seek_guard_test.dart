@@ -112,9 +112,9 @@ void main() {
       );
     });
 
-    test('桌面 _desktopControlsTheme 只为触屏竖滑设同一灵敏度常量（鼠标无此手势）', () {
-      // 2026-10-05：桌面触屏（Surface）复用移动端竖滑口径，fork 的
-      // TouchSwipeGestureLayer 只认 touch / stylus 指针；灵敏度取同一常量。
+    test('桌面 _desktopControlsTheme 关闭旧触屏竖滑但保留同一灵敏度常量', () {
+      // Phase G2: unified touch gesture engine owns all touch / stylus drags;
+      // legacy media_kit touchVolumeGesture stays false.
       final String body = methodBodyByName(
         pageCorpus,
         'MaterialDesktopVideoControlsThemeData _desktopControlsTheme(',
@@ -125,12 +125,17 @@ void main() {
               '_VideoFushiPageState._videoVerticalGestureSensitivity,',
             ),
         isTrue,
-        reason: '桌面触屏竖滑必须与移动端同一灵敏度常量',
+        reason: '桌面主题保留同一灵敏度常量',
       );
       expect(
-        body.contains('touchVolumeGesture: _asbConfig.volumeSwipeGesture'),
+        body.contains('externalTouchGestures: true,'),
         isTrue,
-        reason: '桌面触屏竖滑音量受同一用户开关控制',
+        reason: '桌面主题在 G2 启用 externalTouchGestures',
+      );
+      expect(
+        body.contains('touchVolumeGesture: false,'),
+        isTrue,
+        reason: 'G2 下旧 touchVolumeGesture 必须关闭',
       );
     });
   });
@@ -426,7 +431,7 @@ void main() {
     // 竖滑手势跑不了 headless，钉两条源码不变量：① 移动 theme 的 volumeGesture /
     // brightnessGesture 读用户配置（不得回到硬编码 true / 只看 canControl）；② schema
     // 两行经 commitVideoAsbConfig + copyWith 落盘、仅移动端可见。
-    test('_mobileControlsTheme 两个竖滑手势读 _asbConfig 开关', () {
+    test('G2: _mobileControlsTheme 移交外部引擎且旧开关仍喂给 preset 迁移', () {
       final String body = _flat(
         methodBodyByName(
           pageCorpus,
@@ -434,22 +439,32 @@ void main() {
         ),
       );
       expect(
-        body.contains('volumeGesture:_asbConfig.volumeSwipeGesture,'),
+        body.contains('externalTouchGestures:true,'),
         isTrue,
-        reason: '右半区竖滑调音量必须受 volumeSwipeGesture 开关控制',
+        reason: 'G2 下移动主题必须启用 externalTouchGestures',
       );
       expect(
-        body.contains(
-          'brightnessGesture:_brightness.canControl'
-          '&&_asbConfig.brightnessSwipeGesture,',
-        ),
+        body.contains('volumeGesture:false,'),
         isTrue,
-        reason: '左半区竖滑调亮度必须同时受平台能力与 brightnessSwipeGesture 开关控制',
+        reason: 'G2 下旧 media_kit volumeGesture 必须关闭',
       );
       expect(
-        body.contains('volumeGesture:true'),
-        isFalse,
-        reason: '不得把音量竖滑写死为开（用户关不掉）',
+        body.contains('brightnessGesture:false,'),
+        isTrue,
+        reason: 'G2 下旧 media_kit brightnessGesture 必须关闭',
+      );
+      final String presetsSrc = File(
+        'lib/src/media/video/touch_gestures/video_touch_gesture_presets.dart',
+      ).readAsStringSync();
+      expect(
+        presetsSrc.contains('if (asb.volumeSwipeGesture)'),
+        isTrue,
+        reason: 'volumeSwipeGesture 开关必须继续驱动默认手势规则生成',
+      );
+      expect(
+        presetsSrc.contains('if (asb.brightnessSwipeGesture)'),
+        isTrue,
+        reason: 'brightnessSwipeGesture 开关必须继续驱动默认手势规则生成',
       );
     });
 

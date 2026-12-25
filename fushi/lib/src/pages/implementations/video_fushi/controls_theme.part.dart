@@ -69,6 +69,10 @@ extension _VideoControlsTheme on _VideoFushiPageState {
       // TODO-364：media_kit 控制条把它**真实**的 `visible` 推进这个 notifier，字幕避让
       // 唯一消费它（见 [_mediaKitControlsVisible] / [_applyControlsVisibilityFromMediaKit]），
       // 不再另建镜像 + 第二个 Timer（旧实现两套计时相位反 = 本 BUG 根因）。
+      // Phase G2: unified host-owned touch gesture engine drives visibility via
+      // controlsCommandSignal and owns all touch/stylus input directly.
+      externalTouchGestures: true,
+      controlsCommandSignal: _controlsCommandSignal,
       visibilityNotifier: _mediaKitControlsVisible,
       // BUG-2453：控制条唤醒走显式信号（fork 侧收到即调自己的 onHover：唤起 +
       // 重排隐藏 Timer），取代旧的「往视频区中心派合成 hover」——那会在 Flutter
@@ -139,26 +143,18 @@ extension _VideoControlsTheme on _VideoFushiPageState {
       // 底栏带内点按只续命、自动隐藏计时照常），鼠标单击行为不变。双击左 / 右区快退 /
       // 快进与中带双击由页面外层 Listener（[_handleVideoPointerUp]）处理，本就不分指针
       // 类型；这里让单击不再改播放态，双击 seek 才不会顺带暂停又恢复。
-      touchTapTogglesControls: true,
-      // 触屏滑动手势（用户 2026-10-05 拍板，Surface）：与移动控制条同一套口径——横滑
-      // seek 同一 resolver（[_resolveTouchSeekDelta]）、同一相对基准快照、同一居中
-      // HUD（[_buildSeekIndicator]）；右半竖滑调音量同一回调 / HUD 与用户开关；左半
-      // 竖滑调亮度只在 [ScreenBrightnessController.canControl] 为真时开（桌面恒为假
-      // ——Windows / macOS 无窗口级背光 API，诚实降级为只有音量，不做画面暗化层冒充
-      // 亮度）。fork 侧只认 touch / stylus 指针（[TouchSwipeGestureLayer]），鼠标拖动
-      // 一律不进这些识别器；手势层在控制条下方、起点落在按钮 / 进度条上时让给控件。
-      touchSeekGesture: true,
+      touchTapTogglesControls: false,
+      touchSeekGesture: false,
       horizontalSeekResolver: _resolveTouchSeekDelta,
       relativeSeekBasePosition: () =>
           Duration(milliseconds: controller.captureRelativeSeekBaseMs() ?? 0),
       seekIndicatorBuilder: (BuildContext context, Duration delta) =>
           _buildSeekIndicator(controller, delta),
-      touchVolumeGesture: _asbConfig.volumeSwipeGesture,
+      touchVolumeGesture: false,
       onVolumeChanged: _onMediaKitVolumeChanged,
       currentVolume: () =>
           (controller.volume / controller.maxVolume).clamp(0.0, 1.0).toDouble(),
-      touchBrightnessGesture:
-          _brightness.canControl && _asbConfig.brightnessSwipeGesture,
+      touchBrightnessGesture: false,
       onBrightnessChanged: _onMediaKitBrightnessChanged,
       currentBrightness: () => _enterBrightness ?? 0.5,
       verticalGestureSensitivity:
@@ -416,6 +412,10 @@ extension _VideoControlsTheme on _VideoFushiPageState {
       controlsFadeBuilder: apple ? fushiChromeFade : null,
       // TODO-364：移动控制条的真实 `visible`（含 onTap toggle）推进同一个 notifier，字幕避让
       // 唯一消费它，移动端不再用 Fushi 镜像独立 toggle（旧实现并发操作时方向反 = 本 BUG 根因）。
+      // Phase G2: unified host-owned touch gesture engine drives visibility via
+      // controlsCommandSignal and owns all touch/stylus input directly.
+      externalTouchGestures: true,
+      controlsCommandSignal: _controlsCommandSignal,
       visibilityNotifier: _mediaKitControlsVisible,
       // TODO-1059：把重启自动隐藏计时的信号接进 fork。fork 侧订阅它，在底部按钮栏
       // play / 快进 / 快退按下（经 [_pokeControlsVisible] → [_restartHideTimerSignal.poke]）
@@ -464,34 +464,21 @@ extension _VideoControlsTheme on _VideoFushiPageState {
       // [_asbConfig.volumeSwipeGesture]，默认开 = 旧行为），关掉后改走系统亮度条 / 实体
       // 音量键，避免误触。fork 每个竖滑事件现读 theme，设置改完经 `_setAsbConfig` 的
       // setState 重建即时生效。
-      volumeGesture: _asbConfig.volumeSwipeGesture,
+      // Phase G2: unified host-owned touch gesture engine replaces all built-in
+      // media_kit mobile surface GestureDetectors (0 ms tap fast path, 120 Hz
+      // ValueNotifier drags, zero page setState per frame).
+      volumeGesture: false,
       volumeIndicatorBuilder: (BuildContext _, double __) =>
           const SizedBox.shrink(),
-      brightnessGesture:
-          _brightness.canControl && _asbConfig.brightnessSwipeGesture,
+      brightnessGesture: false,
       brightnessIndicatorBuilder: (BuildContext _, double __) =>
           const SizedBox.shrink(),
       // 竖滑灵敏度降到约 1/3（TODO-172/BUG-230）：media_kit 默认 100 太敏感，轻划即
       // 拉满亮度/音量。值越大越不敏感（见 [_videoVerticalGestureSensitivity]）。
       verticalGestureSensitivity:
           _VideoFushiPageState._videoVerticalGestureSensitivity,
-      // TODO-916 症状①：启用 fork 的横滑 seek（third_party/media_kit_video 的
-      // MaterialVideoControls.onHorizontalDragUpdate/End）：拖动中算目标、松手
-      // player.seek，拖回原点（增量 0）自动取消。仅移动端 theme 启用；桌面
-      // [_desktopControlsTheme] 不含此字段（鼠标拖进度条 + 键盘 seek 键，诚实降级）。
-      seekGesture: true,
-      // BUG-1485：把像素→时间的换算从 fork 内建公式换成 Fushi 侧纯函数。fork 默认
-      // `seconds = dragDx * duration / 1000` 让**每像素跨越的时间与总时长成正比**，
-      // 2 小时的片子每像素 7.2 秒、拖满屏宽 = 48 分钟，用户「一拽就起飞」的根因。
-      // [VideoHorizontalSeekGesture] 改成「拖过整屏 = 固定一段时长」（与总时长解耦）
-      // + 超长/超短片钳制 + 幂函数阻尼，档位由用户设置 [_asbConfig.dragSeekSensitivity]
-      // 决定。闭包每次调用现读 `_asbConfig`，设置改完立即生效（无需重开播放页）。
+      seekGesture: false,
       horizontalSeekResolver: _resolveTouchSeekDelta,
-      // 居中 HUD：fork 默认只显增量，这里替换成「目标绝对时间 + 增量」两行（主流
-      // 播放器手感）。builder 每帧随拖动重建，以本次横滑开始时快照的相对 seek 基准
-      // （controller.lastRelativeSeekBaseMs，有在途 seek 时是其目标）+ 增量算目标时间
-      // （clamp [0,duration]），与 fork 松手落点同一口径。delta 为 fork 回传的有符号
-      // swipeDuration。
       seekIndicatorBuilder: (BuildContext context, Duration delta) =>
           _buildSeekIndicator(controller, delta),
       onVolumeChanged: _onMediaKitVolumeChanged,
@@ -500,8 +487,8 @@ extension _VideoControlsTheme on _VideoFushiPageState {
           .clamp(0.0, 1.0)
           .toDouble(),
       initialBrightness: _enterBrightness,
-      onBrightnessReset: () =>
-          unawaited(_brightness.restore(previous: _enterBrightness)),
+      // Restore is owned solely by VideoFushiPage.dispose().
+      onBrightnessReset: null,
       // 进度条抬到按钮条上方（TODO-156）：bottom = 按钮条基线 + 按钮条高 + 间距，
       // 不再与按钮条同基线重叠。
       seekBarMargin: EdgeInsets.only(

@@ -32,6 +32,7 @@ const Set<PointerDeviceKind> kTouchSwipePointerKinds = <PointerDeviceKind>{
 class TouchSwipeGestureLayer extends StatefulWidget {
   const TouchSwipeGestureLayer({
     super.key,
+    this.enabled = true,
     this.supportedDevices = kTouchSwipePointerKinds,
     required this.seekGesture,
     required this.horizontalSeekResolver,
@@ -47,6 +48,10 @@ class TouchSwipeGestureLayer extends StatefulWidget {
     this.onBrightnessChanged,
     this.verticalGestureSensitivity = 100.0,
   });
+
+  /// When `false`, mounts nothing so an external host touch engine owns touch
+  /// gestures exclusively.
+  final bool enabled;
 
   final Set<PointerDeviceKind> supportedDevices;
 
@@ -204,6 +209,7 @@ class _TouchSwipeGestureLayerState extends State<TouchSwipeGestureLayer> {
 
   @override
   Widget build(BuildContext context) {
+    if (!widget.enabled) return const SizedBox.shrink();
     final Widget Function(BuildContext, Duration)? indicator =
         widget.seekIndicatorBuilder;
     return Stack(

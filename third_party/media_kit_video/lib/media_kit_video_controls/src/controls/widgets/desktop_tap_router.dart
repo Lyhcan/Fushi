@@ -50,7 +50,11 @@ DesktopControlsTapAction resolveDesktopControlsTap({
   required bool controlsVisible,
   required bool playAndPauseOnTap,
   required bool touchTapTogglesControls,
+  bool ignoreTouchPointers = false,
 }) {
+  if (ignoreTouchPointers && isTouchLikePointerKind(kind)) {
+    return DesktopControlsTapAction.none;
+  }
   if (touchTapTogglesControls && isTouchLikePointerKind(kind)) {
     if (!inPlayPauseRegion) return DesktopControlsTapAction.keepControlsAlive;
     return controlsVisible
@@ -68,11 +72,19 @@ DesktopControlsTapAction resolveDesktopControlsTap({
 /// BUG-374 (kept): the action runs in `onTap`, which only fires when this
 /// detector wins the gesture arena — a descendant button that claims the tap
 /// suppresses it. `onTapDown` only records where / with what the tap started.
+const Set<PointerDeviceKind> _kDesktopNonTouchPointerKinds =
+    <PointerDeviceKind>{
+  PointerDeviceKind.mouse,
+  PointerDeviceKind.trackpad,
+  PointerDeviceKind.unknown,
+};
+
 class MaterialDesktopTapRouter extends StatefulWidget {
   const MaterialDesktopTapRouter({
     super.key,
     required this.playAndPauseOnTap,
     required this.touchTapTogglesControls,
+    this.ignoreTouchPointers = false,
     required this.controlsVisible,
     required this.isInPlayPauseRegion,
     required this.onAction,
@@ -85,6 +97,10 @@ class MaterialDesktopTapRouter extends StatefulWidget {
 
   /// Touch / stylus tap toggles the controls (theme `touchTapTogglesControls`).
   final bool touchTapTogglesControls;
+
+  /// When `true`, touch / stylus pointers are excluded from the recognizer
+  /// arena so an external host touch engine owns them exclusively.
+  final bool ignoreTouchPointers;
 
   /// The controls' current (authoritative) visibility.
   final bool controlsVisible;
@@ -116,6 +132,8 @@ class _MaterialDesktopTapRouterState extends State<MaterialDesktopTapRouter> {
     final bool tapEnabled =
         widget.playAndPauseOnTap || widget.touchTapTogglesControls;
     return GestureDetector(
+      supportedDevices:
+          widget.ignoreTouchPointers ? _kDesktopNonTouchPointerKinds : null,
       onTapDown: !tapEnabled
           ? null
           : (TapDownDetails details) {
@@ -132,6 +150,7 @@ class _MaterialDesktopTapRouterState extends State<MaterialDesktopTapRouter> {
                 controlsVisible: widget.controlsVisible,
                 playAndPauseOnTap: widget.playAndPauseOnTap,
                 touchTapTogglesControls: widget.touchTapTogglesControls,
+                ignoreTouchPointers: widget.ignoreTouchPointers,
               );
               _playPauseTapEligible = false;
               _tapKind = null;

@@ -126,74 +126,62 @@ void main() {
       );
     });
 
-    test('_mobileControlsTheme 启用 seekGesture + seekIndicatorBuilder', () {
+    test('G2 unified touch engine owns scrub seek + _buildSeekIndicator HUD', () {
       final String body = methodBody(
         corpus,
         'MaterialVideoControlsThemeData _mobileControlsTheme(',
       );
       expect(
-        body.contains('seekGesture: true'),
+        body.contains('externalTouchGestures: true'),
         isTrue,
-        reason: '移动控制条必须启用横滑 seek（TODO-916），改回 false 即红',
+        reason:
+            'mobile theme delegates touch gestures to VideoTouchGestureSurface',
       );
       expect(
-        body.contains('seekIndicatorBuilder:'),
+        body.contains('seekGesture: false'),
         isTrue,
-        reason: '必须注入自定义 HUD builder（显目标绝对时间）',
+        reason: 'legacy media_kit seekGesture must be disabled in G2',
       );
       expect(
-        body.contains('_buildSeekIndicator('),
+        corpus.contains('_buildTouchSeekPreviewOverlay(controller)'),
         isTrue,
-        reason: 'seekIndicatorBuilder 必须接到 _buildSeekIndicator',
+        reason: 'isolated 120 Hz seek preview overlay must be mounted',
+      );
+      expect(
+        corpus.contains('_ScrubSeekContinuousSession('),
+        isTrue,
+        reason:
+            'G2 engine must handle scrubSeek via _ScrubSeekContinuousSession',
       );
     });
 
-    test('BUG-1485：_mobileControlsTheme 把换算接到纯函数 + 用户档位，且不再传 fork 灵敏度', () {
-      final String body = methodBody(
-        corpus,
-        'MaterialVideoControlsThemeData _mobileControlsTheme(',
-      );
-      // 2026-10-05：resolver 抽成 [_resolveTouchSeekDelta]，移动控制条与桌面触屏
-      // （Surface）共用同一换算，下面对它的方法体做同样的断言。
-      expect(
-        containsCodeLine(
-          body,
-          'horizontalSeekResolver: _resolveTouchSeekDelta,',
-        ),
-        isTrue,
-        reason: 'BUG-1485：必须注入 resolver 接管 fork 的比例制换算',
-      );
-      // 命名参数的 `{` 会骗过 methodBody 的大括号配对；helper 是箭头函数、紧排在
-      // _mobileControlsTheme 之前，按这两个锚点截取。
-      final int resolverStart = corpus.indexOf(
-        'Duration _resolveTouchSeekDelta(',
-      );
-      expect(resolverStart, greaterThanOrEqualTo(0));
-      final String resolver = corpus.substring(
-        resolverStart,
-        corpus.indexOf(
+    test(
+      'BUG-1485 / G2：scrubSeek uses pure VideoHorizontalSeekGesture.resolveDelta',
+      () {
+        final String body = methodBody(
+          corpus,
           'MaterialVideoControlsThemeData _mobileControlsTheme(',
-          resolverStart,
-        ),
-      );
-      expect(
-        containsCodeLine(resolver, 'VideoHorizontalSeekGesture.resolveDelta('),
-        isTrue,
-        reason: 'BUG-1485：resolver 必须走可单测的纯函数模型',
-      );
-      expect(
-        containsCodeLine(resolver, '_asbConfig.dragSeekSensitivity'),
-        isTrue,
-        reason: 'BUG-1485：灵敏度必须读用户设置档位，不得写死',
-      );
-      expect(
-        containsIdentifier(body, 'horizontalGestureSensitivity'),
-        isFalse,
-        reason:
-            'BUG-1485：resolver 在场时 fork 的比例制灵敏度被忽略，'
-            '再传它只会误导后来者以为它还生效',
-      );
-    });
+        );
+        expect(
+          containsCodeLine(corpus, 'VideoHorizontalSeekGesture.resolveDelta('),
+          isTrue,
+          reason:
+              'scrubSeek must reuse pure VideoHorizontalSeekGesture.resolveDelta',
+        );
+        expect(
+          containsCodeLine(corpus, '_asbConfig.dragSeekSensitivity'),
+          isTrue,
+          reason:
+              'sensitivity must fall back to user _asbConfig.dragSeekSensitivity',
+        );
+        expect(
+          containsIdentifier(body, 'horizontalGestureSensitivity'),
+          isFalse,
+          reason:
+              'legacy fork duration-proportional sensitivity must stay gone',
+        );
+      },
+    );
 
     test('_buildSeekIndicator 经 VideoSeekIndicatorLabel 算目标/增量', () {
       final String body = methodBody(corpus, 'Widget _buildSeekIndicator(');

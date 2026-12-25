@@ -384,19 +384,61 @@ void main() {
     });
   });
 
+  testWidgets('ignoreTouchPointers: true 时完全忽略 touch/stylus 但保留 mouse', (
+    WidgetTester tester,
+  ) async {
+    final List<DesktopControlsTapAction> actions = <DesktopControlsTapAction>[];
+    int tapUps = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox.expand(
+            child: MaterialDesktopTapRouter(
+              playAndPauseOnTap: true,
+              touchTapTogglesControls: true,
+              ignoreTouchPointers: true,
+              controlsVisible: false,
+              isInPlayPauseRegion: (_) => true,
+              onAction: actions.add,
+              onTapUp: (_) => tapUps++,
+              child: const ColoredBox(color: Colors.black),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tapAt(const Offset(200, 200), kind: PointerDeviceKind.touch);
+    await tester.tapAt(const Offset(200, 200), kind: PointerDeviceKind.stylus);
+    await tester.pump();
+    expect(actions, isEmpty);
+    expect(tapUps, 0);
+
+    await tester.tapAt(const Offset(200, 200), kind: PointerDeviceKind.mouse);
+    await tester.pump();
+    expect(actions, <DesktopControlsTapAction>[
+      DesktopControlsTapAction.playOrPause,
+    ]);
+    expect(tapUps, 1);
+  });
+
   group('页面接线', () {
     final String corpus = readVideoFushiSource();
 
-    test('桌面控制条主题开启触屏分流', () {
+    test('桌面控制条主题启用 externalTouchGestures 并关闭旧触屏分流', () {
       final String flat = corpus.replaceAll(RegExp(r'\s+'), '');
       expect(
-        flat.contains('touchTapTogglesControls:true,'),
+        flat.contains('externalTouchGestures:true,'),
         isTrue,
-        reason: '_desktopControlsTheme 必须开启 touchTapTogglesControls',
+        reason: '_desktopControlsTheme must enable externalTouchGestures',
+      );
+      expect(
+        flat.contains('touchTapTogglesControls:false,'),
+        isTrue,
+        reason: 'legacy desktop touchTapTogglesControls must be off in G2',
       );
     });
 
-    test('双击左/右 seek 不看指针类型；指针类型只决定落空双击（中带）的动作', () {
+    test('legacy _handleVideoPointerUp 跳过 touch/stylus 并保留 mouse 双击分流', () {
       final int start = corpus.indexOf(
         'void _handleVideoPointerUp(PointerUpEvent event) {',
       );
@@ -404,19 +446,16 @@ void main() {
       final int end = corpus.indexOf('void _handleVideoWheelSignal(', start);
       expect(end, greaterThan(start));
       final String body = corpus.substring(start, end);
-      final int seekIdx = body.indexOf('_handleDoubleTapSeek(');
-      final int kindIdx = body.indexOf('event.kind');
-      expect(seekIdx, greaterThanOrEqualTo(0));
       expect(
-        kindIdx,
-        greaterThan(seekIdx),
-        reason: '双击左/右 seek 必须对 touch 与 mouse 同样生效（先于指针类型判定）',
-      );
-      expect('event.kind'.allMatches(body).length, 1);
-      expect(
-        body.contains('isTouchLikePointerKind(event.kind)'),
+        body.contains('if (isTouchLikePointerKind(event.kind)) return;'),
         isTrue,
-        reason: '指针类型只经 isTouchLikePointerKind 喂给中带判据',
+        reason:
+            'touch/stylus must be handled exclusively by VideoTouchGestureSurface',
+      );
+      expect(
+        body.contains('_handleDoubleTapSeek('),
+        isTrue,
+        reason: 'desktop mouse double-click seek remains intact',
       );
     });
   });

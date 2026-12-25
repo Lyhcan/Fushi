@@ -119,12 +119,39 @@ class VideoSubtitleHitTester {
 /// 遮蔽且允许临时显形时生效。
 class VideoSubtitleRevealHandle {
   bool Function()? _toggleImpl;
+  void Function(bool revealed)? _mainHoldImpl;
+  void Function(bool revealed)? _secondaryHoldImpl;
+  int _revealTapSeq = 0;
 
   void bindToggle(bool Function() impl) => _toggleImpl = impl;
+
+  void bindHoldReveal({
+    required void Function(bool revealed) main,
+    required void Function(bool revealed) secondary,
+  }) {
+    _mainHoldImpl = main;
+    _secondaryHoldImpl = secondary;
+  }
+
+  /// Monotonic counter incremented whenever tapping an obscured subtitle box
+  /// consumes the tap to reveal itself. The external touch gesture surface
+  /// checks this delta on `PointerUp` so it does not also toggle the HUD.
+  int get revealTapSeq => _revealTapSeq;
+
+  void markRevealTapConsumed() {
+    _revealTapSeq++;
+  }
 
   /// 翻转主字幕的点击显形：遮着 → 显示当前句，已显示 → 遮回。返回是否真的翻转了
   /// （overlay 未绑定 / 主字幕没开遮蔽 / 关了临时显形时为 false）。
   bool toggleMainReveal() => _toggleImpl?.call() ?? false;
+
+  /// Hold-and-release temporary peek for the main subtitle layer.
+  void setMainHoldReveal(bool revealed) => _mainHoldImpl?.call(revealed);
+
+  /// Hold-and-release temporary peek for the secondary subtitle layer.
+  void setSecondaryHoldReveal(bool revealed) =>
+      _secondaryHoldImpl?.call(revealed);
 }
 
 /// 选词光标的一次方向移动（手柄 D-pad / 键盘方向键，物理方向）。
@@ -1044,6 +1071,8 @@ class _VideoSubtitleOverlayState extends State<VideoSubtitleOverlay>
   /// 鼠标误复位，正是 BUG-1068 注释里要保住的「真悬停仍显形」）。
   bool _tapRevealed = false;
   bool _secondaryTapRevealed = false;
+  bool _holdRevealed = false;
+  bool _secondaryHoldRevealed = false;
 
   /// 上一帧各层的活动集（身份序列）：仅用于判定「本层活动集换过一轮」以失效点击显形。
   List<AudioCue> _lastMainCues = const <AudioCue>[];
@@ -1410,10 +1439,12 @@ class _VideoSubtitleOverlayState extends State<VideoSubtitleOverlay>
     if (!widget.blurEnabled && !widget.subtitleHidden) {
       _revealed = false;
       _tapRevealed = false;
+      _holdRevealed = false;
     }
     if (!widget.secondaryBlurEnabled && !widget.secondaryHidden) {
       _secondaryRevealed = false;
       _secondaryTapRevealed = false;
+      _secondaryHoldRevealed = false;
     }
     // 用户刚把「交互显形」关掉：立刻收回当前显形态。不收的话，此刻正被悬停 / 刚点开的
     // 那一层要等到活动集换轮才重新遮住——开关看起来「没生效」。
@@ -1437,8 +1468,8 @@ class _VideoSubtitleOverlayState extends State<VideoSubtitleOverlay>
 
   /// 该层当前是否显形：悬停与点击任一成立即显形（两个来源各自独立复位，见 [_tapRevealed]）。
   bool _revealedFor({required bool isSecondary}) => isSecondary
-      ? (_secondaryRevealed || _secondaryTapRevealed)
-      : (_revealed || _tapRevealed);
+      ? (_secondaryRevealed || _secondaryTapRevealed || _secondaryHoldRevealed)
+      : (_revealed || _tapRevealed || _holdRevealed);
 
   /// 该层是否允许临时显形（主 / 副各自的开关）。
   bool _revealOnInteractionFor({required bool isSecondary}) => isSecondary
@@ -1478,6 +1509,22 @@ class _VideoSubtitleOverlayState extends State<VideoSubtitleOverlay>
     return true;
   }
 
+  void _setMainHoldReveal(bool revealed) {
+    if (!mounted) return;
+    if (revealed && !widget.blurEnabled && !widget.subtitleHidden) return;
+    if (_holdRevealed == revealed) return;
+    setState(() => _holdRevealed = revealed);
+  }
+
+  void _setSecondaryHoldReveal(bool revealed) {
+    if (!mounted) return;
+    if (revealed && !widget.secondaryBlurEnabled && !widget.secondaryHidden) {
+      return;
+    }
+    if (_secondaryHoldRevealed == revealed) return;
+    setState(() => _secondaryHoldRevealed = revealed);
+  }
+
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
@@ -1489,6 +1536,10 @@ class _VideoSubtitleOverlayState extends State<VideoSubtitleOverlay>
         _charEntriesVersion++;
         widget.hitTester?.bindHitTest(_charHitTest);
         widget.revealHandle?.bindToggle(_toggleMainTapReveal);
+        widget.revealHandle?.bindHoldReveal(
+          main: _setMainHoldReveal,
+          secondary: _setSecondaryHoldReveal,
+        );
         // 选词光标视图与命中句柄同帧绑定（同一登记表真相源）。
         widget.hitTester?.bindCaretView(
           entryCount: () => _charEntries.length,
@@ -2379,6 +2430,7 @@ class _VideoSubtitleOverlayState extends State<VideoSubtitleOverlay>
                 if (!_revealOnInteractionFor(isSecondary: isSecondary)) {
                   return;
                 }
+                widget.revealHandle?.markRevealTapConsumed();
                 _setRevealed(true, isSecondary: isSecondary, byTap: true);
               },
             ),

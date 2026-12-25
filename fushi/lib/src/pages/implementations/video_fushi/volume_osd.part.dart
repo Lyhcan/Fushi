@@ -277,9 +277,7 @@ extension _VideoVolumeOsd on _VideoFushiPageState {
     final double? current = await _brightness.currentBrightness();
     if (current == null) return;
     _enterBrightness = current;
-    // 重建让 [_mobileControlsTheme] 把真实 initialBrightness 喂给 media_kit，
-    // 否则首次亮度拖动会从其默认 0.5 起跳（而非用户当前实际亮度）。
-    if (mounted) _rebuild(() {});
+    _currentScreenBrightness ??= current;
   }
 
   Widget _buildRightVolumeIndicator(double volume) {
@@ -339,25 +337,27 @@ extension _VideoVolumeOsd on _VideoFushiPageState {
   Widget _buildLevelHudOverlay() {
     return Positioned.fill(
       child: IgnorePointer(
-        child: ValueListenableBuilder<_VideoLevelHudState?>(
-          valueListenable: _levelHudNotifier,
-          builder: (BuildContext _, _VideoLevelHudState? hud, __) {
-            return AnimatedSwitcher(
-              // eink 下归零（墨水屏残影，UI 巡检 PR-4）。
-              duration: einkSafeDuration(
-                context,
-                const Duration(milliseconds: 160),
-              ),
-              child: hud == null
-                  ? const SizedBox.shrink()
-                  : switch (hud.kind) {
-                      _VideoLevelHudKind.leftBrightness =>
-                        _buildLeftBrightnessIndicator(hud.value),
-                      _VideoLevelHudKind.rightVolume =>
-                        _buildRightVolumeIndicator(hud.value),
-                    },
-            );
-          },
+        child: RepaintBoundary(
+          child: ValueListenableBuilder<_VideoLevelHudState?>(
+            valueListenable: _levelHudNotifier,
+            builder: (BuildContext _, _VideoLevelHudState? hud, __) {
+              return AnimatedSwitcher(
+                // eink 下归零（墨水屏残影，UI 巡检 PR-4）。
+                duration: einkSafeDuration(
+                  context,
+                  const Duration(milliseconds: 160),
+                ),
+                child: hud == null
+                    ? const SizedBox.shrink()
+                    : switch (hud.kind) {
+                        _VideoLevelHudKind.leftBrightness =>
+                          _buildLeftBrightnessIndicator(hud.value),
+                        _VideoLevelHudKind.rightVolume =>
+                          _buildRightVolumeIndicator(hud.value),
+                      },
+              );
+            },
+          ),
         ),
       ),
     );
@@ -456,23 +456,61 @@ extension _VideoVolumeOsd on _VideoFushiPageState {
   Widget _buildLongPressSpeedBadgeOverlay() {
     return Positioned.fill(
       child: IgnorePointer(
-        child: ValueListenableBuilder<({Offset position, double speed})?>(
-          valueListenable: _longPressSpeedBadge,
-          builder:
-              (BuildContext _, ({Offset position, double speed})? badge, __) {
-                if (badge == null) return const SizedBox.shrink();
-                final ColorScheme cs = _videoChromeColorScheme(context);
-                return Stack(
-                  children: <Widget>[
-                    VideoLongPressSpeedBadge(
-                      position: badge.position,
-                      speed: badge.speed,
-                      surfaceColor: _osdSurfaceColor(cs),
-                      textColor: _osdTextColor(cs),
-                    ),
-                  ],
-                );
-              },
+        child: RepaintBoundary(
+          child: ValueListenableBuilder<({Offset position, double speed})?>(
+            valueListenable: _longPressSpeedBadge,
+            builder:
+                (BuildContext _, ({Offset position, double speed})? badge, __) {
+                  if (badge == null) return const SizedBox.shrink();
+                  final ColorScheme cs = _videoChromeColorScheme(context);
+                  return Stack(
+                    children: <Widget>[
+                      VideoLongPressSpeedBadge(
+                        position: badge.position,
+                        speed: badge.speed,
+                        surfaceColor: _osdSurfaceColor(cs),
+                        textColor: _osdTextColor(cs),
+                      ),
+                    ],
+                  );
+                },
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Phase G2: isolated 120 Hz scrub-seek preview HUD driven purely by
+  /// [_touchSeekPreviewDelta] (zero page rebuilds per frame). Retains the last
+  /// committed delta while fading out (BUG-3354).
+  Widget _buildTouchSeekPreviewOverlay(VideoPlayerController controller) {
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: RepaintBoundary(
+          child: ValueListenableBuilder<Duration?>(
+            valueListenable: _touchSeekPreviewDelta,
+            builder: (BuildContext context, Duration? delta, Widget? _) {
+              final bool visible = delta != null;
+              if (delta != null) {
+                _touchSeekPreviewLastDelta = delta;
+              }
+              return Center(
+                child: AnimatedOpacity(
+                  opacity: visible ? 1.0 : 0.0,
+                  duration: einkSafeDuration(
+                    context,
+                    const Duration(milliseconds: 140),
+                  ),
+                  child: _touchSeekPreviewLastDelta == Duration.zero && !visible
+                      ? const SizedBox.shrink()
+                      : _buildSeekIndicator(
+                          controller,
+                          _touchSeekPreviewLastDelta,
+                        ),
+                ),
+              );
+            },
+          ),
         ),
       ),
     );

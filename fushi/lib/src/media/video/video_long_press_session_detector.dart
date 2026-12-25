@@ -22,11 +22,15 @@ import 'package:flutter/widgets.dart';
 class VideoLongPressSessionDetector extends StatefulWidget {
   const VideoLongPressSessionDetector({
     super.key,
+    this.supportedDevices,
     required this.onLongPressStart,
     required this.onLongPressMoveUpdate,
     required this.onLongPressEnd,
     required this.child,
   });
+
+  /// Optional pointer kinds accepted by this detector (`null` = all devices).
+  final Set<PointerDeviceKind>? supportedDevices;
 
   /// 长按被接受（与 [GestureDetector.onLongPressStart] 同时机）。
   final GestureLongPressStartCallback onLongPressStart;
@@ -60,7 +64,12 @@ class _VideoLongPressSessionDetectorState
 
   bool get _sessionActive => _sessionPointer != null || _sessionWithoutPointer;
 
+  bool _acceptsKind(PointerDeviceKind kind) =>
+      widget.supportedDevices == null ||
+      widget.supportedDevices!.contains(kind);
+
   void _handlePointerDown(PointerDownEvent event) {
+    if (!_acceptsKind(event.kind)) return;
     _downPointers.add(event.pointer);
   }
 
@@ -114,6 +123,7 @@ class _VideoLongPressSessionDetectorState
       onPointerCancel: _handlePointerEnded,
       child: GestureDetector(
         behavior: HitTestBehavior.translucent,
+        supportedDevices: widget.supportedDevices,
         onLongPressStart: _handleStart,
         onLongPressMoveUpdate: _handleMoveUpdate,
         onLongPressEnd: (LongPressEndDetails _) => _finish(),

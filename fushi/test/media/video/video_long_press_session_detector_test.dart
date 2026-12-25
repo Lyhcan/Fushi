@@ -109,4 +109,46 @@ void main() {
     expect(starts, 2);
     expect(ends, 2);
   });
+
+  testWidgets('supportedDevices 仅接受 mouse/trackpad 时忽略 touch/stylus', (
+    WidgetTester tester,
+  ) async {
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: SizedBox.expand(
+          child: VideoLongPressSessionDetector(
+            supportedDevices: const <PointerDeviceKind>{
+              PointerDeviceKind.mouse,
+              PointerDeviceKind.trackpad,
+            },
+            onLongPressStart: (_) => starts++,
+            onLongPressMoveUpdate: (_) => moves++,
+            onLongPressEnd: () => ends++,
+            child: const SizedBox.expand(),
+          ),
+        ),
+      ),
+    );
+
+    final TestGesture touch = await tester.startGesture(
+      origin,
+      kind: PointerDeviceKind.touch,
+    );
+    await tester.pump(kLongPressTimeout + const Duration(milliseconds: 50));
+    await touch.up();
+    await tester.pump();
+    expect(starts, 0);
+    expect(ends, 0);
+
+    final TestGesture mouse = await tester.startGesture(
+      origin,
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pump(kLongPressTimeout + const Duration(milliseconds: 50));
+    expect(starts, 1);
+    await mouse.up();
+    await tester.pump();
+    expect(ends, 1);
+  });
 }

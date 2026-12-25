@@ -263,6 +263,17 @@ class MaterialDesktopVideoControlsThemeData {
   /// Null (upstream default) = no signal, behaviour identical to pub.dev.
   final Listenable? wakeSignal;
 
+  /// When `true`, touch / stylus pointers are excluded from the desktop tap
+  /// router and [TouchSwipeGestureLayer] is not mounted, while mouse click,
+  /// double-click fullscreen, hover, and scroll-wheel volume remain untouched.
+  final bool externalTouchGestures;
+
+  /// Optional monotonic command signal (`toggle` / `show` / `hide` /
+  /// `keepAlive`) allowing an external host touch engine to drive controls
+  /// visibility while this controls State remains the sole owner of fade and
+  /// auto-hide timers. Defaults to `null`.
+  final VideoControlsCommandSignal? controlsCommandSignal;
+
   /// Optional host-driven "keep the controls up" hold (Fushi patch): while its
   /// value is `true` neither the pointer leaving the controls' [MouseRegion]
   /// nor the auto-hide timer hides the bar; when it drops back to `false` the
@@ -410,6 +421,8 @@ class MaterialDesktopVideoControlsThemeData {
     this.shiftSubtitlesOnControlsVisibilityChange = true,
     this.visibilityNotifier,
     this.wakeSignal,
+    this.externalTouchGestures = false,
+    this.controlsCommandSignal,
     this.holdVisible,
     this.onSeekStart,
     this.onSeekEnd,
@@ -476,6 +489,8 @@ class MaterialDesktopVideoControlsThemeData {
     bool? shiftSubtitlesOnControlsVisibilityChange,
     ValueNotifier<bool>? visibilityNotifier,
     Listenable? wakeSignal,
+    bool? externalTouchGestures,
+    VideoControlsCommandSignal? controlsCommandSignal,
     ValueListenable<bool>? holdVisible,
     void Function()? onSeekStart,
     void Function(Duration)? onSeekEnd,
@@ -561,6 +576,10 @@ class MaterialDesktopVideoControlsThemeData {
               this.shiftSubtitlesOnControlsVisibilityChange,
       visibilityNotifier: visibilityNotifier ?? this.visibilityNotifier,
       wakeSignal: wakeSignal ?? this.wakeSignal,
+      externalTouchGestures:
+          externalTouchGestures ?? this.externalTouchGestures,
+      controlsCommandSignal:
+          controlsCommandSignal ?? this.controlsCommandSignal,
       holdVisible: holdVisible ?? this.holdVisible,
       onSeekStart: onSeekStart ?? this.onSeekStart,
       onSeekEnd: onSeekEnd ?? this.onSeekEnd,
@@ -629,6 +648,8 @@ class _MaterialDesktopVideoControlsState
   /// [MaterialDesktopVideoControlsThemeData.wakeSignal]); rebound whenever the
   /// theme hands over a different Listenable.
   Listenable? _wakeSignal;
+  VideoControlsCommandSignal? _controlsCommandSignal;
+  int _lastHandledCommandSerial = 0;
 
   /// Fushi patch: the host hold currently bound (see
   /// [MaterialDesktopVideoControlsThemeData.holdVisible]).
@@ -725,6 +746,14 @@ class _MaterialDesktopVideoControlsState
       _wakeSignal = signal;
       _wakeSignal?.addListener(_onWakeSignal);
     }
+    final VideoControlsCommandSignal? cmdSignal =
+        _theme(context).controlsCommandSignal;
+    if (!identical(cmdSignal, _controlsCommandSignal)) {
+      _controlsCommandSignal?.removeListener(_onControlsCommand);
+      _controlsCommandSignal = cmdSignal;
+      _lastHandledCommandSerial = cmdSignal?.serial ?? 0;
+      _controlsCommandSignal?.addListener(_onControlsCommand);
+    }
     // Fushi patch: (re)bind the host's hold, same lifecycle as the wake signal.
     final ValueListenable<bool>? hold = _theme(context).holdVisible;
     if (!identical(hold, _holdVisible)) {
@@ -740,6 +769,53 @@ class _MaterialDesktopVideoControlsState
   void _onHoldChanged() {
     if (_held) return;
     _onWakeSignal();
+  }
+
+  void _onControlsCommand() {
+    final VideoControlsCommandSignal? signal = _controlsCommandSignal;
+    if (!mounted ||
+        signal == null ||
+        signal.serial == _lastHandledCommandSerial) {
+      return;
+    }
+    final VideoControlsCommand? cmd = signal.lastCommand;
+    if (cmd == null) return;
+    _lastHandledCommandSerial = signal.serial;
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _applyControlsCommand(cmd);
+      });
+      return;
+    }
+    _applyControlsCommand(cmd);
+  }
+
+  void _applyControlsCommand(VideoControlsCommand cmd) {
+    if (!mounted) return;
+    if (cmd == VideoControlsCommand.toggle) {
+      if (visible) {
+        onExit();
+      } else {
+        onHover();
+      }
+    } else if (cmd == VideoControlsCommand.show) {
+      onHover();
+    } else if (cmd == VideoControlsCommand.hide) {
+      if (visible) onExit();
+    } else if (cmd == VideoControlsCommand.keepAlive) {
+      if (!mounted || !visible) return;
+      _timer?.cancel();
+      _timer = Timer(_theme(context).controlsHoverDuration, () {
+        if (mounted && !_held) {
+          setState(() {
+            visible = false;
+          });
+          _publishVisibility();
+          unshiftSubtitle();
+        }
+      });
+    }
   }
 
   /// Fushi patch (BUG-2453): host asked to wake the controls — same effect as
@@ -767,6 +843,8 @@ class _MaterialDesktopVideoControlsState
     // Fushi patch (BUG-2453): detach the host's wake-signal listener.
     _wakeSignal?.removeListener(_onWakeSignal);
     _wakeSignal = null;
+    _controlsCommandSignal?.removeListener(_onControlsCommand);
+    _controlsCommandSignal = null;
     _holdVisible?.removeListener(_onHoldChanged);
     _holdVisible = null;
     super.dispose();
@@ -988,6 +1066,7 @@ class _MaterialDesktopVideoControlsState
                   playAndPauseOnTap: _theme(context).playAndPauseOnTap,
                   touchTapTogglesControls:
                       _theme(context).touchTapTogglesControls,
+                  ignoreTouchPointers: _theme(context).externalTouchGestures,
                   controlsVisible: visible,
                   isInPlayPauseRegion: (Offset globalPosition) {
                     // Fushi patch: a click on the controls (any bar, the
@@ -1059,9 +1138,10 @@ class _MaterialDesktopVideoControlsState
                         // down on the visible chrome is additionally dropped
                         // by the layer's [VideoControlsChromeRegion] check.
                         // See PATCHES.md.
-                        if (_theme(context).touchSeekGesture ||
-                            _theme(context).touchVolumeGesture ||
-                            _theme(context).touchBrightnessGesture)
+                        if (!_theme(context).externalTouchGestures &&
+                            (_theme(context).touchSeekGesture ||
+                                _theme(context).touchVolumeGesture ||
+                                _theme(context).touchBrightnessGesture))
                           Positioned.fill(
                             left: 16.0,
                             top: 16.0,
@@ -1592,75 +1672,78 @@ class MaterialDesktopSeekBarState extends State<MaterialDesktopSeekBar> {
                       ),
                     )
                   : Stack(
-                clipBehavior: Clip.none,
-                alignment: Alignment.centerLeft,
-                children: [
-                  AnimatedContainer(
-                    width: constraints.maxWidth,
-                    height: hover
-                        ? _theme(context).seekBarHoverHeight
-                        : _theme(context).seekBarHeight,
-                    alignment: Alignment.centerLeft,
-                    duration: _theme(context).seekBarThumbTransitionDuration,
-                    // Fushi patch (glass design system): rounded track. With
-                    // the default radius 0 this is the upstream square track
-                    // (same colour, no clip).
-                    decoration: BoxDecoration(
-                      color: _theme(context).seekBarColor,
-                      borderRadius: _theme(context).seekBarRadius > 0
-                          ? BorderRadius.circular(_theme(context).seekBarRadius)
-                          : null,
-                    ),
-                    clipBehavior: _theme(context).seekBarRadius > 0
-                        ? Clip.antiAlias
-                        : Clip.none,
-                    child: Stack(
                       clipBehavior: Clip.none,
                       alignment: Alignment.centerLeft,
                       children: [
-                        Container(
-                          width: constraints.maxWidth * slider,
-                          color: _theme(context).seekBarHoverColor,
+                        AnimatedContainer(
+                          width: constraints.maxWidth,
+                          height: hover
+                              ? _theme(context).seekBarHoverHeight
+                              : _theme(context).seekBarHeight,
+                          alignment: Alignment.centerLeft,
+                          duration:
+                              _theme(context).seekBarThumbTransitionDuration,
+                          // Fushi patch (glass design system): rounded track. With
+                          // the default radius 0 this is the upstream square track
+                          // (same colour, no clip).
+                          decoration: BoxDecoration(
+                            color: _theme(context).seekBarColor,
+                            borderRadius: _theme(context).seekBarRadius > 0
+                                ? BorderRadius.circular(
+                                    _theme(context).seekBarRadius)
+                                : null,
+                          ),
+                          clipBehavior: _theme(context).seekBarRadius > 0
+                              ? Clip.antiAlias
+                              : Clip.none,
+                          child: Stack(
+                            clipBehavior: Clip.none,
+                            alignment: Alignment.centerLeft,
+                            children: [
+                              Container(
+                                width: constraints.maxWidth * slider,
+                                color: _theme(context).seekBarHoverColor,
+                              ),
+                              Container(
+                                width: constraints.maxWidth * bufferPercent,
+                                color: _theme(context).seekBarBufferColor,
+                              ),
+                              Container(
+                                width: click
+                                    ? constraints.maxWidth * slider
+                                    : constraints.maxWidth * positionPercent,
+                                color: _theme(context).seekBarPositionColor,
+                              ),
+                            ],
+                          ),
                         ),
-                        Container(
-                          width: constraints.maxWidth * bufferPercent,
-                          color: _theme(context).seekBarBufferColor,
-                        ),
-                        Container(
-                          width: click
-                              ? constraints.maxWidth * slider
-                              : constraints.maxWidth * positionPercent,
-                          color: _theme(context).seekBarPositionColor,
+                        Positioned(
+                          left: click
+                              ? (constraints.maxWidth -
+                                      _theme(context).seekBarThumbSize / 2) *
+                                  slider
+                              : (constraints.maxWidth -
+                                      _theme(context).seekBarThumbSize / 2) *
+                                  positionPercent,
+                          child: AnimatedContainer(
+                            width: hover || click
+                                ? _theme(context).seekBarThumbSize
+                                : 0.0,
+                            height: hover || click
+                                ? _theme(context).seekBarThumbSize
+                                : 0.0,
+                            duration:
+                                _theme(context).seekBarThumbTransitionDuration,
+                            decoration: BoxDecoration(
+                              color: _theme(context).seekBarThumbColor,
+                              borderRadius: BorderRadius.circular(
+                                _theme(context).seekBarThumbSize / 2,
+                              ),
+                            ),
+                          ),
                         ),
                       ],
                     ),
-                  ),
-                  Positioned(
-                    left: click
-                        ? (constraints.maxWidth -
-                                _theme(context).seekBarThumbSize / 2) *
-                            slider
-                        : (constraints.maxWidth -
-                                _theme(context).seekBarThumbSize / 2) *
-                            positionPercent,
-                    child: AnimatedContainer(
-                      width: hover || click
-                          ? _theme(context).seekBarThumbSize
-                          : 0.0,
-                      height: hover || click
-                          ? _theme(context).seekBarThumbSize
-                          : 0.0,
-                      duration: _theme(context).seekBarThumbTransitionDuration,
-                      decoration: BoxDecoration(
-                        color: _theme(context).seekBarThumbColor,
-                        borderRadius: BorderRadius.circular(
-                          _theme(context).seekBarThumbSize / 2,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
             ),
           ),
         ),

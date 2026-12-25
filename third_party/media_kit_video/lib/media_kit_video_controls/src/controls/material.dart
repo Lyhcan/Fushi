@@ -7,6 +7,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:media_kit_video/media_kit_video_controls/src/controls/extensions/duration.dart';
@@ -352,6 +353,17 @@ class MaterialVideoControlsThemeData {
   /// See third_party/media_kit_video/PATCHES.md.
   final Listenable? restartHideTimerSignal;
 
+  /// When `true`, the built-in surface `GestureDetector` layers are omitted so
+  /// an external host touch gesture engine owns touch / stylus input directly
+  /// without arena delay or drag `setState` rebuilds. Defaults to `false`.
+  final bool externalTouchGestures;
+
+  /// Optional monotonic command signal (`toggle` / `show` / `hide` /
+  /// `keepAlive`) allowing an external host touch engine to drive controls
+  /// visibility while this controls State remains the sole owner of fade and
+  /// auto-hide timers. Defaults to `null`.
+  final VideoControlsCommandSignal? controlsCommandSignal;
+
   /// Optional host-driven "keep the controls up" hold (Fushi patch), mobile
   /// counterpart of [MaterialDesktopVideoControlsThemeData.holdVisible]: while
   /// its value is `true` the auto-hide timer does not hide the bar (a popup
@@ -493,6 +505,8 @@ class MaterialVideoControlsThemeData {
     this.shiftSubtitlesOnControlsVisibilityChange = false,
     this.visibilityNotifier,
     this.restartHideTimerSignal,
+    this.externalTouchGestures = false,
+    this.controlsCommandSignal,
     this.holdVisible,
     this.onSeekStart,
     this.onSeekEnd,
@@ -559,6 +573,8 @@ class MaterialVideoControlsThemeData {
     bool? shiftSubtitlesOnControlsVisibilityChange,
     ValueNotifier<bool>? visibilityNotifier,
     Listenable? restartHideTimerSignal,
+    bool? externalTouchGestures,
+    VideoControlsCommandSignal? controlsCommandSignal,
     ValueListenable<bool>? holdVisible,
     void Function()? onSeekStart,
     void Function(Duration)? onSeekEnd,
@@ -648,6 +664,10 @@ class MaterialVideoControlsThemeData {
       visibilityNotifier: visibilityNotifier ?? this.visibilityNotifier,
       restartHideTimerSignal:
           restartHideTimerSignal ?? this.restartHideTimerSignal,
+      externalTouchGestures:
+          externalTouchGestures ?? this.externalTouchGestures,
+      controlsCommandSignal:
+          controlsCommandSignal ?? this.controlsCommandSignal,
       holdVisible: holdVisible ?? this.holdVisible,
       onSeekStart: onSeekStart ?? this.onSeekStart,
       onSeekEnd: onSeekEnd ?? this.onSeekEnd,
@@ -713,6 +733,8 @@ class _MaterialVideoControlsState extends State<_MaterialVideoControls> {
   // currently subscribed to, kept so dispose() / a theme change can detach the
   // exact listener we attached (the theme's listenable identity can change).
   Listenable? _restartHideTimerSignal;
+  VideoControlsCommandSignal? _controlsCommandSignal;
+  int _lastHandledCommandSerial = 0;
 
   /// Fushi patch: the host hold currently bound (see
   /// [MaterialVideoControlsThemeData.holdVisible]).
@@ -897,12 +919,68 @@ class _MaterialVideoControlsState extends State<_MaterialVideoControls> {
       _restartHideTimerSignal = signal;
       _restartHideTimerSignal?.addListener(_restartHideTimer);
     }
+    final VideoControlsCommandSignal? cmdSignal =
+        _theme(context).controlsCommandSignal;
+    if (!identical(cmdSignal, _controlsCommandSignal)) {
+      _controlsCommandSignal?.removeListener(_onControlsCommand);
+      _controlsCommandSignal = cmdSignal;
+      _lastHandledCommandSerial = cmdSignal?.serial ?? 0;
+      _controlsCommandSignal?.addListener(_onControlsCommand);
+    }
     // Fushi patch: (re)bind the host's hold, same lifecycle as the signal above.
     final ValueListenable<bool>? hold = _theme(context).holdVisible;
     if (!identical(hold, _holdVisible)) {
       _holdVisible?.removeListener(_onHoldChanged);
       _holdVisible = hold;
       _holdVisible?.addListener(_onHoldChanged);
+    }
+  }
+
+  void _onControlsCommand() {
+    final VideoControlsCommandSignal? signal = _controlsCommandSignal;
+    if (!mounted ||
+        signal == null ||
+        signal.serial == _lastHandledCommandSerial) {
+      return;
+    }
+    final VideoControlsCommand? cmd = signal.lastCommand;
+    if (cmd == null) return;
+    _lastHandledCommandSerial = signal.serial;
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _applyControlsCommand(cmd);
+      });
+      return;
+    }
+    _applyControlsCommand(cmd);
+  }
+
+  void _applyControlsCommand(VideoControlsCommand cmd) {
+    if (!mounted) return;
+    if (cmd == VideoControlsCommand.toggle) {
+      onTap();
+    } else if (cmd == VideoControlsCommand.show) {
+      if (!visible) {
+        setState(() {
+          mount = true;
+          visible = true;
+        });
+        _publishVisibility();
+        shiftSubtitle();
+      }
+      _armHideTimer();
+    } else if (cmd == VideoControlsCommand.hide) {
+      if (visible) {
+        setState(() {
+          visible = false;
+        });
+        _publishVisibility();
+        unshiftSubtitle();
+      }
+      _timer?.cancel();
+    } else if (cmd == VideoControlsCommand.keepAlive) {
+      _restartHideTimer();
     }
   }
 
@@ -946,6 +1024,8 @@ class _MaterialVideoControlsState extends State<_MaterialVideoControls> {
     // Fushi patch (TODO-1059): detach the host's restart-hide-timer listener.
     _restartHideTimerSignal?.removeListener(_restartHideTimer);
     _restartHideTimerSignal = null;
+    _controlsCommandSignal?.removeListener(_onControlsCommand);
+    _controlsCommandSignal = null;
     _holdVisible?.removeListener(_onHoldChanged);
     _holdVisible = null;
     super.dispose();
@@ -1274,144 +1354,150 @@ class _MaterialVideoControlsState extends State<_MaterialVideoControls> {
                       // testing before the full-cover tap layer sees the pointer,
                       // which is why iOS could only reveal controls from the
                       // small regions outside the inset drag layer.
-                      Positioned.fill(
-                        // Fushi patch (TODO-916): route "show controls" through
-                        // the gesture arena's [onTap] instead of a raw
-                        // [Listener.onPointerDown]. A pointer-down fires
-                        // synchronously without arena arbitration, so the old
-                        // wiring toggled the controls on every press -- including
-                        // the initial down of a long-press (speed-up) -- making the
-                        // control bar flash in/out and shoving the subtitle box
-                        // mid-tap (breaking subtitle word lookup). With [onTap]
-                        // the long-press / double-tap recognizers win the arena and
-                        // the controls only appear on a real single tap.
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.translucent,
-                          onTap: _handleSurfaceTap,
-                          onTapDown: _handleDoubleTapDown,
-                          onDoubleTapDown: _handleDoubleTapDown,
-                          onLongPress: _theme(context).speedUpOnLongPress
-                              ? _handleLongPress
-                              : null,
-                          onLongPressEnd: _theme(context).speedUpOnLongPress
-                              ? _handleLongPressEnd
-                              : null,
-                          onDoubleTap: () {
-                            if (_tapPosition == null || _tapDownOnChrome) {
-                              return;
-                            }
-                            if (_isInRightSegment(_tapPosition!.dx)) {
-                              if ((!mount && _theme(context).seekOnDoubleTap) ||
-                                  seekOnDoubleTapEnabledWhileControlsAreVisible) {
-                                onDoubleTapSeekForward();
+                      if (!_theme(context).externalTouchGestures)
+                        Positioned.fill(
+                          // Fushi patch (TODO-916): route "show controls" through
+                          // the gesture arena's [onTap] instead of a raw
+                          // [Listener.onPointerDown]. A pointer-down fires
+                          // synchronously without arena arbitration, so the old
+                          // wiring toggled the controls on every press -- including
+                          // the initial down of a long-press (speed-up) -- making the
+                          // control bar flash in/out and shoving the subtitle box
+                          // mid-tap (breaking subtitle word lookup). With [onTap]
+                          // the long-press / double-tap recognizers win the arena and
+                          // the controls only appear on a real single tap.
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.translucent,
+                            onTap: _handleSurfaceTap,
+                            onTapDown: _handleDoubleTapDown,
+                            onDoubleTapDown: _handleDoubleTapDown,
+                            onLongPress: _theme(context).speedUpOnLongPress
+                                ? _handleLongPress
+                                : null,
+                            onLongPressEnd: _theme(context).speedUpOnLongPress
+                                ? _handleLongPressEnd
+                                : null,
+                            onDoubleTap: () {
+                              if (_tapPosition == null || _tapDownOnChrome) {
+                                return;
                               }
-                            } else {
-                              if (_isInLeftSegment(_tapPosition!.dx)) {
+                              if (_isInRightSegment(_tapPosition!.dx)) {
                                 if ((!mount &&
                                         _theme(context).seekOnDoubleTap) ||
                                     seekOnDoubleTapEnabledWhileControlsAreVisible) {
-                                  onDoubleTapSeekBackward();
+                                  onDoubleTapSeekForward();
+                                }
+                              } else {
+                                if (_isInLeftSegment(_tapPosition!.dx)) {
+                                  if ((!mount &&
+                                          _theme(context).seekOnDoubleTap) ||
+                                      seekOnDoubleTapEnabledWhileControlsAreVisible) {
+                                    onDoubleTapSeekBackward();
+                                  }
                                 }
                               }
-                            }
-                          },
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              // We are adding 16.0 boundary around the actual
-                              // controls (which contain the vertical drag gesture
-                              // detectors). This will make the hit-test on edges
-                              // (e.g. swiping to: show status-bar, show
-                              // navigation-bar, go back in navigation) not
-                              // activate the swipe gesture annoyingly.
-                              // Fushi patch (TODO-1073/BUG-555): this layer
-                              // carries ONLY drag recognizers; tap/long-press
-                              // stay on the full-cover parent so every point can
-                              // reveal the controls.
-                              // The bottom inset stays a fixed dead zone (also
-                              // while the bar is hidden). Fushi patch: a drag
-                              // that goes down on the visible chrome is
-                              // additionally dropped via [_dragDownOnChrome].
-                              Positioned.fill(
-                                left: 16.0,
-                                top: 16.0,
-                                right: 16.0,
-                                bottom: 16.0 + subtitleVerticalShiftOffset,
-                                child: GestureDetector(
-                                  behavior: HitTestBehavior.translucent,
-                                  onHorizontalDragDown: _handleSurfaceDragDown,
-                                  onVerticalDragDown: _handleSurfaceDragDown,
-                                  onHorizontalDragUpdate: (details) {
-                                    if (_dragDownOnChrome) return;
-                                    if ((!mount &&
-                                            _theme(context).seekGesture) ||
-                                        (_theme(context).seekGesture &&
-                                            _theme(context)
-                                                .gesturesEnabledWhileControlsVisible)) {
-                                      onHorizontalDragUpdate(details);
-                                    }
-                                  },
-                                  onHorizontalDragEnd: (details) {
-                                    onHorizontalDragEnd();
-                                  },
-                                  onVerticalDragUpdate: (e) async {
-                                    if (_dragDownOnChrome) return;
-                                    final delta = e.delta.dy;
-                                    final Offset position = e.localPosition;
-
-                                    if (position.dx <=
-                                        widgetWidth(context) / 2) {
-                                      // Left side of screen swiped
+                            },
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                // We are adding 16.0 boundary around the actual
+                                // controls (which contain the vertical drag gesture
+                                // detectors). This will make the hit-test on edges
+                                // (e.g. swiping to: show status-bar, show
+                                // navigation-bar, go back in navigation) not
+                                // activate the swipe gesture annoyingly.
+                                // Fushi patch (TODO-1073/BUG-555): this layer
+                                // carries ONLY drag recognizers; tap/long-press
+                                // stay on the full-cover parent so every point can
+                                // reveal the controls.
+                                // The bottom inset stays a fixed dead zone (also
+                                // while the bar is hidden). Fushi patch: a drag
+                                // that goes down on the visible chrome is
+                                // additionally dropped via [_dragDownOnChrome].
+                                Positioned.fill(
+                                  left: 16.0,
+                                  top: 16.0,
+                                  right: 16.0,
+                                  bottom: 16.0 + subtitleVerticalShiftOffset,
+                                  child: GestureDetector(
+                                    behavior: HitTestBehavior.translucent,
+                                    onHorizontalDragDown:
+                                        _handleSurfaceDragDown,
+                                    onVerticalDragDown: _handleSurfaceDragDown,
+                                    onHorizontalDragUpdate: (details) {
+                                      if (_dragDownOnChrome) return;
                                       if ((!mount &&
+                                              _theme(context).seekGesture) ||
+                                          (_theme(context).seekGesture &&
                                               _theme(context)
-                                                  .brightnessGesture &&
-                                              _theme(context)
-                                                      .onBrightnessChanged !=
-                                                  null) ||
-                                          (_theme(context).brightnessGesture &&
-                                              _theme(context)
-                                                  .gesturesEnabledWhileControlsVisible &&
-                                              _theme(context)
-                                                      .onBrightnessChanged !=
-                                                  null)) {
-                                        final brightness = _brightnessValue -
-                                            delta /
-                                                _theme(context)
-                                                    .verticalGestureSensitivity;
-                                        final result =
-                                            brightness.clamp(0.0, 1.0);
-                                        setBrightness(result);
+                                                  .gesturesEnabledWhileControlsVisible)) {
+                                        onHorizontalDragUpdate(details);
                                       }
-                                    } else {
-                                      // Right side of screen swiped
+                                    },
+                                    onHorizontalDragEnd: (details) {
+                                      onHorizontalDragEnd();
+                                    },
+                                    onVerticalDragUpdate: (e) async {
+                                      if (_dragDownOnChrome) return;
+                                      final delta = e.delta.dy;
+                                      final Offset position = e.localPosition;
 
-                                      if ((!mount &&
-                                              _theme(context).volumeGesture &&
-                                              _theme(context).onVolumeChanged !=
-                                                  null) ||
-                                          (_theme(context).volumeGesture &&
-                                              _theme(context)
-                                                  .gesturesEnabledWhileControlsVisible &&
-                                              _theme(context).onVolumeChanged !=
-                                                  null)) {
-                                        final volume = _volumeValue -
-                                            delta /
+                                      if (position.dx <=
+                                          widgetWidth(context) / 2) {
+                                        // Left side of screen swiped
+                                        if ((!mount &&
                                                 _theme(context)
-                                                    .verticalGestureSensitivity;
-                                        final result = volume.clamp(0.0, 1.0);
-                                        setVolume(result);
+                                                    .brightnessGesture &&
+                                                _theme(context)
+                                                        .onBrightnessChanged !=
+                                                    null) ||
+                                            (_theme(context)
+                                                    .brightnessGesture &&
+                                                _theme(context)
+                                                    .gesturesEnabledWhileControlsVisible &&
+                                                _theme(context)
+                                                        .onBrightnessChanged !=
+                                                    null)) {
+                                          final brightness = _brightnessValue -
+                                              delta /
+                                                  _theme(context)
+                                                      .verticalGestureSensitivity;
+                                          final result =
+                                              brightness.clamp(0.0, 1.0);
+                                          setBrightness(result);
+                                        }
+                                      } else {
+                                        // Right side of screen swiped
+
+                                        if ((!mount &&
+                                                _theme(context).volumeGesture &&
+                                                _theme(context)
+                                                        .onVolumeChanged !=
+                                                    null) ||
+                                            (_theme(context).volumeGesture &&
+                                                _theme(context)
+                                                    .gesturesEnabledWhileControlsVisible &&
+                                                _theme(context)
+                                                        .onVolumeChanged !=
+                                                    null)) {
+                                          final volume = _volumeValue -
+                                              delta /
+                                                  _theme(context)
+                                                      .verticalGestureSensitivity;
+                                          final result = volume.clamp(0.0, 1.0);
+                                          setVolume(result);
+                                        }
                                       }
-                                    }
-                                  },
-                                  child: Container(
-                                    color: const Color(0x00000000),
+                                    },
+                                    child: Container(
+                                      color: const Color(0x00000000),
+                                    ),
                                   ),
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ),
-                      ),
                       if (mount)
                         Padding(
                           padding: _theme(context).padding ??
@@ -2208,73 +2294,74 @@ class MaterialSeekBarState extends State<MaterialSeekBar> {
                         ),
                       )
                     : Stack(
-                  clipBehavior: Clip.none,
-                  alignment: Alignment.bottomCenter,
-                  children: [
-                    Container(
-                      width: constraints.maxWidth,
-                      // Fushi patch (glass design system): optional thicker
-                      // track while pressed + rounded track; defaults keep the
-                      // upstream constant-height square track.
-                      height: tapped &&
-                              _theme(context).seekBarActiveHeight != null
-                          ? _theme(context).seekBarActiveHeight
-                          : _theme(context).seekBarHeight,
-                      alignment: Alignment.bottomLeft,
-                      color: _theme(context).seekBarRadius > 0
-                          ? null
-                          : _theme(context).seekBarColor,
-                      decoration: _theme(context).seekBarRadius > 0
-                          ? BoxDecoration(
-                              color: _theme(context).seekBarColor,
-                              borderRadius: BorderRadius.circular(
-                                _theme(context).seekBarRadius,
-                              ),
-                            )
-                          : null,
-                      clipBehavior: _theme(context).seekBarRadius > 0
-                          ? Clip.antiAlias
-                          : Clip.none,
-                      child: Stack(
                         clipBehavior: Clip.none,
-                        alignment: Alignment.bottomLeft,
+                        alignment: Alignment.bottomCenter,
                         children: [
                           Container(
-                            width: constraints.maxWidth * bufferPercent,
-                            color: _theme(context).seekBarBufferColor,
+                            width: constraints.maxWidth,
+                            // Fushi patch (glass design system): optional thicker
+                            // track while pressed + rounded track; defaults keep the
+                            // upstream constant-height square track.
+                            height: tapped &&
+                                    _theme(context).seekBarActiveHeight != null
+                                ? _theme(context).seekBarActiveHeight
+                                : _theme(context).seekBarHeight,
+                            alignment: Alignment.bottomLeft,
+                            color: _theme(context).seekBarRadius > 0
+                                ? null
+                                : _theme(context).seekBarColor,
+                            decoration: _theme(context).seekBarRadius > 0
+                                ? BoxDecoration(
+                                    color: _theme(context).seekBarColor,
+                                    borderRadius: BorderRadius.circular(
+                                      _theme(context).seekBarRadius,
+                                    ),
+                                  )
+                                : null,
+                            clipBehavior: _theme(context).seekBarRadius > 0
+                                ? Clip.antiAlias
+                                : Clip.none,
+                            child: Stack(
+                              clipBehavior: Clip.none,
+                              alignment: Alignment.bottomLeft,
+                              children: [
+                                Container(
+                                  width: constraints.maxWidth * bufferPercent,
+                                  color: _theme(context).seekBarBufferColor,
+                                ),
+                                Container(
+                                  width: tapped
+                                      ? constraints.maxWidth * slider
+                                      : constraints.maxWidth * positionPercent,
+                                  color: _theme(context).seekBarPositionColor,
+                                ),
+                              ],
+                            ),
                           ),
-                          Container(
-                            width: tapped
-                                ? constraints.maxWidth * slider
-                                : constraints.maxWidth * positionPercent,
-                            color: _theme(context).seekBarPositionColor,
+                          Positioned(
+                            left: tapped
+                                ? (constraints.maxWidth -
+                                        _theme(context).seekBarThumbSize / 2) *
+                                    slider
+                                : (constraints.maxWidth -
+                                        _theme(context).seekBarThumbSize / 2) *
+                                    positionPercent,
+                            bottom:
+                                -1.0 * _theme(context).seekBarThumbSize / 2 +
+                                    _theme(context).seekBarHeight / 2,
+                            child: Container(
+                              width: _theme(context).seekBarThumbSize,
+                              height: _theme(context).seekBarThumbSize,
+                              decoration: BoxDecoration(
+                                color: _theme(context).seekBarThumbColor,
+                                borderRadius: BorderRadius.circular(
+                                  _theme(context).seekBarThumbSize / 2,
+                                ),
+                              ),
+                            ),
                           ),
                         ],
                       ),
-                    ),
-                    Positioned(
-                      left: tapped
-                          ? (constraints.maxWidth -
-                                  _theme(context).seekBarThumbSize / 2) *
-                              slider
-                          : (constraints.maxWidth -
-                                  _theme(context).seekBarThumbSize / 2) *
-                              positionPercent,
-                      bottom: -1.0 * _theme(context).seekBarThumbSize / 2 +
-                          _theme(context).seekBarHeight / 2,
-                      child: Container(
-                        width: _theme(context).seekBarThumbSize,
-                        height: _theme(context).seekBarThumbSize,
-                        decoration: BoxDecoration(
-                          color: _theme(context).seekBarThumbColor,
-                          borderRadius: BorderRadius.circular(
-                            _theme(context).seekBarThumbSize / 2,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
               ),
             ),
           ),

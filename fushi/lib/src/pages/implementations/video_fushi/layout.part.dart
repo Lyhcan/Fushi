@@ -493,6 +493,12 @@ extension _VideoLayout on _VideoFushiPageState {
                   // 识别器重置 / 卸载都恰好收尾一次（识别器在长按被接受后遇到取消
                   // 不回调任何东西，只接 onLongPressEnd 会让徽章与倍速卡住）。
                   child: VideoLongPressSessionDetector(
+                    // Touch / stylus hold speed is owned by VideoTouchGestureSurface;
+                    // preserve mouse / trackpad long-press speed on desktop.
+                    supportedDevices: const <PointerDeviceKind>{
+                      PointerDeviceKind.mouse,
+                      PointerDeviceKind.trackpad,
+                    },
                     onLongPressStart: _handleVideoLongPressStart,
                     onLongPressMoveUpdate: _handleVideoLongPressMoveUpdate,
                     onLongPressEnd: _handleVideoLongPressEnd,
@@ -636,6 +642,11 @@ extension _VideoLayout on _VideoFushiPageState {
                             events: _doubleTapRipple,
                           ),
                         ),
+                        // Phase G2: unified 120 Hz touch gesture surface — above
+                        // AdaptiveVideoControls (controls/M3E seek bar) and below
+                        // mini-window chrome, VideoSubtitleOverlay (_GlyphPriorityHitTest),
+                        // OSDs, side rails, side panels, and dictionary popups.
+                        _buildTouchGestureSurface(controller),
                         // mini 档自绘 chrome：顶部拖动带 + 退出钮、居中大三键。
                         // 非 mini 档两者都返回 SizedBox.shrink()，零开销。
                         _buildMiniWindowTopChrome(),
@@ -882,6 +893,8 @@ extension _VideoLayout on _VideoFushiPageState {
                         _buildLoopCueBadgeOverlay(controller),
                         // TODO-1154：长按倍速徽章跟随指针（在 OSD 之后、其余 chrome 之前挂）。
                         _buildLongPressSpeedBadgeOverlay(),
+                        // Phase G2: isolated 120 Hz scrub-seek preview HUD.
+                        _buildTouchSeekPreviewOverlay(controller),
                         _buildAutoAdvanceOverlay(),
                         // 远端换集在途 OSD（纯展示，IgnorePointer；非换集态零尺寸）。
                         _buildRemoteSwitchOverlay(),

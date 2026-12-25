@@ -40,92 +40,52 @@ void main() {
 
   group('TODO-057 video drag brightness/volume guards', () {
     test(
-      'enables independent volume gesture and brightness-gated drag gesture',
+      'enables external unified touch gesture engine and disables legacy media_kit flags',
       () {
-        // 复用 media_kit 控制条手势而不是自造一套；音量是播放器能力，不应跟随亮度能力门控。
-        // issue #1525：两侧各受用户开关控制（默认开），亮度仍额外受平台能力门控。
         final String flat = videoPage.replaceAll(RegExp(r'\s+'), '');
+        expect(flat.contains('externalTouchGestures:true,'), isTrue);
         expect(
-          flat.contains('volumeGesture:_asbConfig.volumeSwipeGesture,'),
+          flat.contains('controlsCommandSignal:_controlsCommandSignal,'),
           isTrue,
         );
-        expect(
-          videoPage.contains('volumeGesture: _brightness.canControl'),
-          isFalse,
-        );
-        expect(
-          flat.contains(
-            'brightnessGesture:_brightness.canControl'
-            '&&_asbConfig.brightnessSwipeGesture,',
-          ),
-          isTrue,
-        );
+        expect(flat.contains('volumeGesture:false,'), isTrue);
+        expect(flat.contains('brightnessGesture:false,'), isTrue);
+        expect(flat.contains('seekGesture:false,'), isTrue);
+        expect(flat.contains('VideoTouchGestureSurface('), isTrue);
       },
     );
 
     test(
-      'enables horizontal seek-drag gesture with absolute-time HUD (TODO-916)',
+      'enables horizontal seek-drag gesture with absolute-time HUD (TODO-916 / G2)',
       () {
-        // TODO-916 症状①：移动控制条启用 fork 内置横滑 seek（之前明确关闭），按时长比例
-        // 换算目标 + 居中 HUD 显「目标绝对时间」。与 seek 键 / 双击全屏语义并存（竞技场
-        // 先达成者胜）。旧 `seekGesture: false` 守卫随该特性合并作废。
-        expect(
-          videoPage.contains('seekGesture: false'),
-          isFalse,
-          reason:
-              'TODO-916 enabled horizontal seek; stale disable must be gone',
-        );
-        expect(videoPage.contains('seekGesture: true'), isTrue);
-        // BUG-1506：换算入口在 BUG-1485 换掉了，这条锚点没跟上，把 develop 守成恒红。
-        // 旧断言钉的是 fork 内建的 `horizontalGestureSensitivity:`（每像素时间与总时长
-        // 成正比 = 「一拽就起飞」的根因）；现在换算由 Fushi 侧注入的
-        // [VideoHorizontalSeekGesture.resolveDelta] 接管，fork 的比例制灵敏度在 resolver
-        // 在场时根本不被读。三条一起断，才既守住新契约又堵回旧公式：
-        // ① resolver 字段在；② 它真接到了那个可单测的纯函数（只有字段名等于没接线）；
-        // ③ 带冒号的具名参数形态**不许回来**——不带冒号会被
-        //    `video_fushi_page.dart` 里那条解释性注释命中（本文件读的是合并语料）。
-        // 三条都走 containsCodeLine 剥注释，注释里的同名字面量一律不算数。
-        expect(
-          containsCodeLine(videoPage, 'horizontalSeekResolver:'),
-          isTrue,
-          reason: 'BUG-1485/1506：横滑换算必须经 Fushi 侧 resolver 注入',
-        );
         expect(
           containsCodeLine(
             videoPage,
             'VideoHorizontalSeekGesture.resolveDelta(',
           ),
           isTrue,
-          reason: 'BUG-1506：resolver 必须真接到纯函数，光有字段名不算接线',
+          reason:
+              'G2 scrub seek must reuse pure VideoHorizontalSeekGesture.resolveDelta',
         );
         expect(
           containsCodeLine(videoPage, 'horizontalGestureSensitivity:'),
           isFalse,
-          reason: 'BUG-1485：改回按视频总时长比例换算的 fork 灵敏度即回归',
-        );
-        // 居中 HUD 替换 fork 默认增量条，显目标绝对时间 + 增量两行。
-        expect(
-          videoPage.contains(
-            'seekIndicatorBuilder: (BuildContext context, Duration delta) =>',
-          ),
-          isTrue,
+          reason:
+              'BUG-1485: never revert to duration-proportional fork sensitivity',
         );
         expect(
-          videoPage.contains('_buildSeekIndicator(controller, delta)'),
+          videoPage.contains('_buildTouchSeekPreviewOverlay(controller)'),
           isTrue,
         );
+        expect(videoPage.contains('_buildSeekIndicator(controller,'), isTrue);
       },
     );
 
     test('volume callback reuses the existing 0..100 volume channel', () {
-      // 不另开第二套音量状态：经 _onMediaKitVolumeChanged → _applyUserVideoVolume，
-      // 与 TODO-044 方向键音量同一 setter / 持久化 helper。
-      expect(
-        videoPage.contains('onVolumeChanged: _onMediaKitVolumeChanged'),
-        isTrue,
-      );
+      expect(videoPage.contains('_VolumeContinuousSession('), isTrue);
+      expect(videoPage.contains('_syncVolumeDisplay('), isTrue);
       expect(videoPage.contains('_applyUserVideoVolume(pct)'), isTrue);
-      expect(videoPage.contains('controller.setVolume(clamped)'), isTrue);
+      expect(videoPage.contains('controller.setVolume('), isTrue);
     });
 
     test(
@@ -144,9 +104,9 @@ void main() {
           reason: 'Fushi page-level HUD owns the visible volume feedback.',
         );
         expect(
-          videoPage.contains('_showVolumeOsd(clamped)'),
+          videoPage.contains('_showVolumeOsd('),
           isTrue,
-          reason: 'onVolumeChanged must feed the sustained page HUD.',
+          reason: 'volume drag must feed the sustained page HUD.',
         );
       },
     );
@@ -167,9 +127,9 @@ void main() {
           reason: 'Fushi page-level HUD owns the visible brightness feedback.',
         );
         expect(
-          videoPage.contains('_showBrightnessOsd(clamped * 100.0)'),
+          videoPage.contains('_showBrightnessOsd('),
           isTrue,
-          reason: 'onBrightnessChanged must feed the sustained page HUD.',
+          reason: 'brightness drag must feed the sustained page HUD.',
         );
       },
     );
@@ -185,9 +145,10 @@ void main() {
     });
 
     test('brightness is restored on exit (no permanent system change)', () {
-      // 退出播放器把进页快照写回；media_kit 手势复位也回调 restore。
+      // Restore is owned exclusively by VideoFushiPage.dispose(); cancel reverts
+      // to pre-drag brightness via setBrightness().
       expect(videoPage.contains('_brightness.restore('), isTrue);
-      expect(videoPage.contains('onBrightnessReset:'), isTrue);
+      expect(videoPage.contains('onBrightnessReset: null,'), isTrue);
       expect(videoPage.contains('_ensureEnterBrightness()'), isTrue);
     });
 

@@ -37,7 +37,8 @@ import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
-import 'package:flutter/foundation.dart' show ValueListenable, listEquals;
+import 'package:flutter/foundation.dart'
+    show ValueListenable, defaultTargetPlatform, listEquals;
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -373,6 +374,8 @@ import 'package:fushi_engine/media/video/video_book_repository.dart';
 import 'package:fushi_engine/media/video/video_path_migration.dart'
     show MovedMediaFiles;
 import 'package:fushi/src/media/video/video_chrome_colors.dart';
+import 'package:fushi/src/media/video/touch_gestures/video_touch_gesture_surface.dart';
+import 'package:fushi/src/media/video/touch_gestures/video_touch_gestures.dart';
 import 'package:fushi/src/media/video/video_chrome_hit_test.dart';
 import 'package:fushi/src/media/video/video_current_line_copy.dart';
 import 'package:fushi/src/media/video/video_simultaneous_cues.dart';
@@ -678,6 +681,7 @@ part 'video_fushi/controller_lookup.part.dart';
 part 'video_fushi/study_stats.part.dart';
 part 'video_fushi/portrait.part.dart';
 part 'video_fushi/live_chat.part.dart';
+part 'video_fushi/touch_gestures.part.dart';
 
 /// 一次「当前主字幕是不是对齐产物」检查：起跑时的代次 + 结果（见
 /// `_startPrimarySubtitleAlignmentCheck`）。
@@ -2010,6 +2014,32 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
   /// `wakeSignal`）等价于一次 hover——唤起并重排隐藏 Timer。随本 State dispose 释放。
   final _RestartHideTimerSignal _restartHideTimerSignal =
       _RestartHideTimerSignal();
+
+  /// Phase G2: monotonic controls command signal driven by the unified touch
+  /// gesture engine (`toggle` / `show` / `hide` / `keepAlive`).
+  final VideoControlsCommandSignal _controlsCommandSignal =
+      VideoControlsCommandSignal();
+
+  /// Phase G2: fires on backgrounding, disposal, or entering a suspended /
+  /// locked state so any active touch drag / hold cancels cleanly.
+  final _RestartHideTimerSignal _touchGestureCancelSignal =
+      _RestartHideTimerSignal();
+
+  /// Phase G2: live in-memory touch gesture config (instant `< 0.1 ms` profile
+  /// switches without page `setState`).
+  late final ValueNotifier<VideoTouchGestureConfig> _touchGestureConfig;
+
+  /// Phase G2: isolated 120 Hz scrub-seek preview delta (zero page rebuilds).
+  final ValueNotifier<Duration?> _touchSeekPreviewDelta =
+      ValueNotifier<Duration?>(null);
+  Duration _touchSeekPreviewLastDelta = Duration.zero;
+  double? _currentScreenBrightness;
+  VideoTouchGestureConfig? _pendingTouchGesturePersist;
+  Timer? _touchGesturePersistDebounce;
+  double? _touchHoldBaseSpeed;
+  bool _touchHoldModulatesSpeed = true;
+  bool _touchHoldAppliedMute = false;
+  bool _touchHoldAppliedPause = false;
 
   /// 「按住控制条」：两端 fork 的 `holdVisible` 订阅它，为 true 期间指针离开（桌面：
   /// 盖在控制条上的东西让 media_kit 的 MouseRegion 立刻 onExit）与自动隐藏 Timer 都
@@ -4553,6 +4583,15 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     appModel.prefsRepo.addListener(_onPortraitPrefsChanged);
     _liveChatShowAuthorPref = appModel.videoLiveChatShowAuthor;
     appModel.prefsRepo.addListener(_onLiveChatPrefsChanged);
+    _touchGestureConfig = ValueNotifier<VideoTouchGestureConfig>(
+      appModel.videoTouchGestures,
+    );
+    appModel.prefsRepo.addListener(_onTouchGesturePrefsChanged);
+    _immersiveLocked.addListener(_touchGestureCancelSignal.poke);
+    _videoSidePanel.addListener(_touchGestureCancelSignal.poke);
+    _episodeListVisible.addListener(_touchGestureCancelSignal.poke);
+    _videoControlEditMode.addListener(_touchGestureCancelSignal.poke);
+    _miniSurface.addListener(_touchGestureCancelSignal.poke);
     _exitFlushCallback = ExitFlushRegistry.instance.register(
       _flushAllForProcessExit,
     );
@@ -4596,17 +4635,21 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
         // inactive = 失焦（桌面切到别的窗口 / 通知栏下拉 / 多任务切换）：落库即可，
         // 采样不停。计时门按「失焦时仍在播放才计」裁决（用户拍板：切走仍在播照常
         // 计时；停着就停表）。
+        _touchGestureCancelSignal.poke();
         _studyClockGate.setUnfocused(true);
         unawaited(_controller?.flushPosition());
         unawaited(_flushPersistedVideoSpeed());
         unawaited(_flushPersistedVideoVolume());
+        unawaited(_flushPersistedTouchGestures());
       case AppLifecycleState.paused:
       case AppLifecycleState.hidden:
         // 真后台 / 熄屏：落库 + 暂停观看计时器，避免把后台时长计入。stop() 内部先 flush
         // 退出瞬间的部分窗口（≤60s）再 cancel，不丢已观看时长。
+        _touchGestureCancelSignal.poke();
         unawaited(_controller?.flushPosition());
         unawaited(_flushPersistedVideoSpeed());
         unawaited(_flushPersistedVideoVolume());
+        unawaited(_flushPersistedTouchGestures());
         _watchTracker?.stop();
         _studyClockGate.setLifecycleStopped(true);
         // BUG-1863：记下「真的进过后台」。移动端在 app 不可见期间可能被系统回收硬件
@@ -8547,6 +8590,13 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     WidgetsBinding.instance.removeObserver(this);
     appModel.prefsRepo.removeListener(_onPortraitPrefsChanged);
     appModel.prefsRepo.removeListener(_onLiveChatPrefsChanged);
+    appModel.prefsRepo.removeListener(_onTouchGesturePrefsChanged);
+    _immersiveLocked.removeListener(_touchGestureCancelSignal.poke);
+    _videoSidePanel.removeListener(_touchGestureCancelSignal.poke);
+    _episodeListVisible.removeListener(_touchGestureCancelSignal.poke);
+    _videoControlEditMode.removeListener(_touchGestureCancelSignal.poke);
+    _miniSurface.removeListener(_touchGestureCancelSignal.poke);
+    _touchGestureCancelSignal.poke();
     // BUG-2105：进程级显示态（系统栏回调 / 横屏锁 / macOS 交通灯）统一在
     // [_releaseVideoDisplayClaim] 里按所有者记账还原——本页不是最后一个持有者
     // （换集期间新页已认领）就不得还原，否则会把新页刚设好的显示态掰掉。
@@ -8573,6 +8623,8 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     unawaited(_flushPersistedVideoVolume());
     _speedPersistDebounce?.cancel();
     unawaited(_flushPersistedVideoSpeed());
+    _touchGesturePersistDebounce?.cancel();
+    unawaited(_flushPersistedTouchGestures());
     // 先把根 Overlay 浮层 entry 摘除/释放，再 clear 浮层栈：entry 一旦移除就不会再被
     // 根 Overlay 重建 _buildPopupOverlay，杜绝销毁期用失效 State 重建浮层（退视频红屏）。
     final OverlayEntry? entry = _popupOverlayEntry;
@@ -8696,6 +8748,10 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     _remoteDiscBufferingNoticeNotifier.dispose();
     _mediaKitControlsVisible.dispose();
     _restartHideTimerSignal.dispose();
+    _controlsCommandSignal.dispose();
+    _touchGestureCancelSignal.dispose();
+    _touchGestureConfig.dispose();
+    _touchSeekPreviewDelta.dispose();
     _controlsHeld.dispose();
     _videoControlsVisible.dispose();
     _videoJumpAutoHideOrNull?.dispose();
@@ -14872,6 +14928,10 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     // 查词浮层打开时点击被根 Overlay barrier 拦截、到不了这里，guard 仅兜底；点
     // 控制条按钮随后弹出的菜单/对话框会再夺焦，其 whenComplete 自会归还，不冲突。
     _focusOwnership.reclaim(FocusReclaimCause.gesture);
+    // Phase G2: VideoTouchGestureSurface owns all touch / stylus gestures
+    // (tap, multi-tap, swipe, drag, hold, immersive lock poke/reveal). Keep
+    // desktop mouse clicks, double-click fullscreen, and button gating intact.
+    if (isTouchLikePointerKind(event.kind)) return;
     // 触屏点画面唤回视频左侧锁 / 解锁按钮（TODO-126）。沉浸态下控制条指针被 gate，但本
     // 外层 Listener 在 gate 之外仍收到指针，故沉浸态点画面也能唤回解锁按钮（移动端无 hover）。
     _pokeLockButton();

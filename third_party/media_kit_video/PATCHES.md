@@ -1114,3 +1114,39 @@ Guard: `fushi/test/utils/components/glass/fushi_glass_presence_test.dart`
   apply normally.
 
 Guard: `fushi/test/media/video/video_texture_reparent_and_resize_test.dart`.
+
+## Phase G2: host-owned touch gestures (`externalTouchGestures` + `controlsCommandSignal`)
+
+`lib/media_kit_video_controls/src/controls/video_controls_command.dart`,
+`lib/media_kit_video_controls/media_kit_video_controls.dart`,
+`lib/media_kit_video_controls/src/controls/material.dart`,
+`lib/media_kit_video_controls/src/controls/material_desktop.dart`,
+`lib/media_kit_video_controls/src/controls/widgets/desktop_tap_router.dart`,
+and `lib/media_kit_video_controls/src/controls/widgets/touch_swipe_gesture_layer.dart`.
+
+- Added `VideoControlsCommand` (`toggle`, `show`, `hide`, `keepAlive`) and
+  monotonic `VideoControlsCommandSignal` so an external host touch engine can
+  command controls visibility while `media_kit_video` stays the sole owner of
+  `visible`, `visibilityNotifier`, `controlsFadeBuilder` (Apple Liquid Glass),
+  and auto-hide timers.
+- Added `externalTouchGestures` (default `false`) and `controlsCommandSignal`
+  (default `null`) to both `MaterialVideoControlsThemeData` and
+  `MaterialDesktopVideoControlsThemeData`.
+- On mobile (`material.dart`), when `externalTouchGestures` is `true`, the two
+  built-in surface `GestureDetector` layers are omitted (eliminating the 300 ms
+  arena delay and 120 Hz drag `setState` rebuilds) while keeping M3E bars,
+  buttons, `VideoControlsChromeRegion`, `visibilityNotifier`,
+  `restartHideTimerSignal`, `holdVisible`, and `controlsFadeBuilder` intact.
+- On desktop (`material_desktop.dart`, `desktop_tap_router.dart`,
+  `touch_swipe_gesture_layer.dart`), added `ignoreTouchPointers` (default
+  `false`) to `MaterialDesktopTapRouter` / `resolveDesktopControlsTap` and
+  `enabled` (default `true`) to `TouchSwipeGestureLayer`. When
+  `externalTouchGestures` is `true`, touch / stylus pointers are excluded from
+  the desktop tap router arena and `TouchSwipeGestureLayer` is not mounted,
+  preserving 100% of mouse click play/pause, double-click fullscreen, hover,
+  scroll-wheel volume, and right-click context menu.
+- Defaults (`false` / `null` / `true`) are 100% backwards-compatible.
+
+Guards: `fushi/test/third_party/media_kit_video_external_touch_gestures_test.dart`,
+`fushi/test/pages/video_desktop_touch_tap_router_test.dart`,
+`fushi/test/pages/video_desktop_touch_swipe_test.dart`.

@@ -280,6 +280,30 @@ void main() {
     expect(volumes, isEmpty);
   });
 
+  testWidgets('enabled: false 时不挂载任何手势识别器', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: TouchSwipeGestureLayer(
+            enabled: false,
+            seekGesture: true,
+            horizontalSeekResolver: resolver,
+            duration: () => mediaDuration,
+            seekBase: () => base,
+            onSeek: seeks.add,
+            volumeGesture: true,
+            currentVolume: () => 0.5,
+            onVolumeChanged: volumes.add,
+            brightnessGesture: true,
+            currentBrightness: () => 0.5,
+            onBrightnessChanged: brightness.add,
+          ),
+        ),
+      ),
+    );
+    expect(find.byType(GestureDetector), findsNothing);
+  });
+
   group('页面接线', () {
     final String corpus = readVideoFushiSource();
     String desktopTheme() {
@@ -292,31 +316,18 @@ void main() {
       return corpus.substring(start, end).replaceAll(RegExp(r'\s+'), '');
     }
 
-    test('桌面主题开启触屏横滑 / 竖滑，复用移动端 resolver / HUD / 回调', () {
+    test('桌面主题切换至 G2 externalTouchGestures 并关闭旧 TouchSwipeGestureLayer', () {
       final String body = desktopTheme();
       for (final String wiring in <String>[
-        'touchSeekGesture:true,',
-        'horizontalSeekResolver:_resolveTouchSeekDelta,',
-        '_buildSeekIndicator(controller,delta)',
-        'touchVolumeGesture:_asbConfig.volumeSwipeGesture,',
-        'onVolumeChanged:_onMediaKitVolumeChanged,',
-        'touchBrightnessGesture:_brightness.canControl&&'
-            '_asbConfig.brightnessSwipeGesture,',
-        'onBrightnessChanged:_onMediaKitBrightnessChanged,',
-        'controller.captureRelativeSeekBaseMs()',
+        'externalTouchGestures:true,',
+        'controlsCommandSignal:_controlsCommandSignal,',
+        'touchSeekGesture:false,',
+        'touchVolumeGesture:false,',
+        'touchBrightnessGesture:false,',
       ]) {
         expect(body.contains(wiring), isTrue, reason: '缺接线：$wiring');
       }
-    });
-
-    test('移动端主题与桌面触屏共用同一个横滑 resolver', () {
-      final String flat = corpus.replaceAll(RegExp(r'\s+'), '');
-      expect(
-        'horizontalSeekResolver:_resolveTouchSeekDelta,'
-            .allMatches(flat)
-            .length,
-        2,
-      );
+      expect(corpus.contains('VideoTouchGestureSurface('), isTrue);
     });
   });
 }

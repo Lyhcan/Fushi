@@ -1,0 +1,835 @@
+part of '../video_fushi_page.dart';
+
+/// Unified 120 Hz touch gesture wiring for [VideoFushiPage] (Phase G2).
+///
+/// Connects [VideoTouchGestureSurface] to all player actions, continuous 2-axis
+/// sessions (seek, volume, brightness, modulated speed, and Phase G4
+/// Swipe-to-Lookup placeholder), Hold & Release sessions, GameSir X5 synthetic
+/// cursor rules, Immersive Lock 4-level gating, and instant profile switching
+/// with debounced persistence.
+extension _VideoTouchGestures on _VideoFushiPageState {
+  VideoTouchPlatform get _currentTouchPlatform =>
+      switch (defaultTargetPlatform) {
+        TargetPlatform.android => VideoTouchPlatform.android,
+        TargetPlatform.iOS => VideoTouchPlatform.ios,
+        TargetPlatform.windows => VideoTouchPlatform.windows,
+        TargetPlatform.macOS => VideoTouchPlatform.macos,
+        TargetPlatform.linux => VideoTouchPlatform.linux,
+        TargetPlatform.fuchsia => VideoTouchPlatform.android,
+      };
+
+  VideoTouchImmersiveState get _currentTouchImmersiveState {
+    if (!_immersiveLocked.value) return VideoTouchImmersiveState.unlocked;
+    return _videoImmersiveMode == VideoImmersiveMode.full
+        ? VideoTouchImmersiveState.full
+        : VideoTouchImmersiveState.restricted;
+  }
+
+  bool get _touchGesturesSuspended =>
+      _miniSurface.value != VideoMiniSurface.none ||
+      _videoSidePanel.value != null ||
+      _episodeListVisible.value ||
+      _videoControlEditMode.value ||
+      _subtitleDragAdjustActive ||
+      _discLearningBlocked ||
+      _hasVisiblePopup;
+
+  void _onTouchGesturePrefsChanged() {
+    if (!mounted) return;
+    if (_pendingTouchGesturePersist != null) return;
+    final VideoTouchGestureConfig next = appModel.videoTouchGestures;
+    if (next != _touchGestureConfig.value) {
+      _touchGestureConfig.value = next;
+    }
+  }
+
+  void _queuePersistTouchGestures(VideoTouchGestureConfig config) {
+    _pendingTouchGesturePersist = config;
+    _touchGesturePersistDebounce?.cancel();
+    _touchGesturePersistDebounce = Timer(
+      const Duration(milliseconds: 350),
+      () => unawaited(_flushPersistedTouchGestures()),
+    );
+  }
+
+  Future<void> _flushPersistedTouchGestures() async {
+    final VideoTouchGestureConfig? pending = _pendingTouchGesturePersist;
+    if (pending == null) return;
+    _touchGesturePersistDebounce?.cancel();
+    _touchGesturePersistDebounce = null;
+    _pendingTouchGesturePersist = null;
+    await appModel.setVideoTouchGestures(pending);
+  }
+
+  void _triggerTouchHaptic() {
+    if (!isMobilePlatform) return;
+    unawaited(HapticFeedback.selectionClick());
+  }
+
+  void _sendVideoControlsCommand(VideoTouchControlsCommand command) {
+    switch (command) {
+      case VideoTouchControlsCommand.toggle:
+        _controlsCommandSignal.toggle();
+      case VideoTouchControlsCommand.show:
+        _controlsCommandSignal.show();
+      case VideoTouchControlsCommand.hide:
+        _controlsCommandSignal.hide();
+      case VideoTouchControlsCommand.keepAlive:
+        _controlsCommandSignal.keepAlive();
+    }
+  }
+
+  void _handleTouchImmersiveLockedTap(VideoTouchPoint globalPos) {
+    _focusOwnership.reclaim(FocusReclaimCause.gesture);
+    _pokeLockButton();
+    _maybeToggleImmersiveSubtitleReveal(Offset(globalPos.x, globalPos.y));
+  }
+
+  void _handleSyntheticEmptyAreaTap(VideoTouchPoint globalPos) {
+    _focusOwnership.reclaim(FocusReclaimCause.gesture);
+    if (_immersiveLocked.value) {
+      _pokeLockButton();
+      _maybeToggleImmersiveSubtitleReveal(Offset(globalPos.x, globalPos.y));
+      return;
+    }
+    _controlsCommandSignal.toggle();
+  }
+
+  Widget _buildTouchGestureSurface(VideoPlayerController controller) {
+    return Positioned.fill(
+      child: VideoTouchGestureSurface(
+        configListenable: _touchGestureConfig,
+        platform: _currentTouchPlatform,
+        controlsVisibleListenable: _mediaKitControlsVisible,
+        isSuspended: () => _touchGesturesSuspended,
+        immersiveState: () => _currentTouchImmersiveState,
+        isSyntheticPointer: GamepadCursorController.instance.isSyntheticPointer,
+        hitsChrome: (Offset globalPosition, int viewId) =>
+            videoPointerHitsChrome(
+              globalPosition: globalPosition,
+              viewId: viewId,
+            ),
+        subtitleRevealTapSeq: () => _subtitleRevealHandle.revealTapSeq,
+        cancelSignal: _touchGestureCancelSignal,
+        onDiscreteAction:
+            (
+              VideoTouchGesture gesture, {
+              required VideoTouchPoint localPos,
+              required VideoTouchPoint globalPos,
+              required VideoTouchSize surfaceSize,
+            }) => _executeTouchDiscreteAction(
+              controller,
+              gesture,
+              localPos: localPos,
+              globalPos: globalPos,
+            ),
+        onControlsCommand: _sendVideoControlsCommand,
+        onImmersiveLockedTap: _handleTouchImmersiveLockedTap,
+        onSyntheticEmptyAreaTap: _handleSyntheticEmptyAreaTap,
+        onHoldStart:
+            (
+              VideoTouchGesture gesture, {
+              required VideoTouchPoint localPos,
+              required VideoTouchPoint globalPos,
+              required VideoTouchSize surfaceSize,
+            }) => _handleTouchHoldStart(controller, gesture, localPos),
+        onHoldMove:
+            (
+              VideoTouchGesture gesture, {
+              required double dxFromAnchor,
+              required double dyFromAnchor,
+              required VideoTouchPoint localPos,
+              required VideoTouchPoint globalPos,
+            }) => _handleTouchHoldMove(gesture, dxFromAnchor, localPos),
+        onHoldEnd: (VideoTouchGesture gesture, {required bool cancelled}) =>
+            _handleTouchHoldEnd(controller, gesture, cancelled: cancelled),
+        createContinuousSession: (VideoTouchContinuousStart start) =>
+            _createTouchContinuousSession(controller, start),
+        onHapticFeedback: _triggerTouchHaptic,
+      ),
+    );
+  }
+
+  void _emitSeekFeedback({
+    required bool forward,
+    required String label,
+    required VideoTouchTrigger trigger,
+    required VideoTouchPoint localPos,
+  }) {
+    if (trigger == VideoTouchTrigger.doubleTap && _m3eChrome) {
+      _doubleTapRipple.value = VideoM3eRippleEvent(
+        forward: forward,
+        label: label,
+        origin: Offset(localPos.x, localPos.y),
+        serial: (_doubleTapRipple.value?.serial ?? 0) + 1,
+      );
+      return;
+    }
+    if (!_touchGestureConfig.value.settings.osdFeedbackEnabled) return;
+    _showOsd(
+      label,
+      icon: forward ? FushiIcons.fastForward : FushiIcons.fastRewind,
+    );
+  }
+
+  void _executeTouchDiscreteAction(
+    VideoPlayerController controller,
+    VideoTouchGesture gesture, {
+    required VideoTouchPoint localPos,
+    required VideoTouchPoint globalPos,
+  }) {
+    _focusOwnership.reclaim(FocusReclaimCause.gesture);
+    _pokeLockButton();
+    if (_immersiveLocked.value &&
+        gesture.trigger == VideoTouchTrigger.singleTap) {
+      _maybeToggleImmersiveSubtitleReveal(Offset(globalPos.x, globalPos.y));
+    }
+
+    final bool osdEnabled =
+        _touchGestureConfig.value.settings.osdFeedbackEnabled;
+    final VideoTouchAction action = gesture.action;
+    switch (action) {
+      case VideoTouchAction.none:
+      case VideoTouchAction.adjustVolume:
+      case VideoTouchAction.adjustBrightness:
+      case VideoTouchAction.scrubSeek:
+      case VideoTouchAction.scrubSpeed:
+      case VideoTouchAction.swipeToLookup:
+      case VideoTouchAction.temporarySpeed:
+      case VideoTouchAction.temporaryMute:
+      case VideoTouchAction.temporaryPause:
+      case VideoTouchAction.temporaryRevealSubtitle:
+      case VideoTouchAction.temporaryRevealSecondarySubtitle:
+        return;
+
+      case VideoTouchAction.toggleControls:
+        if (!_immersiveLocked.value) {
+          _controlsCommandSignal.toggle();
+        }
+        return;
+
+      case VideoTouchAction.switchGestureProfile:
+        final VideoTouchSwitchProfileResult result = _touchGestureConfig.value
+            .resolveSwitchProfileAction(gesture);
+        if (!result.didSwitch) return;
+        _touchGestureConfig.value = result.config;
+        _queuePersistTouchGestures(result.config);
+        if (result.config.settings.hapticFeedbackEnabled) {
+          _triggerTouchHaptic();
+        }
+        if (result.config.settings.osdFeedbackEnabled &&
+            result.switchedTo != null) {
+          _showOsd(result.switchedTo!.name, icon: FushiIcons.touch);
+        }
+        return;
+
+      case VideoTouchAction.seekBackward:
+        final int sec = gesture.seekSecondsParam ?? _asbConfig.seekSeconds;
+        unawaited(_seekRelative(-sec * 1000));
+        _emitSeekFeedback(
+          forward: false,
+          label: '-${sec}s',
+          trigger: gesture.trigger,
+          localPos: localPos,
+        );
+        return;
+
+      case VideoTouchAction.seekForward:
+        final int sec = gesture.seekSecondsParam ?? _asbConfig.seekSeconds;
+        unawaited(_seekRelative(sec * 1000));
+        _emitSeekFeedback(
+          forward: true,
+          label: '+${sec}s',
+          trigger: gesture.trigger,
+          localPos: localPos,
+        );
+        return;
+
+      case VideoTouchAction.previousSubtitle:
+        unawaited(_skipCueAndPokeControls(forward: false));
+        _emitSeekFeedback(
+          forward: false,
+          label: t.video_double_tap_prev_cue,
+          trigger: gesture.trigger,
+          localPos: localPos,
+        );
+        return;
+
+      case VideoTouchAction.nextSubtitle:
+        unawaited(_skipCueAndPokeControls(forward: true));
+        _emitSeekFeedback(
+          forward: true,
+          label: t.video_double_tap_next_cue,
+          trigger: gesture.trigger,
+          localPos: localPos,
+        );
+        return;
+
+      case VideoTouchAction.toggleOrientation:
+        if (isMobilePlatform) {
+          _toggleVideoScreenOrientation();
+        }
+        return;
+
+      case VideoTouchAction.cycleVideoFitMode:
+        final VideoFitMode next = switch (_videoFitMode) {
+          VideoFitMode.contain => VideoFitMode.cover,
+          VideoFitMode.cover => VideoFitMode.fill,
+          VideoFitMode.fill => VideoFitMode.contain,
+        };
+        unawaited(_setVideoFitMode(next));
+        if (osdEnabled) {
+          final String label = switch (next) {
+            VideoFitMode.cover => t.video_setting_picture_fit_cover_short,
+            VideoFitMode.contain => t.video_setting_picture_fit_contain_short,
+            VideoFitMode.fill => t.video_setting_picture_fit_fill_short,
+          };
+          _showOsd(label, icon: FushiIcons.fullscreen);
+        }
+        return;
+
+      case VideoTouchAction.toggleDanmaku:
+        unawaited(_setVideoDanmakuEnabled(!appModel.videoDanmakuEnabled));
+        return;
+
+      case VideoTouchAction.toggleLiveChat:
+        _toggleLiveChat();
+        return;
+
+      case VideoTouchAction.openMineQueue:
+        unawaited(_openVideoMineQueue());
+        return;
+
+      case VideoTouchAction.setSpeedPreset:
+        final double speed = gesture.holdSpeedParam;
+        unawaited(_setSpeed(speed));
+        if (osdEnabled) {
+          _showOsd('${speed}x', icon: FushiIcons.speed);
+        }
+        return;
+
+      case VideoTouchAction.dismissDictionary:
+        if (_hasVisiblePopup) {
+          _dismissTopVisiblePopup();
+        }
+        return;
+
+      case VideoTouchAction.back:
+        _handleVideoEscapeAction();
+        return;
+
+      case VideoTouchAction.togglePlayPause:
+      case VideoTouchAction.play:
+      case VideoTouchAction.pause:
+      case VideoTouchAction.longSeekBackward:
+      case VideoTouchAction.longSeekForward:
+      case VideoTouchAction.previousFrame:
+      case VideoTouchAction.nextFrame:
+      case VideoTouchAction.speedUp:
+      case VideoTouchAction.speedDown:
+      case VideoTouchAction.resetSpeed:
+      case VideoTouchAction.toggleCustomSpeed:
+      case VideoTouchAction.replayCurrentSubtitle:
+      case VideoTouchAction.replayPreviousSubtitle:
+      case VideoTouchAction.copyCurrentSubtitle:
+      case VideoTouchAction.copyCurrentSecondarySubtitle:
+      case VideoTouchAction.toggleLoopCurrentSubtitle:
+      case VideoTouchAction.replayCueThenPause:
+      case VideoTouchAction.toggleAutoPauseAtCueEnd:
+      case VideoTouchAction.toggleAbLoop:
+      case VideoTouchAction.previousChapter:
+      case VideoTouchAction.nextChapter:
+      case VideoTouchAction.toggleChapterList:
+      case VideoTouchAction.toggleSubtitleList:
+      case VideoTouchAction.searchSubtitleList:
+      case VideoTouchAction.toggleSubtitleBlur:
+      case VideoTouchAction.cycleSubtitleObscure:
+      case VideoTouchAction.toggleSubtitleHide:
+      case VideoTouchAction.cycleSecondarySubtitleObscure:
+      case VideoTouchAction.toggleSecondarySubtitleHide:
+      case VideoTouchAction.openSubtitleAlign:
+      case VideoTouchAction.subtitleDelayIncrease:
+      case VideoTouchAction.subtitleDelayDecrease:
+      case VideoTouchAction.alignSubtitleToPrev:
+      case VideoTouchAction.alignSubtitleToNext:
+      case VideoTouchAction.volumeUp:
+      case VideoTouchAction.volumeDown:
+      case VideoTouchAction.toggleMute:
+      case VideoTouchAction.toggleFullscreen:
+      case VideoTouchAction.toggleMiniWindow:
+      case VideoTouchAction.toggleMiniChrome:
+      case VideoTouchAction.screenshot:
+      case VideoTouchAction.screenshotSubtitled:
+      case VideoTouchAction.ocrFrame:
+      case VideoTouchAction.toggleShaderCompare:
+      case VideoTouchAction.toggleImmersiveLock:
+      case VideoTouchAction.toggleFavoriteSentence:
+      case VideoTouchAction.enterCaret:
+      case VideoTouchAction.openStatistics:
+      case VideoTouchAction.toggleStudyClock:
+      case VideoTouchAction.toggleEpisodeList:
+      case VideoTouchAction.previousEpisode:
+      case VideoTouchAction.nextEpisode:
+      case VideoTouchAction.openSubtitleTrack:
+      case VideoTouchAction.openAudioTrack:
+      case VideoTouchAction.openSettings:
+        final ShortcutAction? shortcut = action.shortcutAction;
+        if (shortcut == null) return;
+        videoActionCallbacks(
+          _buildVideoShortcutActions(controller),
+        )[shortcut]?.call();
+        return;
+    }
+  }
+
+  // ── Hold & Release sessions ───────────────────────────────────────────────
+
+  void _handleTouchHoldStart(
+    VideoPlayerController controller,
+    VideoTouchGesture gesture,
+    VideoTouchPoint localPos,
+  ) {
+    final bool osdEnabled =
+        _touchGestureConfig.value.settings.osdFeedbackEnabled;
+    switch (gesture.action) {
+      case VideoTouchAction.temporarySpeed:
+        if (_holdSpeedActive || _longPressPreviousSpeed != null) return;
+        _longPressPreviousSpeed = _playbackSpeed;
+        final double speed = gesture.holdSpeedParam;
+        _touchHoldBaseSpeed = speed;
+        _touchHoldModulatesSpeed = gesture.dragModulatesSpeedParam;
+        unawaited(_setSpeed(speed, persist: false, rebuild: false));
+        _longPressSpeedBadge.value = (
+          position: Offset(localPos.x, localPos.y),
+          speed: speed,
+        );
+        return;
+
+      case VideoTouchAction.temporaryMute:
+        if (controller.muted) return;
+        _touchHoldAppliedMute = true;
+        unawaited(
+          controller.toggleMute().then((_) {
+            if (mounted) _syncVolumeDisplay(0.0);
+          }),
+        );
+        if (osdEnabled) {
+          _showOsd(
+            t.shortcut_action_video_toggle_mute,
+            icon: FushiIcons.volumeOff,
+          );
+        }
+        return;
+
+      case VideoTouchAction.temporaryPause:
+        if (!controller.isPlaying) return;
+        _touchHoldAppliedPause = true;
+        unawaited(controller.pause());
+        if (osdEnabled) {
+          _showOsd(t.video_control_play_pause, icon: FushiIcons.pause);
+        }
+        return;
+
+      case VideoTouchAction.temporaryRevealSubtitle:
+        _subtitleRevealHandle.setMainHoldReveal(true);
+        return;
+
+      case VideoTouchAction.temporaryRevealSecondarySubtitle:
+        _subtitleRevealHandle.setSecondaryHoldReveal(true);
+        return;
+
+      default:
+        return;
+    }
+  }
+
+  void _handleTouchHoldMove(
+    VideoTouchGesture gesture,
+    double dxFromAnchor,
+    VideoTouchPoint localPos,
+  ) {
+    if (gesture.action != VideoTouchAction.temporarySpeed) return;
+    final double? base = _touchHoldBaseSpeed;
+    if (base == null) return;
+    final double targetSpeed = _touchHoldModulatesSpeed
+        ? VideoTouchGestureEngine.modulatedHoldSpeedFor(base, dxFromAnchor)
+        : base;
+    _longPressSpeedBadge.value = (
+      position: Offset(localPos.x, localPos.y),
+      speed: targetSpeed,
+    );
+    if ((targetSpeed - _playbackSpeed).abs() < 0.001) return;
+    unawaited(_setSpeed(targetSpeed, persist: false, rebuild: false));
+  }
+
+  void _handleTouchHoldEnd(
+    VideoPlayerController controller,
+    VideoTouchGesture gesture, {
+    required bool cancelled,
+  }) {
+    switch (gesture.action) {
+      case VideoTouchAction.temporarySpeed:
+        if (_holdSpeedActive) {
+          _touchHoldBaseSpeed = null;
+          if (mounted) _longPressSpeedBadge.value = null;
+          return;
+        }
+        final double? previous = _longPressPreviousSpeed;
+        _longPressPreviousSpeed = null;
+        _touchHoldBaseSpeed = null;
+        if (mounted) _longPressSpeedBadge.value = null;
+        if (previous != null) {
+          unawaited(_setSpeed(previous, persist: false, rebuild: mounted));
+        }
+        return;
+
+      case VideoTouchAction.temporaryMute:
+        if (!_touchHoldAppliedMute) return;
+        _touchHoldAppliedMute = false;
+        if (controller.muted) {
+          unawaited(
+            controller.toggleMute().then((double next) {
+              if (mounted) _syncVolumeDisplay(next);
+            }),
+          );
+        }
+        return;
+
+      case VideoTouchAction.temporaryPause:
+        if (!_touchHoldAppliedPause) return;
+        _touchHoldAppliedPause = false;
+        if (!controller.isPlaying && (!_hasVisiblePopup || cancelled)) {
+          unawaited(controller.play());
+        }
+        return;
+
+      case VideoTouchAction.temporaryRevealSubtitle:
+        _subtitleRevealHandle.setMainHoldReveal(false);
+        return;
+
+      case VideoTouchAction.temporaryRevealSecondarySubtitle:
+        _subtitleRevealHandle.setSecondaryHoldReveal(false);
+        return;
+
+      default:
+        return;
+    }
+  }
+
+  // ── Continuous 2-axis sessions ────────────────────────────────────────────
+
+  VideoTouchContinuousSession? _createTouchContinuousSession(
+    VideoPlayerController controller,
+    VideoTouchContinuousStart start,
+  ) {
+    switch (start.action) {
+      case VideoTouchAction.scrubSeek:
+        final Object? rawSens = start.params[VideoTouchParamKeys.sensitivity];
+        final VideoSeekSensitivity sensitivity = rawSens is String
+            ? VideoSeekSensitivity.fromName(rawSens)
+            : _asbConfig.dragSeekSensitivity;
+        return _ScrubSeekContinuousSession(
+          controller: controller,
+          previewNotifier: _touchSeekPreviewDelta,
+          sensitivity: sensitivity,
+        );
+
+      case VideoTouchAction.adjustVolume:
+        final Object? rawSens = start.params[VideoTouchParamKeys.sensitivity];
+        final double multiplier = rawSens is num && rawSens.isFinite
+            ? rawSens.toDouble().clamp(0.2, 3.0)
+            : 1.0;
+        return _VolumeContinuousSession(
+          startVolume: _volumeDisplay.value,
+          maxVolume: _maxVideoVolume,
+          sensitivityPx:
+              _VideoFushiPageState._videoVerticalGestureSensitivity /
+              multiplier,
+          onApply: (double vol) {
+            if (!mounted) return;
+            _syncVolumeDisplay(vol);
+            _showVolumeOsd(vol);
+            unawaited(controller.setVolume(vol));
+          },
+          onCommit: (double vol) {
+            _playbackVolume = vol;
+            _queuePersistVideoVolume(vol);
+          },
+          onRevert: (double vol) {
+            if (mounted) _syncVolumeDisplay(vol);
+            unawaited(controller.setVolume(vol));
+          },
+        );
+
+      case VideoTouchAction.adjustBrightness:
+        if (!_brightness.canControl) return null;
+        final Object? rawSens = start.params[VideoTouchParamKeys.sensitivity];
+        final double multiplier = rawSens is num && rawSens.isFinite
+            ? rawSens.toDouble().clamp(0.2, 3.0)
+            : 1.0;
+        return _BrightnessContinuousSession(
+          brightnessController: _brightness,
+          startBrightness: _currentScreenBrightness ?? _enterBrightness ?? 0.5,
+          sensitivityPx:
+              _VideoFushiPageState._videoVerticalGestureSensitivity /
+              multiplier,
+          onChanged: (double level) {
+            _currentScreenBrightness = level;
+            if (mounted) _showBrightnessOsd(level * 100.0);
+            unawaited(_brightness.setBrightness(level));
+          },
+          onRevert: (double level) {
+            // Micro-care #2: revert to pre-drag brightness on cancel, reserving
+            // ScreenBrightnessController.restore() strictly for dispose().
+            _currentScreenBrightness = level;
+            unawaited(_brightness.setBrightness(level));
+          },
+        );
+
+      case VideoTouchAction.scrubSpeed:
+        final Object? rawSens = start.params[VideoTouchParamKeys.sensitivity];
+        final double multiplier = rawSens is num && rawSens.isFinite
+            ? rawSens.toDouble().clamp(0.2, 3.0)
+            : 1.0;
+        return _SpeedContinuousSession(
+          startSpeed: _playbackSpeed,
+          multiplier: multiplier,
+          onPreview: (Offset pos, double speed) {
+            if (mounted) {
+              _longPressSpeedBadge.value = (position: pos, speed: speed);
+            }
+            if ((speed - _playbackSpeed).abs() >= 0.001) {
+              unawaited(_setSpeed(speed, persist: false, rebuild: false));
+            }
+          },
+          onCommit: (double speed) {
+            if (mounted) _longPressSpeedBadge.value = null;
+            unawaited(_setSpeed(speed, persist: true, rebuild: mounted));
+          },
+          onRevert: (double speed) {
+            if (mounted) _longPressSpeedBadge.value = null;
+            unawaited(_setSpeed(speed, persist: false, rebuild: false));
+          },
+        );
+
+      case VideoTouchAction.swipeToLookup:
+        // Reserved 2-axis + velocity session wired end-to-end for Phase G4.
+        return const _ReservedNoOpContinuousSession();
+
+      default:
+        return null;
+    }
+  }
+}
+
+class _ScrubSeekContinuousSession implements VideoTouchContinuousSession {
+  _ScrubSeekContinuousSession({
+    required this.controller,
+    required this.previewNotifier,
+    required this.sensitivity,
+  });
+
+  final VideoPlayerController controller;
+  final ValueNotifier<Duration?> previewNotifier;
+  final VideoSeekSensitivity sensitivity;
+
+  int _baseMs = 0;
+  int _durationMs = 0;
+  Duration _lastDelta = Duration.zero;
+
+  @override
+  void onStart(VideoTouchContinuousStart event) {
+    _baseMs = controller.captureRelativeSeekBaseMs() ?? 0;
+    _durationMs = controller.durationMs ?? 0;
+    _lastDelta = Duration.zero;
+    previewNotifier.value = Duration.zero;
+  }
+
+  @override
+  void onUpdate(VideoTouchContinuousUpdate event) {
+    final Duration delta = VideoHorizontalSeekGesture.resolveDelta(
+      dragDx: event.cumulativePrimary,
+      surfaceWidth: event.surfaceSize.width,
+      duration: Duration(milliseconds: _durationMs),
+      position: Duration(milliseconds: _baseMs),
+      sensitivity: sensitivity,
+    );
+    _lastDelta = delta;
+    previewNotifier.value = delta;
+  }
+
+  @override
+  void onEnd(VideoTouchContinuousEnd event) {
+    if (_lastDelta != Duration.zero && _durationMs > 0) {
+      final int targetMs = (_baseMs + _lastDelta.inMilliseconds).clamp(
+        0,
+        _durationMs,
+      );
+      controller.notifyExternalSeek(targetMs);
+      final Future<void> seek = controller.seekMs(targetMs);
+      controller.noteExternalSeekDispatched(seek);
+    }
+    previewNotifier.value = null;
+  }
+
+  @override
+  void onCancel() {
+    _lastDelta = Duration.zero;
+    previewNotifier.value = null;
+  }
+}
+
+class _VolumeContinuousSession implements VideoTouchContinuousSession {
+  _VolumeContinuousSession({
+    required this.startVolume,
+    required this.maxVolume,
+    required this.sensitivityPx,
+    required this.onApply,
+    required this.onCommit,
+    required this.onRevert,
+  });
+
+  final double startVolume;
+  final double maxVolume;
+  final double sensitivityPx;
+  final ValueChanged<double> onApply;
+  final ValueChanged<double> onCommit;
+  final ValueChanged<double> onRevert;
+
+  VideoTouchAxis _axis = VideoTouchAxis.vertical;
+  late double _lastVolume = startVolume;
+
+  @override
+  void onStart(VideoTouchContinuousStart event) {
+    _axis = event.axis;
+    _lastVolume = startVolume;
+  }
+
+  @override
+  void onUpdate(VideoTouchContinuousUpdate event) {
+    final double sign = _axis == VideoTouchAxis.vertical ? -1.0 : 1.0;
+    final double next =
+        (startVolume +
+                sign * (event.cumulativePrimary / sensitivityPx) * maxVolume)
+            .clamp(0.0, maxVolume)
+            .toDouble();
+    _lastVolume = next;
+    onApply(next);
+  }
+
+  @override
+  void onEnd(VideoTouchContinuousEnd event) {
+    onCommit(_lastVolume);
+  }
+
+  @override
+  void onCancel() {
+    onRevert(startVolume);
+  }
+}
+
+class _BrightnessContinuousSession implements VideoTouchContinuousSession {
+  _BrightnessContinuousSession({
+    required this.brightnessController,
+    required this.startBrightness,
+    required this.sensitivityPx,
+    required this.onChanged,
+    required this.onRevert,
+  });
+
+  final ScreenBrightnessController brightnessController;
+  final double startBrightness;
+  final double sensitivityPx;
+  final ValueChanged<double> onChanged;
+  final ValueChanged<double> onRevert;
+
+  VideoTouchAxis _axis = VideoTouchAxis.vertical;
+
+  @override
+  void onStart(VideoTouchContinuousStart event) {
+    _axis = event.axis;
+  }
+
+  @override
+  void onUpdate(VideoTouchContinuousUpdate event) {
+    if (!brightnessController.canControl) return;
+    final double sign = _axis == VideoTouchAxis.vertical ? -1.0 : 1.0;
+    final double next =
+        (startBrightness + sign * (event.cumulativePrimary / sensitivityPx))
+            .clamp(0.0, 1.0)
+            .toDouble();
+    onChanged(next);
+  }
+
+  @override
+  void onEnd(VideoTouchContinuousEnd event) {}
+
+  @override
+  void onCancel() {
+    if (!brightnessController.canControl) return;
+    onRevert(startBrightness);
+  }
+}
+
+class _SpeedContinuousSession implements VideoTouchContinuousSession {
+  _SpeedContinuousSession({
+    required this.startSpeed,
+    required this.multiplier,
+    required this.onPreview,
+    required this.onCommit,
+    required this.onRevert,
+  });
+
+  final double startSpeed;
+  final double multiplier;
+  final void Function(Offset pos, double speed) onPreview;
+  final ValueChanged<double> onCommit;
+  final ValueChanged<double> onRevert;
+
+  VideoTouchAxis _axis = VideoTouchAxis.horizontal;
+  late double _lastSpeed = startSpeed;
+
+  @override
+  void onStart(VideoTouchContinuousStart event) {
+    _axis = event.axis;
+    _lastSpeed = startSpeed;
+    onPreview(Offset(event.localPos.x, event.localPos.y), startSpeed);
+  }
+
+  @override
+  void onUpdate(VideoTouchContinuousUpdate event) {
+    final double sign = _axis == VideoTouchAxis.vertical ? -1.0 : 1.0;
+    final double next = VideoTouchGestureEngine.modulatedHoldSpeedFor(
+      startSpeed,
+      sign * event.cumulativePrimary * multiplier,
+    );
+    _lastSpeed = next;
+    onPreview(Offset(event.localPos.x, event.localPos.y), next);
+  }
+
+  @override
+  void onEnd(VideoTouchContinuousEnd event) {
+    onCommit(_lastSpeed);
+  }
+
+  @override
+  void onCancel() {
+    onRevert(startSpeed);
+  }
+}
+
+class _ReservedNoOpContinuousSession implements VideoTouchContinuousSession {
+  const _ReservedNoOpContinuousSession();
+
+  @override
+  void onStart(VideoTouchContinuousStart event) {}
+
+  @override
+  void onUpdate(VideoTouchContinuousUpdate event) {}
+
+  @override
+  void onEnd(VideoTouchContinuousEnd event) {}
+
+  @override
+  void onCancel() {}
+}
