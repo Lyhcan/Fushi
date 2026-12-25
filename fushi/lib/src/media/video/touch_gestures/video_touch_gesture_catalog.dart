@@ -140,6 +140,94 @@ enum VideoTouchSwitchProfileMode {
       wire == specific.wire ? specific : cycle;
 }
 
+/// Initial word selection mode for Phase G4 Swipe-to-Lookup.
+enum VideoSwipeLookupStartMode {
+  directional('directional'),
+  firstWord('first_word');
+
+  const VideoSwipeLookupStartMode(this.wire);
+
+  final String wire;
+
+  static VideoSwipeLookupStartMode fromWire(String? wire) =>
+      wire == firstWord.wire ? firstWord : directional;
+}
+
+/// Velocity-adaptive acceleration curve for Phase G4 Swipe-to-Lookup.
+enum VideoSwipeLookupSpeedCurve {
+  linear('linear', 1.0),
+  balanced('balanced', 2.4),
+  expressive('expressive', 3.5);
+
+  const VideoSwipeLookupSpeedCurve(this.wire, this.maxGain);
+
+  final String wire;
+  final double maxGain;
+
+  static VideoSwipeLookupSpeedCurve fromWire(String? wire) => switch (wire) {
+    'linear' => linear,
+    'expressive' => expressive,
+    _ => balanced,
+  };
+}
+
+/// Visual highlight style rendered during Phase G4 Swipe-to-Lookup.
+enum VideoSwipeLookupHighlightStyle {
+  pill('pill'),
+  underline('underline'),
+  outline('outline'),
+  textColor('text_color');
+
+  const VideoSwipeLookupHighlightStyle(this.wire);
+
+  final String wire;
+
+  static VideoSwipeLookupHighlightStyle fromWire(String? wire) =>
+      switch (wire) {
+        'underline' => underline,
+        'outline' => outline,
+        'text_color' => textColor,
+        _ => pill,
+      };
+}
+
+/// Curated high-contrast highlight colors for Phase G4 Swipe-to-Lookup.
+enum VideoSwipeLookupHighlightColor {
+  amber('amber'),
+  accent('accent'),
+  cyan('cyan'),
+  lime('lime'),
+  magenta('magenta'),
+  white('white');
+
+  const VideoSwipeLookupHighlightColor(this.wire);
+
+  final String wire;
+
+  static VideoSwipeLookupHighlightColor fromWire(String? wire) =>
+      switch (wire) {
+        'accent' => accent,
+        'cyan' => cyan,
+        'lime' => lime,
+        'magenta' => magenta,
+        'white' => white,
+        _ => amber,
+      };
+}
+
+/// Behavior when pushing past the first/last word of a subtitle cue.
+enum VideoSwipeLookupEdgeNavigationMode {
+  peek('peek'),
+  seek('seek');
+
+  const VideoSwipeLookupEdgeNavigationMode(this.wire);
+
+  final String wire;
+
+  static VideoSwipeLookupEdgeNavigationMode fromWire(String? wire) =>
+      wire == seek.wire ? seek : peek;
+}
+
 /// Standard extensible parameter keys stored in `VideoTouchGesture.params`.
 abstract final class VideoTouchParamKeys {
   static const String seconds = 'seconds';
@@ -150,11 +238,24 @@ abstract final class VideoTouchParamKeys {
   static const String mode = 'mode';
   static const String targetProfileId = 'targetProfileId';
 
-  // Reserved for G4 Swipe-to-Lookup integration.
+  // Phase G4 Swipe-to-Lookup parameters.
   static const String autoPauseOnStart = 'autoPauseOnStart';
   static const String resumeOnRelease = 'resumeOnRelease';
   static const String dismissOnRelease = 'dismissOnRelease';
   static const String wordStepPixels = 'wordStepPixels';
+  static const String startMode = 'startMode';
+  static const String speedCurve = 'speedCurve';
+  static const String edgeNavigation = 'edgeNavigation';
+  static const String edgeNavigationMode = 'edgeNavigationMode';
+  static const String edgeResistanceDp = 'edgeResistanceDp';
+  static const String cancelThresholdDp = 'cancelThresholdDp';
+  static const String highlightStyle = 'highlightStyle';
+  static const String highlightColor = 'highlightColor';
+  static const String showPeekOffsetBadge = 'showPeekOffsetBadge';
+  static const String showEdgeIndicator = 'showEdgeIndicator';
+  static const String showCancelPill = 'showCancelPill';
+  static const String hapticOnWord = 'hapticOnWord';
+  static const String hapticOnEdgeAndCancel = 'hapticOnEdgeAndCancel';
 }
 
 /// Complete catalog of actions assignable to video touch gestures.
@@ -181,12 +282,11 @@ enum VideoTouchAction {
     VideoTouchActionCategory.continuous,
   ),
 
-  /// Reserved slot for Phase G4 (Swipe-to-Lookup).
+  /// Continuous 120 Hz Swipe-to-Lookup word scrubbing (Phase G4).
   swipeToLookup(
     'swipe_to_lookup',
     VideoTouchActionKind.continuous,
     VideoTouchActionCategory.lookup,
-    isReservedFutureAction: true,
   ),
 
   // ── Hold & Release actions ────────────────────────────────────────────────
@@ -644,7 +744,6 @@ enum VideoTouchAction {
     this.kind,
     this.category, {
     this.shortcutAction,
-    this.isReservedFutureAction = false,
   });
 
   final String wire;
@@ -654,9 +753,8 @@ enum VideoTouchAction {
   /// Matching [ShortcutAction] when backed by an existing player shortcut.
   final ShortcutAction? shortcutAction;
 
-  /// `true` for reserved placeholders wired in later phases (e.g. G4
-  /// [swipeToLookup]).
-  final bool isReservedFutureAction;
+  /// Retained getter for picker filters; `false` once Phase G4 shipped.
+  bool get isReservedFutureAction => false;
 
   static final Map<String, VideoTouchAction> _byWire =
       <String, VideoTouchAction>{

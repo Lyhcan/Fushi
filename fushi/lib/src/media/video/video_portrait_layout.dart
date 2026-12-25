@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
 import 'package:fushi/src/media/video/subtitle_transcript_text.dart';
 import 'package:fushi/src/media/video/video_orientation_policy.dart';
+import 'package:fushi/src/media/video/video_swipe_lookup_overlay_state.dart';
 import 'package:fushi/src/utils/adaptive/adaptive_widgets.dart';
 import 'package:fushi/src/utils/components/fushi_animated_size.dart';
 import 'package:fushi/src/utils/components/fushi_floating_toolbar.dart';
@@ -175,6 +176,7 @@ class VideoPortraitCurrentCue extends StatelessWidget {
     required this.onLookup,
     required this.onTapCue,
     required this.emptyHint,
+    this.swipeLookupListenable,
     this.fontFamily,
     this.fontSize = 22,
     super.key,
@@ -186,21 +188,57 @@ class VideoPortraitCurrentCue extends StatelessWidget {
   final void Function(AudioCue cue, int graphemeIndex, Rect anchor) onLookup;
   final void Function(AudioCue cue) onTapCue;
   final String emptyHint;
+
+  /// Phase G4: isolated 120 Hz Swipe-to-Lookup highlight & frozen-cue snapshot.
+  final ValueListenable<VideoSwipeLookupOverlayState?>? swipeLookupListenable;
   final String? fontFamily;
   final double fontSize;
 
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
+    final ValueListenable<VideoSwipeLookupOverlayState?>? swipe =
+        swipeLookupListenable;
+    final Listenable merged = swipe == null
+        ? listenable
+        : Listenable.merge(<Listenable>[listenable, swipe]);
     return ListenableBuilder(
-      listenable: listenable,
+      listenable: merged,
       builder: (BuildContext context, Widget? _) {
-        final AudioCue? cue = currentCue();
+        final VideoSwipeLookupOverlayState? swipeState = swipe?.value;
+        // Blindagem #3: keep the frozen snapshot visible even when
+        // autoPause == false and live playback cues change.
+        final AudioCue? cue = swipeState?.cue ?? currentCue();
         final String text = cue?.text.trim() ?? '';
         final AudioCue? shown = text.isEmpty ? null : cue;
         final Key contentKey = shown == null
             ? const ValueKey<String>('video-portrait-cue-empty')
             : ValueKey<String>('video-portrait-cue-${shown.startMs}');
+
+        VideoSwipeLookupHighlightSpec? swipeSpec;
+        Color accentColor = theme.colorScheme.primary;
+        if (swipeState != null && shown != null) {
+          final int leadingTrim =
+              shown.text.length - shown.text.trimLeft().length;
+          final int start = (swipeState.graphemeStart - leadingTrim).clamp(
+            0,
+            text.length,
+          );
+          final int count = (swipeState.graphemeEnd - swipeState.graphemeStart)
+              .clamp(0, 128);
+          accentColor = resolveVideoSwipeLookupHighlightColor(
+            swipeState.color,
+            theme.colorScheme,
+          );
+          swipeSpec = VideoSwipeLookupHighlightSpec(
+            start: start,
+            count: count,
+            style: swipeState.style,
+            color: accentColor,
+            dimmed: swipeState.isCancelling,
+          );
+        }
+
         final Widget content = shown == null
             ? Text(
                 emptyHint,
@@ -217,31 +255,110 @@ class VideoPortraitCurrentCue extends StatelessWidget {
                   color: theme.colorScheme.onSurface,
                   fontWeight: FontWeight.w500,
                 ),
+                swipeLookupHighlight: swipeSpec,
                 onLookup: (int index, Rect anchor) =>
                     onLookup(shown, index, anchor),
                 onBackgroundTap: () => onTapCue(shown),
               );
+        final bool allowPeekSlot =
+            swipeState != null && swipeState.showPeekOffsetBadge;
+        final bool showCancel =
+            swipeState != null &&
+            swipeState.showCancelPill &&
+            swipeState.isCancelling;
+        final bool showLeftEdge =
+            swipeState != null &&
+            swipeState.showEdgeIndicator &&
+            swipeState.edgeDirection < 0 &&
+            swipeState.edgeTension > 0.02;
+        final bool showRightEdge =
+            swipeState != null &&
+            swipeState.showEdgeIndicator &&
+            swipeState.edgeDirection > 0 &&
+            swipeState.edgeTension > 0.02;
         return Padding(
           key: const ValueKey<String>('video-portrait-current-cue'),
           padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
-          child: FushiAnimatedSize(
-            duration: fushiMotionDuration(context, FushiMotion.short),
-            curve: FushiMotion.standard,
-            alignment: Alignment.topCenter,
-            child: AnimatedSwitcher(
-              duration: fushiMotionDuration(context, FushiMotion.short),
-              switchInCurve: FushiMotion.enter,
-              switchOutCurve: FushiMotion.exit,
-              layoutBuilder: (Widget? current, List<Widget> previous) => Stack(
-                alignment: Alignment.topLeft,
-                children: <Widget>[...previous, if (current != null) current],
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              if (allowPeekSlot || showCancel)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      if (allowPeekSlot)
+                        VideoSwipeLookupPeekBadgeSlot(
+                          visible: swipeState.peekCueOffset != 0,
+                          offset: swipeState.peekCueOffset,
+                          accentColor: accentColor,
+                          padding: EdgeInsets.only(
+                            bottom: 6,
+                            right: showCancel ? 6 : 0,
+                          ),
+                        ),
+                      if (showCancel)
+                        const Padding(
+                          padding: EdgeInsets.only(bottom: 6),
+                          child: VideoSwipeLookupCancelPill(),
+                        ),
+                    ],
+                  ),
+                ),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: <Widget>[
+                  if (showLeftEdge)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: VideoSwipeLookupEdgeBadge(
+                        direction: -1,
+                        tension: swipeState.edgeTension,
+                        accentColor: accentColor,
+                      ),
+                    ),
+                  Expanded(
+                    child: FushiAnimatedSize(
+                      duration: fushiMotionDuration(context, FushiMotion.short),
+                      curve: FushiMotion.standard,
+                      alignment: Alignment.topCenter,
+                      child: AnimatedSwitcher(
+                        duration: fushiMotionDuration(
+                          context,
+                          FushiMotion.short,
+                        ),
+                        switchInCurve: FushiMotion.enter,
+                        switchOutCurve: FushiMotion.exit,
+                        layoutBuilder:
+                            (Widget? current, List<Widget> previous) => Stack(
+                              alignment: Alignment.topLeft,
+                              children: <Widget>[
+                                ...previous,
+                                if (current != null) current,
+                              ],
+                            ),
+                        child: Align(
+                          key: contentKey,
+                          alignment: Alignment.topLeft,
+                          child: content,
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (showRightEdge)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 6),
+                      child: VideoSwipeLookupEdgeBadge(
+                        direction: 1,
+                        tension: swipeState.edgeTension,
+                        accentColor: accentColor,
+                      ),
+                    ),
+                ],
               ),
-              child: Align(
-                key: contentKey,
-                alignment: Alignment.topLeft,
-                child: content,
-              ),
-            ),
+            ],
           ),
         );
       },

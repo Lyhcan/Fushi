@@ -43,6 +43,45 @@ void main() {
           expect(hold.action, VideoTouchAction.temporarySpeed);
           expect(hold.holdSpeedParam, 2.0);
           expect(hold.dragModulatesSpeedParam, isTrue);
+
+          final List<VideoTouchGesture> horiz = config.activeProfile
+              .gesturesFor(orientation)
+              .where(
+                (VideoTouchGesture g) =>
+                    g.trigger == VideoTouchTrigger.dragHorizontal,
+              )
+              .toList();
+          expect(horiz.length, 2);
+          expect(
+            horiz.any(
+              (VideoTouchGesture g) =>
+                  g.action == VideoTouchAction.scrubSeek &&
+                  g.area ==
+                      VideoTouchGestureArea.grid(
+                        rows: 2,
+                        cols: 1,
+                        cells: const <VideoTouchGridCell>[
+                          VideoTouchGridCell(0, 0),
+                        ],
+                      ),
+            ),
+            isTrue,
+          );
+          expect(
+            horiz.any(
+              (VideoTouchGesture g) =>
+                  g.action == VideoTouchAction.swipeToLookup &&
+                  g.area ==
+                      VideoTouchGestureArea.grid(
+                        rows: 2,
+                        cols: 1,
+                        cells: const <VideoTouchGridCell>[
+                          VideoTouchGridCell(1, 0),
+                        ],
+                      ),
+            ),
+            isTrue,
+          );
         }
       },
     );
@@ -182,7 +221,8 @@ void main() {
           land
               .singleWhere(
                 (VideoTouchGesture g) =>
-                    g.trigger == VideoTouchTrigger.dragHorizontal,
+                    g.trigger == VideoTouchTrigger.dragHorizontal &&
+                    g.action == VideoTouchAction.scrubSeek,
               )
               .dragSeekSensitivityParam,
           VideoSeekSensitivity.low,
@@ -214,7 +254,8 @@ void main() {
           vLand
               .singleWhere(
                 (VideoTouchGesture g) =>
-                    g.trigger == VideoTouchTrigger.dragHorizontal,
+                    g.trigger == VideoTouchTrigger.dragHorizontal &&
+                    g.action == VideoTouchAction.scrubSeek,
               )
               .dragSeekSensitivityParam,
           VideoSeekSensitivity.high,

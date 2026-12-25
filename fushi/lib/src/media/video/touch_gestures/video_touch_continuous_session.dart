@@ -55,6 +55,7 @@ class VideoTouchContinuousStart {
     required this.trigger,
     required this.axis,
     Map<String, Object?> params = const <String, Object?>{},
+    this.initialDeltaPrimary = 0.0,
     required this.localPos,
     required this.globalPos,
     required this.surfaceSize,
@@ -66,6 +67,7 @@ class VideoTouchContinuousStart {
   final VideoTouchTrigger trigger;
   final VideoTouchAxis axis;
   final Map<String, Object?> params;
+  final double initialDeltaPrimary;
   final VideoTouchPoint localPos;
   final VideoTouchPoint globalPos;
   final VideoTouchSize surfaceSize;

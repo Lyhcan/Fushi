@@ -530,6 +530,8 @@ import 'package:fushi/src/utils/derived_value_listenable.dart';
 import 'package:fushi_engine/ocr/manga_ocr_local_model.dart';
 import 'package:fushi/src/utils/components/fushi_staggered_entrance.dart';
 import 'package:fushi/src/media/video/video_subtitle_obscure_mode.dart';
+import 'package:fushi/src/media/video/video_swipe_lookup_overlay_state.dart';
+import 'package:fushi/src/media/video/video_swipe_lookup_tokens.dart';
 import 'package:fushi/src/media/video/video_subtitle_overlay.dart';
 import 'package:fushi_engine/media/video/video_subtitle_source.dart';
 import 'package:fushi_engine/media/video/video_subtitle_inherit.dart';
@@ -2033,6 +2035,12 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
   /// Phase G2: isolated 120 Hz scrub-seek preview delta (zero page rebuilds).
   final ValueNotifier<Duration?> _touchSeekPreviewDelta =
       ValueNotifier<Duration?>(null);
+
+  /// Phase G4: isolated 120 Hz Swipe-to-Lookup highlight & frozen-cue snapshot
+  /// shared with `VideoSubtitleOverlay` and `VideoPortraitCurrentCue`.
+  final ValueNotifier<VideoSwipeLookupOverlayState?> _swipeLookupOverlay =
+      ValueNotifier<VideoSwipeLookupOverlayState?>(null);
+  final GlobalKey _portraitCurrentCueKey = GlobalKey();
 
   /// Phase G3: active full-screen visual area editor session inside the player.
   final ValueNotifier<_VideoTouchEditorSession?> _touchGestureEditorSession =
@@ -8766,6 +8774,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     _touchGestureEditorSession.dispose();
     _touchGestureConfig.dispose();
     _touchSeekPreviewDelta.dispose();
+    _swipeLookupOverlay.dispose();
     _controlsHeld.dispose();
     _videoControlsVisible.dispose();
     _videoJumpAutoHideOrNull?.dispose();

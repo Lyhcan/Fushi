@@ -449,6 +449,7 @@ void main() {
     expect(s.sessions, hasLength(1));
     final _RecordingContinuousSession session = s.sessions.single;
     expect(session.started?.action, VideoTouchAction.swipeToLookup);
+    expect(session.started?.initialDeltaPrimary, 20.0);
     expect(session.updates, hasLength(2));
     expect(session.updates.first.cumulativePrimary, 30.0);
     expect(session.updates.first.cumulativePerpendicular, 12.0);

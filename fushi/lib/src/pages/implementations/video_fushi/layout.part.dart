@@ -642,11 +642,6 @@ extension _VideoLayout on _VideoFushiPageState {
                             events: _doubleTapRipple,
                           ),
                         ),
-                        // Phase G2: unified 120 Hz touch gesture surface — above
-                        // AdaptiveVideoControls (controls/M3E seek bar) and below
-                        // mini-window chrome, VideoSubtitleOverlay (_GlyphPriorityHitTest),
-                        // OSDs, side rails, side panels, and dictionary popups.
-                        _buildTouchGestureSurface(controller),
                         // mini 档自绘 chrome：顶部拖动带 + 退出钮、居中大三键。
                         // 非 mini 档两者都返回 SizedBox.shrink()，零开销。
                         _buildMiniWindowTopChrome(),
@@ -724,6 +719,10 @@ extension _VideoLayout on _VideoFushiPageState {
                                       // 高亮同语义），弹窗栈全关即 null（派生值，不靠关栈路径复位）。
                                       lookupHighlight:
                                           _activeSubtitleLookupHighlight,
+                                      // Phase G4: 120 Hz Swipe-to-Lookup highlight &
+                                      // frozen-cue snapshot (zero page rebuilds).
+                                      swipeLookupListenable:
+                                          _swipeLookupOverlay,
                                       // 当前句已收藏时在字幕盒角标实心星（TODO-301）。读同一收藏缓存
                                       // [_favoritedVideoSentences]（[_isCueFavorited]）；收藏 / 取消收藏
                                       // 后 setState 触发本 builder 重建，标记即时更新。
@@ -840,6 +839,14 @@ extension _VideoLayout on _VideoFushiPageState {
                             ),
                           ),
                         ),
+                        // Phase G4 (Blindagem #1): unified 120 Hz touch gesture
+                        // surface sits ABOVE VideoSubtitleOverlay so drags starting
+                        // on subtitle glyphs reach Swipe-to-Lookup (>= 20 dp) while
+                        // direct taps (<= 18 dp) pass exclusively to M2's 3 ms
+                        // _SubtitleCharTapRecognizer; stays BELOW
+                        // VideoGraphicSubtitleOcrOverlay, OSDs, side panels, and
+                        // dictionary popups.
+                        _buildTouchGestureSurface(controller),
                         // 图形字幕的模糊 / 隐藏遮蔽（与文本字幕同一个三态开关与显形门；
                         // 非图形字幕零尺寸）。挂在 OCR 查词层之下，暂停时的可点字在上面。
                         Positioned.fill(

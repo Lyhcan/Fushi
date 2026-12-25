@@ -110,6 +110,8 @@ extension _VideoTouchGestures on _VideoFushiPageState {
               globalPosition: globalPosition,
               viewId: viewId,
             ),
+        hitsSubtitleGlyph: (Offset globalPosition) =>
+            _subtitleHitTester.hitTest(globalPosition) != null,
         subtitleRevealTapSeq: () => _subtitleRevealHandle.revealTapSeq,
         cancelSignal: _touchGestureCancelSignal,
         onDiscreteAction:
@@ -700,12 +702,131 @@ extension _VideoTouchGestures on _VideoFushiPageState {
         );
 
       case VideoTouchAction.swipeToLookup:
-        // Reserved 2-axis + velocity session wired end-to-end for Phase G4.
-        return const _ReservedNoOpContinuousSession();
+        return _createSwipeToLookupSession(controller, start);
 
       default:
         return null;
     }
+  }
+
+  VideoTouchContinuousSession? _createSwipeToLookupSession(
+    VideoPlayerController controller,
+    VideoTouchContinuousStart start,
+  ) {
+    if (!_immersiveAllowsLookup) return null;
+    final bool mainObscured =
+        appModel.videoSubtitleObscureMode != VideoSubtitleObscureMode.none;
+    if (mainObscured && !appModel.videoSubtitleObscureReveal) return null;
+
+    final bool usePrimary = controller.cues.isNotEmpty;
+    final List<AudioCue> stream = usePrimary
+        ? controller.cues
+        : controller.secondaryCues;
+    final VideoSwipeLookupSettings settings =
+        VideoSwipeLookupSettings.fromParams(start.params);
+    final bool osdEnabled =
+        _touchGestureConfig.value.settings.osdFeedbackEnabled;
+    if (stream.isEmpty) {
+      if (osdEnabled) {
+        _showOsd(
+          t.video_touch_swipe_lookup_no_subtitles,
+          icon: FushiIcons.subtitlesOff,
+        );
+      }
+      return null;
+    }
+
+    final List<SwipeLookupCueMeta> meta = <SwipeLookupCueMeta>[
+      for (final AudioCue cue in stream)
+        SwipeLookupCueMeta(
+          startMs: cue.startMs,
+          endMs: cue.endMs,
+          hasLookupableText: hasSwipeLookupableText(cue.text),
+        ),
+    ];
+    final int delayMs = usePrimary
+        ? controller.delayMs
+        : controller.effectiveSecondaryDelayMs;
+    final int effectivePosMs = effectiveSubtitlePositionMs(
+      controller.subtitleClockMs ?? controller.positionMs ?? 0,
+      delayMs,
+    );
+    final bool forward =
+        (settings.invertDirection
+            ? -start.initialDeltaPrimary
+            : start.initialDeltaPrimary) >=
+        0.0;
+    final int? initialCueIndex = resolveInitialSwipeLookupCueIndex(
+      cues: meta,
+      effectivePositionMs: effectivePosMs,
+      forward: forward,
+    );
+    if (initialCueIndex == null) {
+      if (osdEnabled) {
+        _showOsd(
+          t.video_touch_swipe_lookup_no_subtitles,
+          icon: FushiIcons.subtitlesOff,
+        );
+      }
+      return null;
+    }
+
+    final bool wasActiveAtPos =
+        meta[initialCueIndex].startMs <= effectivePosMs &&
+        effectivePosMs < meta[initialCueIndex].endMs;
+
+    return _SwipeToLookupContinuousSession(
+      controller: controller,
+      cues: stream,
+      cueMeta: meta,
+      usePrimaryStream: usePrimary,
+      initialCueIndex: initialCueIndex,
+      fromSilence: !wasActiveAtPos,
+      settings: settings,
+      overlayNotifier: _swipeLookupOverlay,
+      globalHapticEnabled: () =>
+          _touchGestureConfig.value.settings.hapticFeedbackEnabled,
+      onHoldReveal: mainObscured && appModel.videoSubtitleObscureReveal
+          ? (bool revealed) => _subtitleRevealHandle.setMainHoldReveal(revealed)
+          : null,
+      resolveWordAnchorRect: (AudioCue cue, SwipeLookupToken token) {
+        final Rect? overlayRect = _subtitleHitTester.wordAnchorRectFor(
+          cue: cue,
+          sentence: cue.text,
+          graphemeStart: token.graphemeStart,
+          graphemeEnd: token.graphemeEnd,
+        );
+        if (overlayRect != null && !overlayRect.isEmpty) return overlayRect;
+        final BuildContext? portraitCtx = _portraitCurrentCueKey.currentContext;
+        if (portraitCtx != null && portraitCtx.mounted) {
+          final RenderObject? ro = portraitCtx.findRenderObject();
+          if (ro is RenderBox && ro.hasSize && ro.attached) {
+            return ro.localToGlobal(Offset.zero) & ro.size;
+          }
+        }
+        return null;
+      },
+      onCommitLookup:
+          ({
+            required AudioCue cue,
+            required SwipeLookupToken token,
+            required Rect anchorRect,
+            required bool pausedBySession,
+          }) {
+            if (!mounted) return;
+            if (pausedBySession && !lookupOwnerRouteCovered) {
+              _pausedForLookup = true;
+            }
+            unawaited(
+              _handleSubtitleLookupTap(
+                cue.text,
+                token.graphemeStart,
+                anchorRect,
+                cue,
+              ),
+            );
+          },
+    );
   }
 }
 
@@ -926,18 +1047,268 @@ class _VideoTouchEditorSession {
   final bool resumePlaybackOnExit;
 }
 
-class _ReservedNoOpContinuousSession implements VideoTouchContinuousSession {
-  const _ReservedNoOpContinuousSession();
+class _SwipeToLookupContinuousSession implements VideoTouchContinuousSession {
+  _SwipeToLookupContinuousSession({
+    required this.controller,
+    required this.cues,
+    required this.cueMeta,
+    required this.usePrimaryStream,
+    required this.initialCueIndex,
+    required this.fromSilence,
+    required this.settings,
+    required this.overlayNotifier,
+    required this.globalHapticEnabled,
+    required this.onHoldReveal,
+    required this.resolveWordAnchorRect,
+    required this.onCommitLookup,
+  }) : _physics = VideoSwipeLookupPhysics(settings: settings),
+       _snapshotCueIndex = initialCueIndex;
+
+  final VideoPlayerController controller;
+  final List<AudioCue> cues;
+  final List<SwipeLookupCueMeta> cueMeta;
+  final bool usePrimaryStream;
+  final int initialCueIndex;
+  final bool fromSilence;
+  final VideoSwipeLookupSettings settings;
+  final ValueNotifier<VideoSwipeLookupOverlayState?> overlayNotifier;
+  final bool Function() globalHapticEnabled;
+  final ValueChanged<bool>? onHoldReveal;
+  final Rect? Function(AudioCue cue, SwipeLookupToken token)
+  resolveWordAnchorRect;
+  final void Function({
+    required AudioCue cue,
+    required SwipeLookupToken token,
+    required Rect anchorRect,
+    required bool pausedBySession,
+  })
+  onCommitLookup;
+
+  final VideoSwipeLookupPhysics _physics;
+  int _snapshotCueIndex;
+  int _peekCueOffset = 0;
+  List<SwipeLookupToken> _tokens = const <SwipeLookupToken>[];
+  bool _pausedBySession = false;
+  bool _revealedForSession = false;
+  bool _active = false;
+  bool _currentFromSilence = false;
+
+  void _emitState({
+    bool isCancelling = false,
+    double cancelProgress = 0.0,
+    int edgeDirection = 0,
+    double edgeTension = 0.0,
+  }) {
+    if (_tokens.isEmpty ||
+        _snapshotCueIndex < 0 ||
+        _snapshotCueIndex >= cues.length) {
+      return;
+    }
+    final int idx = _physics.currentIndex.clamp(0, _tokens.length - 1);
+    final SwipeLookupToken token = _tokens[idx];
+    overlayNotifier.value = VideoSwipeLookupOverlayState(
+      cue: cues[_snapshotCueIndex],
+      sentence: cues[_snapshotCueIndex].text,
+      graphemeStart: token.graphemeStart,
+      graphemeEnd: token.graphemeEnd,
+      tokenIndex: idx,
+      tokenCount: _tokens.length,
+      style: settings.highlightStyle,
+      color: settings.highlightColor,
+      isCancelling: isCancelling,
+      cancelProgress: cancelProgress,
+      edgeDirection: edgeDirection,
+      edgeTension: edgeTension,
+      fromSilence: _currentFromSilence,
+      peekCueOffset: _peekCueOffset,
+      showPeekOffsetBadge: settings.showPeekOffsetBadge,
+      showEdgeIndicator: settings.showEdgeIndicator,
+      showCancelPill: settings.showCancelPill,
+    );
+  }
+
+  void _hapticWord() {
+    if (!isMobilePlatform || !globalHapticEnabled() || !settings.hapticOnWord) {
+      return;
+    }
+    unawaited(HapticFeedback.selectionClick());
+  }
+
+  void _hapticEdge() {
+    if (!isMobilePlatform ||
+        !globalHapticEnabled() ||
+        !settings.hapticOnEdgeAndCancel) {
+      return;
+    }
+    unawaited(HapticFeedback.mediumImpact());
+  }
+
+  void _hapticCancel({required bool entered}) {
+    if (!isMobilePlatform ||
+        !globalHapticEnabled() ||
+        !settings.hapticOnEdgeAndCancel) {
+      return;
+    }
+    unawaited(
+      entered ? HapticFeedback.lightImpact() : HapticFeedback.selectionClick(),
+    );
+  }
+
+  void _cleanupOverlayAndReveal() {
+    overlayNotifier.value = null;
+    if (_revealedForSession) {
+      _revealedForSession = false;
+      onHoldReveal?.call(false);
+    }
+  }
 
   @override
-  void onStart(VideoTouchContinuousStart event) {}
+  void onStart(VideoTouchContinuousStart event) {
+    _currentFromSilence = fromSilence;
+    _peekCueOffset = 0;
+    _tokens = buildSwipeLookupTokens(cues[_snapshotCueIndex].text);
+    if (_tokens.isEmpty) {
+      _active = false;
+      return;
+    }
+    _active = true;
+    if (settings.autoPauseOnStart && controller.isPlaying) {
+      _pausedBySession = true;
+      unawaited(controller.pause());
+    }
+    if (onHoldReveal != null) {
+      _revealedForSession = true;
+      onHoldReveal!(true);
+    }
+    _physics.start(
+      tokenCount: _tokens.length,
+      initialDeltaPrimary: event.initialDeltaPrimary,
+      timestamp: event.timestamp,
+    );
+    _emitState();
+    _hapticWord();
+  }
 
   @override
-  void onUpdate(VideoTouchContinuousUpdate event) {}
+  void onUpdate(VideoTouchContinuousUpdate event) {
+    if (!_active || _tokens.isEmpty) return;
+
+    // Blindagem #2: neighbor availability is ALWAYS resolved from the frozen
+    // snapshotCueIndex, never from live playback position.
+    final int? prevCueIdx = prevLookupableCueIndex(cueMeta, _snapshotCueIndex);
+    final int? nextCueIdx = nextLookupableCueIndex(cueMeta, _snapshotCueIndex);
+
+    final VideoSwipeLookupStepResult step = _physics.update(
+      deltaPrimary: event.deltaPrimary,
+      velocityPrimary: event.velocityPrimary,
+      cumulativePerpendicular: event.cumulativePerpendicular,
+      timestamp: event.timestamp,
+      hasPrevCue: prevCueIdx != null,
+      hasNextCue: nextCueIdx != null,
+    );
+
+    if (step.cancelEntered) {
+      _hapticCancel(entered: true);
+    } else if (step.cancelExited) {
+      _hapticCancel(entered: false);
+    }
+
+    final SwipeLookupEdgeTransition? transition =
+        resolveSwipeLookupEdgeTransition(
+          cues: cueMeta,
+          snapshotIndex: _snapshotCueIndex,
+          edgeJumpDirection: step.edgeJumpDirection,
+          edgeNavigationMode: settings.edgeNavigationMode,
+          usePrimaryStream: usePrimaryStream,
+        );
+    if (transition != null) {
+      final List<SwipeLookupToken> nextTokens = buildSwipeLookupTokens(
+        cues[transition.targetCueIndex].text,
+      );
+      if (nextTokens.isNotEmpty) {
+        _snapshotCueIndex = transition.targetCueIndex;
+        _tokens = nextTokens;
+        _currentFromSilence = false;
+        _physics.onCueSwitched(
+          newTokenCount: nextTokens.length,
+          enterFromEnd: transition.enterFromEnd,
+        );
+        // Seek only when edge navigation mode is `seek` on the primary stream.
+        // In `peek` mode (or secondary-stream fallback), switch ONLY the frozen
+        // snapshot and track the relative peek offset without seeking the video.
+        if (transition.shouldSkipToCue) {
+          _peekCueOffset = 0;
+          unawaited(controller.skipToCue(cues[transition.targetCueIndex]));
+        } else {
+          _peekCueOffset = _snapshotCueIndex == initialCueIndex
+              ? 0
+              : _peekCueOffset + step.edgeJumpDirection;
+        }
+        _hapticEdge();
+        _emitState(
+          isCancelling: step.isCancelling,
+          cancelProgress: step.cancelProgress,
+        );
+        return;
+      }
+    }
+
+    if (step.wordChanged) {
+      _hapticWord();
+    }
+    _emitState(
+      isCancelling: step.isCancelling,
+      cancelProgress: step.cancelProgress,
+      edgeDirection: step.edgeDirection,
+      edgeTension: step.edgeTension,
+    );
+  }
 
   @override
-  void onEnd(VideoTouchContinuousEnd event) {}
+  void onEnd(VideoTouchContinuousEnd event) {
+    if (!_active) {
+      _cleanupOverlayAndReveal();
+      return;
+    }
+    _active = false;
+    final bool cancelled = _physics.isCancelling || _tokens.isEmpty;
+    if (cancelled) {
+      _cleanupOverlayAndReveal();
+      if (_pausedBySession) {
+        _pausedBySession = false;
+        unawaited(controller.resumePlayback());
+      }
+      return;
+    }
+
+    final AudioCue cue = cues[_snapshotCueIndex];
+    final SwipeLookupToken token =
+        _tokens[_physics.currentIndex.clamp(0, _tokens.length - 1)];
+    final Rect anchorRect =
+        resolveWordAnchorRect(cue, token) ??
+        Rect.fromCenter(
+          center: Offset(event.globalPos.x, event.globalPos.y),
+          width: 24,
+          height: 24,
+        );
+    final bool pausedBySession = _pausedBySession;
+    _pausedBySession = false;
+    _cleanupOverlayAndReveal();
+    onCommitLookup(
+      cue: cue,
+      token: token,
+      anchorRect: anchorRect,
+      pausedBySession: pausedBySession,
+    );
+  }
 
   @override
-  void onCancel() {}
+  void onCancel() {
+    _active = false;
+    _cleanupOverlayAndReveal();
+    if (_pausedBySession) {
+      _pausedBySession = false;
+      unawaited(controller.resumePlayback());
+    }
+  }
 }

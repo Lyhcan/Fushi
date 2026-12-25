@@ -206,16 +206,33 @@ abstract final class VideoTouchGesturePresets {
       ),
     );
 
-    // 4. Horizontal drag anywhere -> scrub seek.
+    // 4. Horizontal drag (Proposal A): top half -> scrub seek, bottom half ->
+    //    Swipe-to-Lookup (1:1 left-right reading axis, zero red conflicts).
     gestures.add(
       VideoTouchGesture(
         id: '${prefix}_drag_seek',
         trigger: VideoTouchTrigger.dragHorizontal,
         action: VideoTouchAction.scrubSeek,
-        area: VideoTouchGestureArea.fullScreen,
+        area: VideoTouchGestureArea.grid(
+          rows: 2,
+          cols: 1,
+          cells: const <VideoTouchGridCell>[VideoTouchGridCell(0, 0)],
+        ),
         params: <String, Object?>{
           VideoTouchParamKeys.sensitivity: asb.dragSeekSensitivity.name,
         },
+      ),
+    );
+    gestures.add(
+      VideoTouchGesture(
+        id: '${prefix}_drag_swipe_lookup',
+        trigger: VideoTouchTrigger.dragHorizontal,
+        action: VideoTouchAction.swipeToLookup,
+        area: VideoTouchGestureArea.grid(
+          rows: 2,
+          cols: 1,
+          cells: const <VideoTouchGridCell>[VideoTouchGridCell(1, 0)],
+        ),
       ),
     );
 

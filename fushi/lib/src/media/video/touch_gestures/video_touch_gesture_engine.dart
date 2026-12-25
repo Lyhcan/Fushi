@@ -164,6 +164,7 @@ class VideoTouchGestureEngine {
 
   static const double kMinSystemEdgeGuardDp = 16.0;
   static const double kTapSlopDp = 18.0;
+  static const double kGlyphDragSlopDp = kTapSlopDp + 2.0;
   static const double kMultiTapSlopDp = 48.0;
   static const double kHoldDragSpeedPerPixel = 1.0 / 200.0;
   static const double _kVelocitySmoothing = 0.35;
@@ -195,6 +196,7 @@ class VideoTouchGestureEngine {
   double _downNx = 0.0;
   double _downNy = 0.0;
   bool _startedInSystemEdge = false;
+  bool _downStartedOnSubtitleGlyph = false;
   int _downRevealTapSeq = 0;
   bool _downControlsVisible = false;
   VideoTouchImmersiveState _downImmersiveState =
@@ -248,6 +250,7 @@ class VideoTouchGestureEngine {
     required Duration timestamp,
     required bool isSyntheticPointer,
     required bool hitsChrome,
+    bool startedOnSubtitleGlyph = false,
   }) {
     // 1. Virtual cursor (GameSir X5) synthetic pointer handling.
     if (isSyntheticPointer) {
@@ -286,6 +289,7 @@ class VideoTouchGestureEngine {
     _downRevealTapSeq = host.subtitleRevealTapSeq;
     _downControlsVisible = host.controlsVisible;
     _downImmersiveState = host.immersiveState;
+    _downStartedOnSubtitleGlyph = startedOnSubtitleGlyph;
     _startedInSystemEdge = _isInSystemEdge(
       globalPos: globalPos,
       viewportSize: viewportSize,
@@ -298,14 +302,21 @@ class VideoTouchGestureEngine {
       return;
     }
 
-    _holdCandidate = _findFirstHoldRule(_downNx, _downNy);
-    if (_holdCandidate != null) {
+    // Blindagem #1: when touching down on a subtitle glyph, do NOT arm hold
+    // timers so direct M2 tap lookup (<= 18 dp) stays untouched.
+    if (!_downStartedOnSubtitleGlyph) {
+      _holdCandidate = _findFirstHoldRule(_downNx, _downNy);
+      if (_holdCandidate != null) {
+        _cancelHoldTimer();
+        final int holdMs = host.config.settings.longPressDurationMs;
+        _holdTimer = _scheduleTimer(
+          Duration(milliseconds: holdMs),
+          _onHoldTimerFired,
+        );
+      }
+    } else {
+      _holdCandidate = null;
       _cancelHoldTimer();
-      final int holdMs = host.config.settings.longPressDurationMs;
-      _holdTimer = _scheduleTimer(
-        Duration(milliseconds: holdMs),
-        _onHoldTimerFired,
-      );
     }
     _phase = _EnginePhase.downPending;
   }
@@ -421,7 +432,10 @@ class VideoTouchGestureEngine {
         final double dx = localPos.x - _downLocal.x;
         final double dy = localPos.y - _downLocal.y;
         final double dist = math.sqrt(dx * dx + dy * dy);
-        if (dist < host.config.settings.minDragDistanceDp) return;
+        final double requiredDragDp = _downStartedOnSubtitleGlyph
+            ? math.max(host.config.settings.minDragDistanceDp, kGlyphDragSlopDp)
+            : host.config.settings.minDragDistanceDp;
+        if (dist < requiredDragDp) return;
 
         _cancelHoldTimer();
         _cancelMultiTap();
@@ -445,6 +459,7 @@ class VideoTouchGestureEngine {
             trigger: continuousRule.trigger,
             axis: axis,
             params: continuousRule.params,
+            initialDeltaPrimary: axis == VideoTouchAxis.horizontal ? dx : dy,
             localPos: localPos,
             globalPos: globalPos,
             surfaceSize: activeSize,
@@ -588,7 +603,15 @@ class VideoTouchGestureEngine {
         return;
 
       case _EnginePhase.downPending:
+        final bool startedOnGlyph = _downStartedOnSubtitleGlyph;
+        _downStartedOnSubtitleGlyph = false;
         if (host.suspended) return;
+        // Blindagem #1: direct taps (<= 18 dp) on subtitle glyphs belong
+        // exclusively to _SubtitleCharTapRecognizer (3 ms M2 path).
+        if (startedOnGlyph) {
+          _cancelMultiTap();
+          return;
+        }
         if (host.subtitleRevealTapSeq != _downRevealTapSeq) {
           _cancelMultiTap();
           return;
@@ -622,6 +645,7 @@ class VideoTouchGestureEngine {
     _syntheticMoved = false;
     _activePointerId = null;
     _holdCandidate = null;
+    _downStartedOnSubtitleGlyph = false;
     _activeDragAxis = VideoTouchAxis.none;
 
     final _EnginePhase prevPhase = _phase;

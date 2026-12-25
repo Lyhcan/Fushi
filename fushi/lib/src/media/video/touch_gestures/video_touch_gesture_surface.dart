@@ -23,6 +23,7 @@ class VideoTouchGestureSurface extends StatefulWidget {
     required this.immersiveState,
     required this.isSyntheticPointer,
     required this.hitsChrome,
+    this.hitsSubtitleGlyph,
     required this.subtitleRevealTapSeq,
     required this.onDiscreteAction,
     required this.onControlsCommand,
@@ -45,6 +46,7 @@ class VideoTouchGestureSurface extends StatefulWidget {
   final VideoTouchImmersiveState Function() immersiveState;
   final bool Function(int pointerId) isSyntheticPointer;
   final bool Function(Offset globalPosition, int viewId) hitsChrome;
+  final bool Function(Offset globalPosition)? hitsSubtitleGlyph;
   final int Function() subtitleRevealTapSeq;
   final Listenable? cancelSignal;
 
@@ -153,6 +155,9 @@ class _VideoTouchGestureSurfaceState extends State<VideoTouchGestureSurface>
     if (!isTouchLikePointerKind(event.kind)) return;
     final bool synthetic = widget.isSyntheticPointer(event.pointer);
     final bool hitsChrome = widget.hitsChrome(event.position, event.viewId);
+    final bool onGlyph =
+        !hitsChrome &&
+        (widget.hitsSubtitleGlyph?.call(event.position) ?? false);
     final MediaQueryData mq = MediaQuery.of(context);
     final EdgeInsets sys = mq.systemGestureInsets;
     _engine.handlePointerDown(
@@ -170,6 +175,7 @@ class _VideoTouchGestureSurfaceState extends State<VideoTouchGestureSurface>
       timestamp: event.timeStamp,
       isSyntheticPointer: synthetic,
       hitsChrome: hitsChrome,
+      startedOnSubtitleGlyph: onGlyph,
     );
   }
 

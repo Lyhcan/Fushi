@@ -91,7 +91,7 @@ String videoTouchActionLabel(VideoTouchAction action) {
     VideoTouchAction.adjustBrightness => t.video_touch_action_adjust_brightness,
     VideoTouchAction.scrubSeek => t.video_touch_action_scrub_seek,
     VideoTouchAction.scrubSpeed => t.video_touch_action_scrub_speed,
-    VideoTouchAction.swipeToLookup => t.video_touch_action_none,
+    VideoTouchAction.swipeToLookup => t.video_touch_action_swipe_to_lookup,
     VideoTouchAction.temporarySpeed => t.video_touch_action_temp_speed,
     VideoTouchAction.temporaryMute => t.video_touch_action_temp_mute,
     VideoTouchAction.temporaryPause => t.video_touch_action_temp_pause,
@@ -114,9 +114,66 @@ String videoTouchActionLabel(VideoTouchAction action) {
   };
 }
 
+/// Localized label for a [VideoSwipeLookupStartMode].
+String videoSwipeLookupStartModeLabel(VideoSwipeLookupStartMode mode) =>
+    switch (mode) {
+      VideoSwipeLookupStartMode.directional =>
+        t.video_touch_param_swipe_start_directional,
+      VideoSwipeLookupStartMode.firstWord =>
+        t.video_touch_param_swipe_start_first,
+    };
+
+/// Localized label for a [VideoSwipeLookupSpeedCurve].
+String videoSwipeLookupSpeedCurveLabel(VideoSwipeLookupSpeedCurve curve) =>
+    switch (curve) {
+      VideoSwipeLookupSpeedCurve.linear =>
+        t.video_touch_param_swipe_curve_linear,
+      VideoSwipeLookupSpeedCurve.balanced =>
+        t.video_touch_param_swipe_curve_balanced,
+      VideoSwipeLookupSpeedCurve.expressive =>
+        t.video_touch_param_swipe_curve_expressive,
+    };
+
+/// Localized label for a [VideoSwipeLookupEdgeNavigationMode].
+String videoSwipeLookupEdgeNavigationModeLabel(
+  VideoSwipeLookupEdgeNavigationMode mode,
+) => switch (mode) {
+  VideoSwipeLookupEdgeNavigationMode.peek =>
+    t.video_touch_param_swipe_edge_mode_peek,
+  VideoSwipeLookupEdgeNavigationMode.seek =>
+    t.video_touch_param_swipe_edge_mode_seek,
+};
+
+/// Localized label for a [VideoSwipeLookupHighlightStyle].
+String videoSwipeLookupHighlightStyleLabel(
+  VideoSwipeLookupHighlightStyle style,
+) => switch (style) {
+  VideoSwipeLookupHighlightStyle.pill => t.video_touch_param_swipe_style_pill,
+  VideoSwipeLookupHighlightStyle.underline =>
+    t.video_touch_param_swipe_style_underline,
+  VideoSwipeLookupHighlightStyle.outline =>
+    t.video_touch_param_swipe_style_outline,
+  VideoSwipeLookupHighlightStyle.textColor =>
+    t.video_touch_param_swipe_style_color,
+};
+
+/// Localized label for a [VideoSwipeLookupHighlightColor].
+String videoSwipeLookupHighlightColorLabel(
+  VideoSwipeLookupHighlightColor color,
+) => switch (color) {
+  VideoSwipeLookupHighlightColor.amber => t.video_touch_param_swipe_color_amber,
+  VideoSwipeLookupHighlightColor.accent =>
+    t.video_touch_param_swipe_color_accent,
+  VideoSwipeLookupHighlightColor.cyan => t.video_touch_param_swipe_color_cyan,
+  VideoSwipeLookupHighlightColor.lime => t.video_touch_param_swipe_color_lime,
+  VideoSwipeLookupHighlightColor.magenta =>
+    t.video_touch_param_swipe_color_magenta,
+  VideoSwipeLookupHighlightColor.white => t.video_touch_param_swipe_color_white,
+};
+
 /// Returns all user-selectable actions compatible with [trigger].
 ///
-/// Strictly hides reserved future actions (e.g. Phase G4 `swipeToLookup`).
+/// Reserved future actions (if any) stay hidden from pickers.
 List<VideoTouchAction> videoTouchSelectableActionsFor(
   VideoTouchTrigger trigger,
 ) => <VideoTouchAction>[
@@ -172,6 +229,9 @@ String videoTouchGestureActionSummary(
         VideoSeekSensitivity.high => t.video_setting_drag_seek_sensitivity_high,
       };
       return '$base · $tier';
+    case VideoTouchAction.swipeToLookup:
+      return '$base · '
+          '${videoSwipeLookupHighlightStyleLabel(gesture.swipeLookupHighlightStyleParam)}';
     default:
       return base;
   }

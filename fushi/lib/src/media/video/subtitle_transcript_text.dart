@@ -5,6 +5,9 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:fushi/src/lookup/latin_word_lookup.dart';
 import 'package:fushi/src/lookup/lookup_edge_punctuation.dart';
+import 'package:fushi/src/media/video/touch_gestures/video_touch_gesture_catalog.dart'
+    show VideoSwipeLookupHighlightStyle;
+import 'package:fushi/src/media/video/video_swipe_lookup_overlay_state.dart';
 import 'package:fushi/src/utils/adaptive/adaptive_platform.dart';
 import 'package:fushi/src/utils/components/fushi_design_tokens.dart';
 import 'package:fushi/src/utils/components/glass/fushi_glass_controls.dart';
@@ -279,6 +282,7 @@ class SubtitleTranscriptText extends StatefulWidget {
     this.onBackgroundTap,
     this.keyboardLookup = false,
     this.lookupHighlight,
+    this.swipeLookupHighlight,
     this.caret,
     super.key,
   });
@@ -299,6 +303,10 @@ class SubtitleTranscriptText extends StatefulWidget {
   /// 正在查的词：在字形**之下**画主题色底色带（不改排版几何、不影响逐字命中）。
   /// null = 不高亮，组件树与之前完全一致。
   final SubtitleTranscriptHighlightRange? lookupHighlight;
+
+  /// Phase G4: Swipe-to-Lookup word highlight painted with the exact configured
+  /// style & color (used by Portrait study mode `VideoPortraitCurrentCue`).
+  final VideoSwipeLookupHighlightSpec? swipeLookupHighlight;
 
   /// Grapheme cursor driven by the owner (e.g. a game controller's lookup
   /// mode); null keeps the widget's own keyboard cursor.
@@ -526,6 +534,42 @@ class _SubtitleTranscriptTextState extends State<SubtitleTranscriptText> {
     required double maxWidth,
     required Widget child,
   }) {
+    final VideoSwipeLookupHighlightSpec? swipe = widget.swipeLookupHighlight;
+    if (swipe != null && swipe.count > 0) {
+      final SubtitleTranscriptHighlightRange? swipeRange =
+          subtitleTranscriptHighlightUtf16Range(widget.text, (
+            start: swipe.start,
+            count: swipe.count,
+          ));
+      if (swipeRange != null) {
+        return CustomPaint(
+          key: const ValueKey<String>(
+            'subtitle-transcript-swipe-lookup-highlight',
+          ),
+          painter: _SubtitleSwipeLookupHighlightPainter(
+            textSpan: textSpan,
+            textDirection: textDirection,
+            textScaler: textScaler,
+            maxWidth: maxWidth,
+            start: swipeRange.start,
+            end: swipeRange.start + swipeRange.count,
+            spec: swipe,
+            layer: VideoSwipeLookupPaintLayer.backdrop,
+          ),
+          foregroundPainter: _SubtitleSwipeLookupHighlightPainter(
+            textSpan: textSpan,
+            textDirection: textDirection,
+            textScaler: textScaler,
+            maxWidth: maxWidth,
+            start: swipeRange.start,
+            end: swipeRange.start + swipeRange.count,
+            spec: swipe,
+            layer: VideoSwipeLookupPaintLayer.foreground,
+          ),
+          child: child,
+        );
+      }
+    }
     final SubtitleTranscriptHighlightRange? range =
         subtitleTranscriptHighlightUtf16Range(
           widget.text,
@@ -640,6 +684,97 @@ class _SubtitleTranscriptHighlightPainter extends CustomPainter {
       oldDelegate.start != start ||
       oldDelegate.end != end ||
       oldDelegate.color != color ||
+      oldDelegate.maxWidth != maxWidth ||
+      oldDelegate.textDirection != textDirection ||
+      oldDelegate.textScaler != textScaler ||
+      oldDelegate.textSpan != textSpan;
+}
+
+class _SubtitleSwipeLookupHighlightPainter extends CustomPainter {
+  _SubtitleSwipeLookupHighlightPainter({
+    required this.textSpan,
+    required this.textDirection,
+    required this.textScaler,
+    required this.maxWidth,
+    required this.start,
+    required this.end,
+    required this.spec,
+    required this.layer,
+  });
+
+  final InlineSpan textSpan;
+  final TextDirection textDirection;
+  final TextScaler textScaler;
+  final double maxWidth;
+  final int start;
+  final int end;
+  final VideoSwipeLookupHighlightSpec spec;
+  final VideoSwipeLookupPaintLayer layer;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final TextPainter painter = TextPainter(
+      text: textSpan,
+      textAlign: TextAlign.start,
+      textDirection: textDirection,
+      textScaler: textScaler,
+    );
+    try {
+      painter.layout(maxWidth: maxWidth);
+      final List<Rect> charRects = <Rect>[
+        for (final TextBox box in painter.getBoxesForSelection(
+          TextSelection(baseOffset: start, extentOffset: end),
+        ))
+          box.toRect(),
+      ];
+      final List<Rect> bands = groupSwipeLookupRectsByLine(charRects);
+      paintVideoSwipeLookupWordRects(
+        canvas: canvas,
+        lineRects: bands,
+        style: spec.style,
+        color: spec.color,
+        layer: layer,
+        dimmed: spec.dimmed,
+        bleedX: 3.0,
+        bleedY: 1.5,
+      );
+      if (layer == VideoSwipeLookupPaintLayer.foreground &&
+          spec.style == VideoSwipeLookupHighlightStyle.textColor &&
+          bands.isNotEmpty) {
+        final double dim = spec.dimmed ? 0.35 : 1.0;
+        final String full = textSpan.toPlainText(includeSemanticsLabels: false);
+        final int safeStart = start.clamp(0, full.length);
+        final int safeEnd = end.clamp(safeStart, full.length);
+        final String slice = full.substring(safeStart, safeEnd);
+        if (slice.isNotEmpty) {
+          final TextStyle baseStyle =
+              textSpan.style ?? const TextStyle(fontSize: 22);
+          final TextPainter tp = TextPainter(
+            text: TextSpan(
+              text: slice,
+              style: baseStyle.copyWith(
+                color: spec.color.withValues(alpha: dim),
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            textDirection: textDirection,
+            textScaler: textScaler,
+          )..layout(maxWidth: maxWidth);
+          tp.paint(canvas, bands.first.topLeft);
+          tp.dispose();
+        }
+      }
+    } finally {
+      painter.dispose();
+    }
+  }
+
+  @override
+  bool shouldRepaint(_SubtitleSwipeLookupHighlightPainter oldDelegate) =>
+      oldDelegate.start != start ||
+      oldDelegate.end != end ||
+      oldDelegate.spec != spec ||
+      oldDelegate.layer != layer ||
       oldDelegate.maxWidth != maxWidth ||
       oldDelegate.textDirection != textDirection ||
       oldDelegate.textScaler != textScaler ||

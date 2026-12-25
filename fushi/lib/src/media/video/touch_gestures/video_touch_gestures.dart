@@ -3,6 +3,7 @@
 /// 100% pure Dart — no Flutter, `dart:ui`, or `dart:io` dependencies.
 library;
 
+export 'video_swipe_lookup_physics.dart';
 export 'video_touch_continuous_session.dart';
 export 'video_touch_gesture_area.dart';
 export 'video_touch_gesture_catalog.dart';

@@ -23,7 +23,10 @@ import 'package:fushi/src/models/content_font_chain.dart';
 
 import 'package:fushi/src/media/video/ass_font_metrics.dart';
 import 'package:fushi/src/media/video/subtitle_pos_mapping.dart';
+import 'package:fushi/src/media/video/touch_gestures/video_touch_gesture_catalog.dart'
+    show VideoSwipeLookupHighlightStyle;
 import 'package:fushi/src/media/video/video_player_controller.dart';
+import 'package:fushi/src/media/video/video_swipe_lookup_overlay_state.dart';
 import 'package:fushi/src/media/video/video_subtitle_obscure_mode.dart';
 import 'package:fushi/src/media/video/video_subtitle_style.dart';
 import 'package:fushi/src/media/video/video_simultaneous_cues.dart'
@@ -80,18 +83,47 @@ class VideoSubtitleHitTester {
   SubtitleCharHit? Function(int entryIndex)? _entryHitImpl;
   List<Rect> Function()? _entryRectsImpl;
   int Function()? _caretAnchorImpl;
+  Rect? Function({
+    required AudioCue cue,
+    required String sentence,
+    required int graphemeStart,
+    required int graphemeEnd,
+  })?
+  _wordAnchorRectImpl;
 
   void bindCaretView({
     required int Function() entryCount,
     required SubtitleCharHit? Function(int entryIndex) hitAt,
     required List<Rect> Function() entryRects,
     required int Function() anchorEntry,
+    Rect? Function({
+      required AudioCue cue,
+      required String sentence,
+      required int graphemeStart,
+      required int graphemeEnd,
+    })?
+    wordAnchorRect,
   }) {
     _entryCountImpl = entryCount;
     _entryHitImpl = hitAt;
     _entryRectsImpl = entryRects;
     _caretAnchorImpl = anchorEntry;
+    _wordAnchorRectImpl = wordAnchorRect;
   }
+
+  /// Union global rectangle of `[graphemeStart, graphemeEnd)` for [cue] and
+  /// [sentence], used to anchor the dictionary popup on Swipe-to-Lookup release.
+  Rect? wordAnchorRectFor({
+    required AudioCue cue,
+    required String sentence,
+    required int graphemeStart,
+    required int graphemeEnd,
+  }) => _wordAnchorRectImpl?.call(
+    cue: cue,
+    sentence: sentence,
+    graphemeStart: graphemeStart,
+    graphemeEnd: graphemeEnd,
+  );
 
   /// 当前帧登记的字幕字符总数（主 + 副字幕活动集）。overlay 未绑定 / 无字幕时为 0。
   int caretEntryCount() => _entryCountImpl?.call() ?? 0;
@@ -619,6 +651,7 @@ class VideoSubtitleOverlay extends StatefulWidget {
     this.revealHandle,
     this.caretEntryIndex,
     this.lookupHighlight,
+    this.swipeLookupListenable,
     this.isCueFavorited,
     this.blurEnabled = false,
     this.subtitleHidden = false,
@@ -713,6 +746,11 @@ class VideoSubtitleOverlay extends StatefulWidget {
   /// 派生：栈空传 null，换词传新范围。命中区间内的非模糊字符套
   /// [SubtitleLookupHighlightBox] 底色（不改布局几何）。
   final SubtitleLookupHighlight? lookupHighlight;
+
+  /// Phase G4: isolated 120 Hz Swipe-to-Lookup highlight & frozen-cue snapshot.
+  /// Word index / edge tension / cancel updates repaint strictly inside this
+  /// overlay without rebuilding `VideoFushiPage`.
+  final ValueListenable<VideoSwipeLookupOverlayState?>? swipeLookupListenable;
 
   /// 当前字幕句是否已收藏（TODO-301 / BUG-264）。非 null 时，当前句已收藏会在字幕盒
   /// 起始处显示一枚实心星标记（与字幕列表行的收藏标记同语义）。null（测试 / 有声书等
@@ -1112,6 +1150,50 @@ class _VideoSubtitleOverlayState extends State<VideoSubtitleOverlay>
   /// 上一次重建时的字幕动画时钟签名（见 [_animationClockKey]）；ticker 只在它变了时重建。
   (int?, int, int)? _lastAnimationClockKey;
 
+  /// Phase G4: cue pinned while a Swipe-to-Lookup session is active (Blindagem #3:
+  /// stays rendered and highlighted even when `autoPause == false` and live
+  /// playback ticks advance to other cues). `setState` fires ONLY when cue
+  /// identity changes (start / edge jump / end), never on 120 Hz word moves.
+  AudioCue? _frozenSwipeCue;
+
+  /// Active cue's global bounds for positioning the cancel pill / edge badges.
+  final Map<AudioCue, BuildContext> _swipeCueContexts =
+      HashMap<AudioCue, BuildContext>.identity();
+
+  /// Last measured cue rect within this overlay during an active swipe session.
+  /// Prevents 1-frame fallback jumps while a newly-switched cue is first laid out.
+  Rect? _lastSwipeCueRect;
+
+  /// Locked vertical anchor for the top peek/cancel bar during an active session.
+  double? _lockedSwipeTopBarY;
+
+  /// Container size matching [_lastSwipeCueRect] / [_lockedSwipeTopBarY].
+  Size? _lastSwipeIndicatorContainer;
+
+  /// Cue currently awaiting a post-frame metric refresh (avoid duplicate callbacks).
+  AudioCue? _pendingSwipeMetricCue;
+  bool _swipeMetricSyncScheduled = false;
+
+  void _resetSwipeIndicatorGeometry() {
+    _lastSwipeCueRect = null;
+    _lockedSwipeTopBarY = null;
+    _lastSwipeIndicatorContainer = null;
+    _pendingSwipeMetricCue = null;
+  }
+
+  void _scheduleSwipeIndicatorMetricSync(AudioCue cue) {
+    if (_swipeMetricSyncScheduled || identical(_pendingSwipeMetricCue, cue)) {
+      return;
+    }
+    _pendingSwipeMetricCue = cue;
+    _swipeMetricSyncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _swipeMetricSyncScheduled = false;
+      if (!mounted || _frozenSwipeCue == null) return;
+      setState(() {});
+    });
+  }
+
   /// ASS 动画（`\fad` / `\move` / `\t` / 卡拉 OK）的全部时间输入：字幕时钟与主 / 副两条
   /// 流的生效调轴（[VideoPlayerController.effectivePositionMsForCue] 只读这三样）。
   (int?, int, int) _animationClockKey() {
@@ -1358,9 +1440,72 @@ class _VideoSubtitleOverlayState extends State<VideoSubtitleOverlay>
     onCharHover(e.sentence, e.graphemeIndex, _globalRectOf(e.context), e.cue);
   }
 
+  Rect? _wordAnchorRectFor({
+    required AudioCue cue,
+    required String sentence,
+    required int graphemeStart,
+    required int graphemeEnd,
+  }) {
+    Rect? union;
+    for (final _SubtitleCharEntry e in _charEntries) {
+      if (!identical(e.cue, cue) && e.cue.startMs != cue.startMs) continue;
+      if (e.sentence != sentence) continue;
+      if (e.graphemeIndex < graphemeStart || e.graphemeIndex >= graphemeEnd) {
+        continue;
+      }
+      final Rect r = _globalRectOf(e.context);
+      if (r == Rect.zero) continue;
+      union = union == null ? r : union.expandToInclude(r);
+    }
+    return union;
+  }
+
+  /// Collects local char rects relative to [paintBox] for the active
+  /// Swipe-to-Lookup word inside [cue]. Zero allocations when inactive.
+  List<({Rect rect, String char, TextStyle style})> _swipeWordGlyphsInBox({
+    required AudioCue cue,
+    required String sentence,
+    required int graphemeStart,
+    required int graphemeEnd,
+    required RenderBox paintBox,
+  }) {
+    final List<({Rect rect, String char, TextStyle style})> out =
+        <({Rect rect, String char, TextStyle style})>[];
+    for (final _SubtitleCharEntry e in _charEntries) {
+      if (!identical(e.cue, cue) || e.sentence != sentence) continue;
+      if (e.graphemeIndex < graphemeStart || e.graphemeIndex >= graphemeEnd) {
+        continue;
+      }
+      if (!e.context.mounted) continue;
+      final RenderObject? charRo = e.context.findRenderObject();
+      if (charRo is! RenderBox || !charRo.hasSize || !charRo.attached) continue;
+      final Offset topLeft = paintBox.globalToLocal(
+        charRo.localToGlobal(Offset.zero),
+      );
+      final Rect localRect = topLeft & charRo.size;
+      if (localRect.isEmpty) continue;
+      out.add((
+        rect: localRect,
+        char: e.char,
+        style: e.style ?? TextStyle(fontSize: widget.fontSize),
+      ));
+    }
+    return out;
+  }
+
+  void _onSwipeLookupChanged() {
+    final AudioCue? nextCue = widget.swipeLookupListenable?.value?.cue;
+    if (!identical(_frozenSwipeCue, nextCue)) {
+      _frozenSwipeCue = nextCue;
+      if (mounted) setState(() {});
+    }
+  }
+
   @override
   void initState() {
     super.initState();
+    _frozenSwipeCue = widget.swipeLookupListenable?.value?.cue;
+    widget.swipeLookupListenable?.addListener(_onSwipeLookupChanged);
     // BUG-897：字体表索引（内嵌字体注册 / 系统扫描完成）更新时，k=cell/em 缓存里可能
     // 还存着索引就绪前的 TextPainter 近似值——清缓存重算并重绘，使字号自动校正到真表值。
     AssFontCellIndex.instance.revision.addListener(_onFontMetricsRevision);
@@ -1381,6 +1526,7 @@ class _VideoSubtitleOverlayState extends State<VideoSubtitleOverlay>
 
   @override
   void dispose() {
+    widget.swipeLookupListenable?.removeListener(_onSwipeLookupChanged);
     AssFontCellIndex.instance.revision.removeListener(_onFontMetricsRevision);
     // 停并释放 ticker：SingleTickerProviderStateMixin.dispose 会断言 ticker 不再 active，
     // 故必须在 super.dispose 之前 dispose 掉它（dispose 内部会取消在途 tick）。
@@ -1433,6 +1579,15 @@ class _VideoSubtitleOverlayState extends State<VideoSubtitleOverlay>
   void didUpdateWidget(VideoSubtitleOverlay oldWidget) {
     super.didUpdateWidget(oldWidget);
     _charEntriesVersion++;
+    if (!identical(
+      oldWidget.swipeLookupListenable,
+      widget.swipeLookupListenable,
+    )) {
+      oldWidget.swipeLookupListenable?.removeListener(_onSwipeLookupChanged);
+      _resetSwipeIndicatorGeometry();
+      _frozenSwipeCue = widget.swipeLookupListenable?.value?.cue;
+      widget.swipeLookupListenable?.addListener(_onSwipeLookupChanged);
+    }
     // 关闭**遮蔽**（模糊与隐藏都关）时重置显形态，避免下次开启残留（主/副各自独立）。
     // 判据必须含隐藏：隐藏态也用同一个显形态，只看 blurEnabled 会在「模糊→隐藏」切换
     // 的那一帧把用户刚悬停出来的显形态误清掉。
@@ -1533,6 +1688,7 @@ class _VideoSubtitleOverlayState extends State<VideoSubtitleOverlay>
         // 每帧重置字符登记表并（重新）绑定命中句柄——空句也要绑定，使浮层打开但当前无字幕
         // 时 hitTest 返回 null（barrier 走 dismiss）。TODO-1312：登记表二维（主 + 副字幕）。
         _charEntries.clear();
+        _swipeCueContexts.clear();
         _charEntriesVersion++;
         widget.hitTester?.bindHitTest(_charHitTest);
         widget.revealHandle?.bindToggle(_toggleMainTapReveal);
@@ -1546,22 +1702,21 @@ class _VideoSubtitleOverlayState extends State<VideoSubtitleOverlay>
           hitAt: _charHitByEntryIndex,
           entryRects: _caretEntryRects,
           anchorEntry: _caretAnchorEntry,
+          wordAnchorRect: _wordAnchorRectFor,
         );
 
-        // 主字幕活动集（重叠 cue 全渲染，TODO-1312）。遮蔽模式「隐藏」**不在这里**清空
-        // 活动集（TODO-840 Part B 初版如此，导致隐藏态屏幕上没有任何 widget、鼠标无处可
-        // 悬停）：隐藏与模糊同为「遮蔽」的两种视觉，都走「照常布局 + 遮蔽视觉 + 共享显形
-        // 状态机」一条路径——隐藏的视觉是 Opacity(0)（不绘制），几何仍在，于是悬停 / 点击
-        // 显形对隐藏态同样成立（两种遮蔽的视觉都在 [_wrapInteractive] 同一层）。
-        // `\p` 绘图事件（渲染专用流，[VideoPlayerController.activeDrawingCues]）并入
-        // 同层活动集：与对白同一套分组 / \pos 定位 / Layer z 序叠画（招牌白底遮罩必须
-        // 压在被遮的原文之上、又垫在同层后出的手写字之下）。纯字幕模式不画图形。
-        final List<AudioCue> mainCues = widget.respectAssStyle
-            ? <AudioCue>[
-                ...widget.controller.activeCues,
-                ...widget.controller.activeDrawingCues,
-              ]
-            : widget.controller.activeCues;
+        // Blindagem #3: while a Swipe-to-Lookup session is active, render the
+        // frozen snapshot cue regardless of live playback ticks (including when
+        // autoPause == false).
+        final AudioCue? frozenSwipeCue = _frozenSwipeCue;
+        final List<AudioCue> mainCues = frozenSwipeCue != null
+            ? <AudioCue>[frozenSwipeCue]
+            : (widget.respectAssStyle
+                  ? <AudioCue>[
+                      ...widget.controller.activeCues,
+                      ...widget.controller.activeDrawingCues,
+                    ]
+                  : widget.controller.activeCues);
         // 副字幕活动集（TODO-1312：并入 Flutter overlay 多层渲染、可查词）。遮蔽模式
         // 「隐藏」与主字幕同构（TODO-1382）：不在这里清空，隐藏态经 Opacity(0) 呈现、
         // 悬停 / 点击可显形。
@@ -1633,7 +1788,7 @@ class _VideoSubtitleOverlayState extends State<VideoSubtitleOverlay>
         return LayoutBuilder(
           builder: (BuildContext context, BoxConstraints constraints) {
             final Size container = constraints.biggest;
-            return _CueCollisionStack(
+            final Widget stack = _CueCollisionStack(
               children: <Widget>[
                 if (secondaryCues.isNotEmpty)
                   ..._buildSubtitleLayer(
@@ -1649,6 +1804,35 @@ class _VideoSubtitleOverlayState extends State<VideoSubtitleOverlay>
                     isSecondary: false,
                     container: container,
                   ),
+              ],
+            );
+            final ValueListenable<VideoSwipeLookupOverlayState?>?
+            swipeListenable = widget.swipeLookupListenable;
+            if (swipeListenable == null) return stack;
+            return Stack(
+              fit: StackFit.expand,
+              children: <Widget>[
+                stack,
+                Positioned.fill(
+                  child: RepaintBoundary(
+                    child: IgnorePointer(
+                      child:
+                          ValueListenableBuilder<VideoSwipeLookupOverlayState?>(
+                            valueListenable: swipeListenable,
+                            builder:
+                                (
+                                  BuildContext overlayCtx,
+                                  VideoSwipeLookupOverlayState? state,
+                                  Widget? _,
+                                ) => _buildSwipeLookupIndicators(
+                                  overlayCtx,
+                                  state,
+                                  container,
+                                ),
+                          ),
+                    ),
+                  ),
+                ),
               ],
             );
           },
@@ -1711,7 +1895,11 @@ class _VideoSubtitleOverlayState extends State<VideoSubtitleOverlay>
       lookupPopupVisible: widget.lookupPopupVisible,
       touchControlsVisible: _touchControlsVisible,
     );
-    final bool obscureActive = !revealed && !userIsReading;
+    final bool obscureActive =
+        !revealed &&
+        !userIsReading &&
+        !(identical(_frozenSwipeCue, cues.first) &&
+            _revealOnInteractionFor(isSecondary: isSecondary));
     final bool blurred = obscureBlurEnabled && obscureActive;
     // 隐藏态（该层开着「隐藏」且该遮蔽）。与 [blurred] 互斥（两者来自互斥的
     // VideoSubtitleObscureMode），但共用同一个显形态：悬停 / 点击即显形。
@@ -2626,6 +2814,15 @@ class _VideoSubtitleOverlayState extends State<VideoSubtitleOverlay>
       return Builder(
         builder: (BuildContext charContext) {
           int entryIndex = -1;
+          final TextStyle charStyle = _styleForGrapheme(
+            i,
+            markup,
+            elapsedMs:
+                ((widget.controller.effectivePositionMsForCue(cue) ??
+                    cue.startMs) -
+                cue.startMs),
+            durMs: cue.endMs - cue.startMs,
+          );
           // 描边遍只是同几何的底层拷贝：命中登记 / 查词高亮 / 光标环全归填充遍。
           if (registerHits && pass != _GlyphPass.strokeOnly) {
             entryIndex = _charEntries.length;
@@ -2637,6 +2834,8 @@ class _VideoSubtitleOverlayState extends State<VideoSubtitleOverlay>
                 blurred: blurred,
                 isSecondary: isSecondary,
                 cue: cue,
+                char: chars[i],
+                style: charStyle,
               ),
             );
           }
@@ -2776,12 +2975,66 @@ class _VideoSubtitleOverlayState extends State<VideoSubtitleOverlay>
           )
         : layoutRows(_GlyphPass.composite);
 
+    final ValueListenable<VideoSwipeLookupOverlayState?>? swipeListenable =
+        widget.swipeLookupListenable;
+    final Widget decoratedTextContent = swipeListenable == null || !registerHits
+        ? textContent
+        : Builder(
+            builder: (BuildContext cuePaintContext) {
+              _swipeCueContexts[cue] = cuePaintContext;
+              final ColorScheme cs = Theme.of(cuePaintContext).colorScheme;
+              return Stack(
+                fit: StackFit.passthrough,
+                children: <Widget>[
+                  Positioned.fill(
+                    child: RepaintBoundary(
+                      child: IgnorePointer(
+                        child: CustomPaint(
+                          painter: _SwipeLookupCuePainter(
+                            listenable: swipeListenable,
+                            cue: cue,
+                            sentence: text,
+                            paintContext: cuePaintContext,
+                            scheme: cs,
+                            layer: VideoSwipeLookupPaintLayer.backdrop,
+                            glyphsProvider: _swipeWordGlyphsInBox,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  textContent,
+                  Positioned.fill(
+                    child: RepaintBoundary(
+                      child: IgnorePointer(
+                        child: CustomPaint(
+                          painter: _SwipeLookupCuePainter(
+                            listenable: swipeListenable,
+                            cue: cue,
+                            sentence: text,
+                            paintContext: cuePaintContext,
+                            scheme: cs,
+                            layer: VideoSwipeLookupPaintLayer.foreground,
+                            glyphsProvider: _swipeWordGlyphsInBox,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              );
+            },
+          );
+
     Widget box = DecoratedBox(
       decoration: BoxDecoration(
         color: backgroundColor,
         borderRadius: BorderRadius.circular(kVideoSubtitleBoxRadius),
       ),
-      child: Padding(padding: kVideoSubtitleBoxPadding, child: textContent),
+      child: Padding(
+        padding: kVideoSubtitleBoxPadding,
+        child: decoratedTextContent,
+      ),
     );
 
     // 当前句已收藏：字幕盒左上角外侧叠一枚实心星角标（TODO-301 / BUG-264）。仅主层
@@ -4888,6 +5141,8 @@ class _SubtitleCharEntry {
     required this.blurred,
     required this.isSecondary,
     required this.cue,
+    this.char = '',
+    this.style,
   });
 
   /// 该字符所属的整条 cue 文本（查词 / 制卡取整句用）。
@@ -4910,6 +5165,11 @@ class _SubtitleCharEntry {
 
   /// 是否属于副字幕层。选词光标进入锚点优先选主字幕层（副字幕是翻译参考）。
   final bool isSecondary;
+
+  /// Cached grapheme character and resolved style for 120 Hz Swipe-to-Lookup
+  /// `textColor` highlight painting without rebuilding widgets.
+  final String char;
+  final TextStyle? style;
 }
 
 /// [_VideoSubtitleOverlayState._groupSlots] 的一格（TODO-1372/BUG-698）：槽主 cue + 是否
@@ -5063,4 +5323,248 @@ bool _isCjkPerCharBreakable(String grapheme) {
       (c >= 0xFE30 && c <= 0xFE4F) || // CJK 兼容形式
       (c >= 0xFF00 && c <= 0xFFEF) || // 全角/半角形式
       (c >= 0x20000 && c <= 0x3FFFF); // 扩B 及以后
+}
+
+// ── Phase G4: 120 Hz Swipe-to-Lookup local overlay painter & indicators ──────
+
+extension _VideoSubtitleSwipeLookup on _VideoSubtitleOverlayState {
+  Widget _buildSwipeLookupIndicators(
+    BuildContext context,
+    VideoSwipeLookupOverlayState? state,
+    Size container,
+  ) {
+    if (state == null) {
+      _resetSwipeIndicatorGeometry();
+      return const SizedBox.shrink();
+    }
+    if (_lastSwipeIndicatorContainer != container) {
+      _lastSwipeCueRect = null;
+      _lockedSwipeTopBarY = null;
+      _pendingSwipeMetricCue = null;
+      _lastSwipeIndicatorContainer = container;
+    }
+
+    Rect? cueRect;
+    final BuildContext? cueCtx = _swipeCueContexts[state.cue];
+    final RenderObject? overlayRo = this.context.findRenderObject();
+    if (cueCtx != null &&
+        cueCtx.mounted &&
+        overlayRo is RenderBox &&
+        overlayRo.hasSize &&
+        overlayRo.attached) {
+      final RenderObject? cueRo = cueCtx.findRenderObject();
+      if (cueRo is RenderBox && cueRo.hasSize && cueRo.attached) {
+        final Offset topLeft = overlayRo.globalToLocal(
+          cueRo.localToGlobal(Offset.zero),
+        );
+        cueRect = topLeft & cueRo.size;
+      }
+    }
+    if (cueRect != null) {
+      _lastSwipeCueRect = cueRect;
+      _pendingSwipeMetricCue = null;
+    } else {
+      _scheduleSwipeIndicatorMetricSync(state.cue);
+    }
+    final Rect? effectiveCueRect = cueRect ?? _lastSwipeCueRect;
+
+    final bool allowPeekSlot = state.showPeekOffsetBadge;
+    final bool showCancel = state.showCancelPill && state.isCancelling;
+    final bool showEdge =
+        state.showEdgeIndicator &&
+        state.edgeDirection != 0 &&
+        state.edgeTension > 0.02;
+    if (!allowPeekSlot && !showCancel && !showEdge) {
+      return const SizedBox.shrink();
+    }
+
+    final Color accentColor = resolveVideoSwipeLookupHighlightColor(
+      state.color,
+      Theme.of(context).colorScheme,
+    );
+    final List<Widget> children = <Widget>[];
+
+    if (allowPeekSlot || showCancel) {
+      final double maxTop = math.max(12.0, container.height - 48.0);
+      if (effectiveCueRect != null) {
+        final double desiredTop = (effectiveCueRect.top - 48.0).clamp(
+          12.0,
+          maxTop,
+        );
+        final bool topBarActive = state.peekCueOffset != 0 || showCancel;
+        if (!topBarActive ||
+            _lockedSwipeTopBarY == null ||
+            (desiredTop - _lockedSwipeTopBarY!).abs() > 120.0) {
+          _lockedSwipeTopBarY = desiredTop;
+        } else {
+          _lockedSwipeTopBarY = math.min(_lockedSwipeTopBarY!, desiredTop);
+        }
+      }
+      final double top =
+          _lockedSwipeTopBarY ?? (container.height * 0.62).clamp(12.0, maxTop);
+      children.add(
+        Positioned(
+          left: 0,
+          right: 0,
+          top: top,
+          child: Center(
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                if (allowPeekSlot)
+                  VideoSwipeLookupPeekBadgeSlot(
+                    visible: state.peekCueOffset != 0,
+                    offset: state.peekCueOffset,
+                    accentColor: accentColor,
+                    padding: EdgeInsets.only(right: showCancel ? 8 : 0),
+                  ),
+                if (showCancel) const VideoSwipeLookupCancelPill(),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (showEdge) {
+      final double centerY = effectiveCueRect != null
+          ? effectiveCueRect.center.dy
+          : container.height * 0.78;
+      final double top = (centerY - 22.0).clamp(
+        12.0,
+        math.max(12.0, container.height - 56.0),
+      );
+      final double sidePos = state.edgeDirection < 0
+          ? (effectiveCueRect != null
+                ? (effectiveCueRect.left - 50.0).clamp(
+                    12.0,
+                    container.width - 56.0,
+                  )
+                : 16.0)
+          : (effectiveCueRect != null
+                ? (container.width - effectiveCueRect.right - 50.0).clamp(
+                    12.0,
+                    container.width - 56.0,
+                  )
+                : 16.0);
+      children.add(
+        Positioned(
+          top: top,
+          left: state.edgeDirection < 0 ? sidePos : null,
+          right: state.edgeDirection > 0 ? sidePos : null,
+          child: VideoSwipeLookupEdgeBadge(
+            direction: state.edgeDirection,
+            tension: state.edgeTension,
+            accentColor: accentColor,
+          ),
+        ),
+      );
+    }
+
+    return Stack(fit: StackFit.expand, children: children);
+  }
+}
+
+class _SwipeLookupCuePainter extends CustomPainter {
+  _SwipeLookupCuePainter({
+    required this.listenable,
+    required this.cue,
+    required this.sentence,
+    required this.paintContext,
+    required this.scheme,
+    required this.layer,
+    required this.glyphsProvider,
+  }) : super(repaint: listenable);
+
+  final ValueListenable<VideoSwipeLookupOverlayState?> listenable;
+  final AudioCue cue;
+  final String sentence;
+  final BuildContext paintContext;
+  final ColorScheme scheme;
+  final VideoSwipeLookupPaintLayer layer;
+  final List<({Rect rect, String char, TextStyle style})> Function({
+    required AudioCue cue,
+    required String sentence,
+    required int graphemeStart,
+    required int graphemeEnd,
+    required RenderBox paintBox,
+  })
+  glyphsProvider;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final VideoSwipeLookupOverlayState? state = listenable.value;
+    if (state == null ||
+        !identical(state.cue, cue) ||
+        state.sentence != sentence ||
+        state.graphemeEnd <= state.graphemeStart) {
+      return;
+    }
+    if (!paintContext.mounted) return;
+    final RenderObject? ro = paintContext.findRenderObject();
+    if (ro is! RenderBox || !ro.hasSize || !ro.attached) return;
+
+    final List<({Rect rect, String char, TextStyle style})> glyphs =
+        glyphsProvider(
+          cue: cue,
+          sentence: sentence,
+          graphemeStart: state.graphemeStart,
+          graphemeEnd: state.graphemeEnd,
+          paintBox: ro,
+        );
+    if (glyphs.isEmpty) return;
+
+    final Color color = resolveVideoSwipeLookupHighlightColor(
+      state.color,
+      scheme,
+    );
+    final List<Rect> lineRects = groupSwipeLookupRectsByLine(<Rect>[
+      for (final ({Rect rect, String char, TextStyle style}) g in glyphs)
+        g.rect,
+    ]);
+    paintVideoSwipeLookupWordRects(
+      canvas: canvas,
+      lineRects: lineRects,
+      style: state.style,
+      color: color,
+      layer: layer,
+      dimmed: state.isCancelling,
+    );
+
+    if (layer == VideoSwipeLookupPaintLayer.foreground &&
+        state.style == VideoSwipeLookupHighlightStyle.textColor) {
+      final double alpha = state.isCancelling ? 0.35 : 1.0;
+      final Color fg = color.withValues(alpha: alpha);
+      for (final ({Rect rect, String char, TextStyle style}) g in glyphs) {
+        if (g.char.isEmpty) continue;
+        final TextPainter tp = TextPainter(
+          text: TextSpan(
+            text: g.char,
+            style: g.style.copyWith(
+              color: fg,
+              fontWeight: FontWeight.w700,
+              shadows: const <Shadow>[
+                Shadow(
+                  color: Color(0xCC000000),
+                  blurRadius: 2.0,
+                  offset: Offset(0, 0.5),
+                ),
+              ],
+            ),
+          ),
+          textDirection: TextDirection.ltr,
+        )..layout();
+        tp.paint(canvas, g.rect.topLeft);
+        tp.dispose();
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_SwipeLookupCuePainter oldDelegate) =>
+      !identical(oldDelegate.listenable, listenable) ||
+      !identical(oldDelegate.cue, cue) ||
+      oldDelegate.sentence != sentence ||
+      oldDelegate.scheme != scheme ||
+      oldDelegate.layer != layer;
 }

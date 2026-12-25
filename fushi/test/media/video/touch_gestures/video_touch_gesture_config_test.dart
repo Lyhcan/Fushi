@@ -545,7 +545,7 @@ void main() {
           VideoTouchAction.openMineQueue.kind,
           VideoTouchActionKind.discrete,
         );
-        expect(VideoTouchAction.swipeToLookup.isReservedFutureAction, isTrue);
+        expect(VideoTouchAction.swipeToLookup.isReservedFutureAction, isFalse);
         expect(
           isVideoTouchActionAvailableOn(
             VideoTouchAction.toggleOrientation,
@@ -615,6 +615,60 @@ void main() {
         expect(session.updates.single.cumulativePerpendicular, -6.0);
         expect(session.ended?.cumulativePrimary, 18.0);
         expect(session.cancelled, isTrue);
+      },
+    );
+
+    test(
+      'round-trips edgeNavigationMode and visual indicator flags with legacy defaults',
+      () {
+        final VideoTouchGesture legacy = VideoTouchGesture(
+          id: 'legacy_swipe',
+          trigger: VideoTouchTrigger.dragHorizontal,
+          action: VideoTouchAction.swipeToLookup,
+          area: VideoTouchGestureArea.fullScreen,
+        );
+        expect(
+          legacy.swipeLookupEdgeNavigationModeParam,
+          VideoSwipeLookupEdgeNavigationMode.peek,
+        );
+        expect(legacy.swipeLookupShowPeekOffsetBadgeParam, isTrue);
+        expect(legacy.swipeLookupShowEdgeIndicatorParam, isTrue);
+        expect(legacy.swipeLookupShowCancelPillParam, isTrue);
+
+        final VideoTouchGestureConfig config = VideoTouchGestureConfig(
+          activeProfileId: 'study',
+          profiles: <VideoTouchGestureProfile>[
+            VideoTouchGestureProfile(
+              id: 'study',
+              name: 'Study',
+              landscape: <VideoTouchGesture>[
+                VideoTouchGesture(
+                  id: 'swipe_clean',
+                  trigger: VideoTouchTrigger.dragHorizontal,
+                  action: VideoTouchAction.swipeToLookup,
+                  area: VideoTouchGestureArea.fullScreen,
+                  params: const <String, Object?>{
+                    VideoTouchParamKeys.edgeNavigationMode: 'seek',
+                    VideoTouchParamKeys.showPeekOffsetBadge: false,
+                    VideoTouchParamKeys.showEdgeIndicator: false,
+                    VideoTouchParamKeys.showCancelPill: false,
+                  },
+                ),
+              ],
+            ),
+          ],
+        );
+
+        final VideoTouchGesture decoded = VideoTouchGestureConfig.decode(
+          config.encode(),
+        ).profiles.single.landscape.single;
+        expect(
+          decoded.swipeLookupEdgeNavigationModeParam,
+          VideoSwipeLookupEdgeNavigationMode.seek,
+        );
+        expect(decoded.swipeLookupShowPeekOffsetBadgeParam, isFalse);
+        expect(decoded.swipeLookupShowEdgeIndicatorParam, isFalse);
+        expect(decoded.swipeLookupShowCancelPillParam, isFalse);
       },
     );
   });

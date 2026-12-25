@@ -6,6 +6,7 @@ import 'package:fushi/src/media/video/touch_gestures/video_touch_gesture_labels.
 import 'package:fushi/src/media/video/touch_gestures/video_touch_gesture_preview.dart';
 import 'package:fushi/src/media/video/touch_gestures/video_touch_gestures.dart';
 import 'package:fushi/src/media/video/video_horizontal_seek_gesture.dart';
+import 'package:fushi/src/media/video/video_swipe_lookup_overlay_state.dart';
 import 'package:fushi/src/utils/adaptive/adaptive_widgets.dart';
 import 'package:fushi/src/utils/components/fushi_inline_notice.dart';
 import 'package:fushi/src/utils/components/fushi_m3e_overlays.dart';
@@ -184,28 +185,50 @@ class _VideoTouchGestureAdvancedDialogState
     });
   }
 
-  Map<String, Object?> _defaultParamsFor(VideoTouchAction action) =>
-      switch (action) {
-        VideoTouchAction.temporarySpeed => const <String, Object?>{
-          VideoTouchParamKeys.speed: 2.0,
-          VideoTouchParamKeys.dragModulatesSpeed: true,
-        },
-        VideoTouchAction.setSpeedPreset => const <String, Object?>{
-          VideoTouchParamKeys.speed: 1.5,
-        },
-        VideoTouchAction.scrubSeek => const <String, Object?>{
-          VideoTouchParamKeys.sensitivity: 'medium',
-        },
-        VideoTouchAction.adjustVolume ||
-        VideoTouchAction.adjustBrightness ||
-        VideoTouchAction.scrubSpeed => const <String, Object?>{
-          VideoTouchParamKeys.sensitivity: 1.0,
-        },
-        VideoTouchAction.switchGestureProfile => <String, Object?>{
-          VideoTouchParamKeys.mode: VideoTouchSwitchProfileMode.cycle.wire,
-        },
-        _ => const <String, Object?>{},
-      };
+  Map<String, Object?> _defaultParamsFor(
+    VideoTouchAction action,
+  ) => switch (action) {
+    VideoTouchAction.temporarySpeed => const <String, Object?>{
+      VideoTouchParamKeys.speed: 2.0,
+      VideoTouchParamKeys.dragModulatesSpeed: true,
+    },
+    VideoTouchAction.setSpeedPreset => const <String, Object?>{
+      VideoTouchParamKeys.speed: 1.5,
+    },
+    VideoTouchAction.scrubSeek => const <String, Object?>{
+      VideoTouchParamKeys.sensitivity: 'medium',
+    },
+    VideoTouchAction.adjustVolume ||
+    VideoTouchAction.adjustBrightness ||
+    VideoTouchAction.scrubSpeed => const <String, Object?>{
+      VideoTouchParamKeys.sensitivity: 1.0,
+    },
+    VideoTouchAction.switchGestureProfile => <String, Object?>{
+      VideoTouchParamKeys.mode: VideoTouchSwitchProfileMode.cycle.wire,
+    },
+    VideoTouchAction.swipeToLookup => <String, Object?>{
+      VideoTouchParamKeys.autoPauseOnStart: true,
+      VideoTouchParamKeys.startMode: VideoSwipeLookupStartMode.directional.wire,
+      VideoTouchParamKeys.sensitivity: 1.0,
+      VideoTouchParamKeys.speedCurve: VideoSwipeLookupSpeedCurve.balanced.wire,
+      VideoTouchParamKeys.invertDirection: false,
+      VideoTouchParamKeys.edgeNavigation: true,
+      VideoTouchParamKeys.edgeNavigationMode:
+          VideoSwipeLookupEdgeNavigationMode.peek.wire,
+      VideoTouchParamKeys.edgeResistanceDp: 56.0,
+      VideoTouchParamKeys.cancelThresholdDp: 56.0,
+      VideoTouchParamKeys.highlightStyle:
+          VideoSwipeLookupHighlightStyle.pill.wire,
+      VideoTouchParamKeys.highlightColor:
+          VideoSwipeLookupHighlightColor.amber.wire,
+      VideoTouchParamKeys.showPeekOffsetBadge: true,
+      VideoTouchParamKeys.showEdgeIndicator: true,
+      VideoTouchParamKeys.showCancelPill: true,
+      VideoTouchParamKeys.hapticOnWord: true,
+      VideoTouchParamKeys.hapticOnEdgeAndCancel: true,
+    },
+    _ => const <String, Object?>{},
+  };
 
   void _updateParam(String key, Object? value) {
     final Map<String, Object?> next = Map<String, Object?>.of(_draft.params);
@@ -870,10 +893,521 @@ class _VideoTouchGestureAdvancedDialogState
           ),
         ]);
 
+      case VideoTouchAction.swipeToLookup:
+        widgets.addAll(_buildSwipeLookupParams(context, cs));
+
       default:
         break;
     }
 
     return widgets;
   }
+
+  List<Widget> _buildSwipeLookupParams(BuildContext context, ColorScheme cs) {
+    final TextStyle? sectionLabel = Theme.of(
+      context,
+    ).textTheme.labelMedium?.copyWith(color: cs.onSurfaceVariant);
+    final bool autoPause = _draft.swipeLookupAutoPauseParam;
+    final VideoSwipeLookupStartMode startMode =
+        _draft.swipeLookupStartModeParam;
+    final double sensitivity = _draft.swipeLookupSensitivityParam;
+    final VideoSwipeLookupSpeedCurve speedCurve =
+        _draft.swipeLookupSpeedCurveParam;
+    final bool invertDirection = _draft.invertDirectionParam;
+    final bool edgeNav = _draft.swipeLookupEdgeNavigationParam;
+    final VideoSwipeLookupEdgeNavigationMode edgeMode =
+        _draft.swipeLookupEdgeNavigationModeParam;
+    final double edgeResistance = _draft.swipeLookupEdgeResistanceDpParam;
+    final double cancelThreshold = _draft.swipeLookupCancelThresholdDpParam;
+    final VideoSwipeLookupHighlightStyle style =
+        _draft.swipeLookupHighlightStyleParam;
+    final VideoSwipeLookupHighlightColor colorToken =
+        _draft.swipeLookupHighlightColorParam;
+    final bool showPeekBadge = _draft.swipeLookupShowPeekOffsetBadgeParam;
+    final bool showEdgeIndicator = _draft.swipeLookupShowEdgeIndicatorParam;
+    final bool showCancelPill = _draft.swipeLookupShowCancelPillParam;
+    final bool hapticWord = _draft.swipeLookupHapticOnWordParam;
+    final bool hapticEdge = _draft.swipeLookupHapticOnEdgeAndCancelParam;
+
+    final Color resolvedColor = resolveVideoSwipeLookupHighlightColor(
+      colorToken,
+      cs,
+    );
+
+    return <Widget>[
+      const SizedBox(height: 14),
+      _SwipeLookupHighlightPreview(style: style, color: resolvedColor),
+      const SizedBox(height: 14),
+      Text(t.video_touch_param_swipe_highlight_style, style: sectionLabel),
+      const SizedBox(height: 6),
+      adaptiveSegmentedButton<VideoSwipeLookupHighlightStyle>(
+        context: context,
+        segments: <ButtonSegment<VideoSwipeLookupHighlightStyle>>[
+          for (final VideoSwipeLookupHighlightStyle s
+              in VideoSwipeLookupHighlightStyle.values)
+            ButtonSegment<VideoSwipeLookupHighlightStyle>(
+              value: s,
+              label: Text(videoSwipeLookupHighlightStyleLabel(s)),
+            ),
+        ],
+        selected: <VideoSwipeLookupHighlightStyle>{style},
+        onSelectionChanged: (Set<VideoSwipeLookupHighlightStyle> s) {
+          if (s.isNotEmpty) {
+            _updateParam(VideoTouchParamKeys.highlightStyle, s.first.wire);
+          }
+        },
+      ),
+      const SizedBox(height: 12),
+      Text(t.video_touch_param_swipe_highlight_color, style: sectionLabel),
+      const SizedBox(height: 8),
+      Wrap(
+        spacing: 10,
+        runSpacing: 8,
+        children: <Widget>[
+          for (final VideoSwipeLookupHighlightColor c
+              in VideoSwipeLookupHighlightColor.values)
+            _SwipeLookupColorSwatch(
+              key: ValueKey<String>('touch-swipe-color-${c.wire}'),
+              color: resolveVideoSwipeLookupHighlightColor(c, cs),
+              label: videoSwipeLookupHighlightColorLabel(c),
+              selected: c == colorToken,
+              onTap: () =>
+                  _updateParam(VideoTouchParamKeys.highlightColor, c.wire),
+            ),
+        ],
+      ),
+      const SizedBox(height: 14),
+      Row(
+        children: <Widget>[
+          Expanded(
+            child: Text(
+              t.video_touch_param_swipe_auto_pause,
+              style: Theme.of(context).textTheme.bodyMedium,
+            ),
+          ),
+          FushiSwitch(
+            key: const ValueKey<String>('touch-swipe-auto-pause'),
+            value: autoPause,
+            onChanged: (bool v) =>
+                _updateParam(VideoTouchParamKeys.autoPauseOnStart, v),
+          ),
+        ],
+      ),
+      const SizedBox(height: 12),
+      Text(t.video_touch_param_swipe_start_mode, style: sectionLabel),
+      const SizedBox(height: 6),
+      adaptiveSegmentedButton<VideoSwipeLookupStartMode>(
+        context: context,
+        segments: <ButtonSegment<VideoSwipeLookupStartMode>>[
+          for (final VideoSwipeLookupStartMode m
+              in VideoSwipeLookupStartMode.values)
+            ButtonSegment<VideoSwipeLookupStartMode>(
+              value: m,
+              label: Text(videoSwipeLookupStartModeLabel(m)),
+            ),
+        ],
+        selected: <VideoSwipeLookupStartMode>{startMode},
+        onSelectionChanged: (Set<VideoSwipeLookupStartMode> s) {
+          if (s.isNotEmpty) {
+            _updateParam(VideoTouchParamKeys.startMode, s.first.wire);
+          }
+        },
+      ),
+      const SizedBox(height: 12),
+      Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: <Widget>[
+          Text(t.video_touch_param_scrub_sensitivity, style: sectionLabel),
+          Text('${sensitivity.toStringAsFixed(1)}x'),
+        ],
+      ),
+      FushiSlider(
+        key: const ValueKey<String>('touch-swipe-sensitivity'),
+        min: 0.5,
+        max: 2.0,
+        divisions: 15,
+        value: sensitivity.clamp(0.5, 2.0),
+        onChanged: (double v) => _updateParam(
+          VideoTouchParamKeys.sensitivity,
+          (v * 10).round() / 10,
+        ),
+      ),
+      const SizedBox(height: 6),
+      Text(t.video_touch_param_swipe_speed_curve, style: sectionLabel),
+      const SizedBox(height: 6),
+      adaptiveSegmentedButton<VideoSwipeLookupSpeedCurve>(
+        context: context,
+        segments: <ButtonSegment<VideoSwipeLookupSpeedCurve>>[
+          for (final VideoSwipeLookupSpeedCurve curve
+              in VideoSwipeLookupSpeedCurve.values)
+            ButtonSegment<VideoSwipeLookupSpeedCurve>(
+              value: curve,
+              label: Text(videoSwipeLookupSpeedCurveLabel(curve)),
+            ),
+        ],
+        selected: <VideoSwipeLookupSpeedCurve>{speedCurve},
+        onSelectionChanged: (Set<VideoSwipeLookupSpeedCurve> s) {
+          if (s.isNotEmpty) {
+            _updateParam(VideoTouchParamKeys.speedCurve, s.first.wire);
+          }
+        },
+      ),
+      const SizedBox(height: 8),
+      Row(
+        children: <Widget>[
+          Expanded(
+            child: Text(
+              t.video_touch_param_invert_direction,
+              style: Theme.of(context).textTheme.bodyMedium,
+            ),
+          ),
+          FushiSwitch(
+            key: const ValueKey<String>('touch-swipe-invert'),
+            value: invertDirection,
+            onChanged: (bool v) =>
+                _updateParam(VideoTouchParamKeys.invertDirection, v),
+          ),
+        ],
+      ),
+      const SizedBox(height: 8),
+      Row(
+        children: <Widget>[
+          Expanded(
+            child: Text(
+              t.video_touch_param_swipe_edge_nav,
+              style: Theme.of(context).textTheme.bodyMedium,
+            ),
+          ),
+          FushiSwitch(
+            key: const ValueKey<String>('touch-swipe-edge-nav'),
+            value: edgeNav,
+            onChanged: (bool v) =>
+                _updateParam(VideoTouchParamKeys.edgeNavigation, v),
+          ),
+        ],
+      ),
+      if (edgeNav) ...<Widget>[
+        const SizedBox(height: 10),
+        Text(t.video_touch_param_swipe_edge_mode, style: sectionLabel),
+        const SizedBox(height: 6),
+        KeyedSubtree(
+          key: const ValueKey<String>('touch-swipe-edge-mode'),
+          child: adaptiveSegmentedButton<VideoSwipeLookupEdgeNavigationMode>(
+            context: context,
+            segments: <ButtonSegment<VideoSwipeLookupEdgeNavigationMode>>[
+              for (final VideoSwipeLookupEdgeNavigationMode mode
+                  in VideoSwipeLookupEdgeNavigationMode.values)
+                ButtonSegment<VideoSwipeLookupEdgeNavigationMode>(
+                  value: mode,
+                  label: Text(videoSwipeLookupEdgeNavigationModeLabel(mode)),
+                ),
+            ],
+            selected: <VideoSwipeLookupEdgeNavigationMode>{edgeMode},
+            onSelectionChanged: (Set<VideoSwipeLookupEdgeNavigationMode> s) {
+              if (s.isNotEmpty) {
+                _updateParam(
+                  VideoTouchParamKeys.edgeNavigationMode,
+                  s.first.wire,
+                );
+              }
+            },
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          edgeMode == VideoSwipeLookupEdgeNavigationMode.peek
+              ? t.video_touch_param_swipe_edge_mode_peek_desc
+              : t.video_touch_param_swipe_edge_mode_seek_desc,
+          style: Theme.of(
+            context,
+          ).textTheme.bodySmall?.copyWith(color: cs.onSurfaceVariant),
+        ),
+        if (edgeMode == VideoSwipeLookupEdgeNavigationMode.peek) ...<Widget>[
+          const SizedBox(height: 8),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  t.video_touch_param_swipe_show_peek_badge,
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
+              ),
+              FushiSwitch(
+                key: const ValueKey<String>('touch-swipe-show-peek-badge'),
+                value: showPeekBadge,
+                onChanged: (bool v) =>
+                    _updateParam(VideoTouchParamKeys.showPeekOffsetBadge, v),
+              ),
+            ],
+          ),
+        ],
+        const SizedBox(height: 4),
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: Text(
+                t.video_touch_param_swipe_show_edge_indicator,
+                style: Theme.of(context).textTheme.bodyMedium,
+              ),
+            ),
+            FushiSwitch(
+              key: const ValueKey<String>('touch-swipe-show-edge-indicator'),
+              value: showEdgeIndicator,
+              onChanged: (bool v) =>
+                  _updateParam(VideoTouchParamKeys.showEdgeIndicator, v),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: <Widget>[
+            Text(
+              t.video_touch_param_swipe_edge_resistance,
+              style: sectionLabel,
+            ),
+            Text('${edgeResistance.round()} dp'),
+          ],
+        ),
+        FushiSlider(
+          key: const ValueKey<String>('touch-swipe-edge-resistance'),
+          min: 24,
+          max: 120,
+          divisions: 24,
+          value: edgeResistance.clamp(24, 120),
+          onChanged: (double v) => _updateParam(
+            VideoTouchParamKeys.edgeResistanceDp,
+            v.roundToDouble(),
+          ),
+        ),
+      ],
+      const SizedBox(height: 8),
+      Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: <Widget>[
+          Text(t.video_touch_param_swipe_cancel_threshold, style: sectionLabel),
+          Text('${cancelThreshold.round()} dp'),
+        ],
+      ),
+      FushiSlider(
+        key: const ValueKey<String>('touch-swipe-cancel-threshold'),
+        min: 36,
+        max: 100,
+        divisions: 16,
+        value: cancelThreshold.clamp(36, 100),
+        onChanged: (double v) => _updateParam(
+          VideoTouchParamKeys.cancelThresholdDp,
+          v.roundToDouble(),
+        ),
+      ),
+      const SizedBox(height: 4),
+      Row(
+        children: <Widget>[
+          Expanded(
+            child: Text(
+              t.video_touch_param_swipe_show_cancel_pill,
+              style: Theme.of(context).textTheme.bodyMedium,
+            ),
+          ),
+          FushiSwitch(
+            key: const ValueKey<String>('touch-swipe-show-cancel-pill'),
+            value: showCancelPill,
+            onChanged: (bool v) =>
+                _updateParam(VideoTouchParamKeys.showCancelPill, v),
+          ),
+        ],
+      ),
+      const SizedBox(height: 8),
+      Row(
+        children: <Widget>[
+          Expanded(
+            child: Text(
+              t.video_touch_param_swipe_haptic_word,
+              style: Theme.of(context).textTheme.bodyMedium,
+            ),
+          ),
+          FushiSwitch(
+            key: const ValueKey<String>('touch-swipe-haptic-word'),
+            value: hapticWord,
+            onChanged: (bool v) =>
+                _updateParam(VideoTouchParamKeys.hapticOnWord, v),
+          ),
+        ],
+      ),
+      const SizedBox(height: 4),
+      Row(
+        children: <Widget>[
+          Expanded(
+            child: Text(
+              t.video_touch_param_swipe_haptic_edge,
+              style: Theme.of(context).textTheme.bodyMedium,
+            ),
+          ),
+          FushiSwitch(
+            key: const ValueKey<String>('touch-swipe-haptic-edge'),
+            value: hapticEdge,
+            onChanged: (bool v) =>
+                _updateParam(VideoTouchParamKeys.hapticOnEdgeAndCancel, v),
+          ),
+        ],
+      ),
+    ];
+  }
+}
+
+class _SwipeLookupColorSwatch extends StatelessWidget {
+  const _SwipeLookupColorSwatch({
+    super.key,
+    required this.color,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final Color color;
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme cs = Theme.of(context).colorScheme;
+    final Color checkColor = color.computeLuminance() > 0.5
+        ? const Color(0xFF121212)
+        : const Color(0xFFFFFFFF);
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: label,
+      child: Tooltip(
+        message: label,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: SizedBox(
+            width: 36,
+            height: 36,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: color,
+                border: Border.all(
+                  color: selected ? cs.onSurface : cs.outlineVariant,
+                  width: selected ? 2.5 : 1.0,
+                ),
+              ),
+              child: selected
+                  ? Center(
+                      child: FushiIcon(
+                        FushiIcons.check,
+                        size: 18,
+                        color: checkColor,
+                      ),
+                    )
+                  : null,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SwipeLookupHighlightPreview extends StatelessWidget {
+  const _SwipeLookupHighlightPreview({
+    required this.style,
+    required this.color,
+  });
+
+  final VideoSwipeLookupHighlightStyle style;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme cs = Theme.of(context).colorScheme;
+    final bool isTextColor = style == VideoSwipeLookupHighlightStyle.textColor;
+    return DecoratedBox(
+      key: const ValueKey<String>('touch-swipe-highlight-preview'),
+      decoration: BoxDecoration(
+        color: const Color(0xFF181A20),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.6)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
+        child: Center(
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              const Text(
+                "Don't ",
+                style: TextStyle(
+                  color: Color(0xFFFFFFFF),
+                  fontSize: 18,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              CustomPaint(
+                painter: _SwipePreviewWordPainter(
+                  style: style,
+                  color: color,
+                  layer: VideoSwipeLookupPaintLayer.backdrop,
+                ),
+                foregroundPainter: _SwipePreviewWordPainter(
+                  style: style,
+                  color: color,
+                  layer: VideoSwipeLookupPaintLayer.foreground,
+                ),
+                child: Text(
+                  'stop',
+                  style: TextStyle(
+                    color: isTextColor ? color : const Color(0xFFFFFFFF),
+                    fontSize: 18,
+                    fontWeight: isTextColor ? FontWeight.w700 : FontWeight.w500,
+                  ),
+                ),
+              ),
+              const Text(
+                ' learning',
+                style: TextStyle(
+                  color: Color(0xFFFFFFFF),
+                  fontSize: 18,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SwipePreviewWordPainter extends CustomPainter {
+  const _SwipePreviewWordPainter({
+    required this.style,
+    required this.color,
+    required this.layer,
+  });
+
+  final VideoSwipeLookupHighlightStyle style;
+  final Color color;
+  final VideoSwipeLookupPaintLayer layer;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    paintVideoSwipeLookupWordRects(
+      canvas: canvas,
+      lineRects: <Rect>[Offset.zero & size],
+      style: style,
+      color: color,
+      layer: layer,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_SwipePreviewWordPainter oldDelegate) =>
+      oldDelegate.style != style ||
+      oldDelegate.color != color ||
+      oldDelegate.layer != layer;
 }

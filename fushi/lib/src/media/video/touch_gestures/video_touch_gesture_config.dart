@@ -342,6 +342,103 @@ class VideoTouchGesture {
     return trimmed.isEmpty ? null : trimmed;
   }
 
+  // ── Phase G4 Swipe-to-Lookup typed accessors ──────────────────────────────
+
+  /// Whether Swipe-to-Lookup pauses playback on start (default `true`).
+  bool get swipeLookupAutoPauseParam {
+    final Object? raw = params[VideoTouchParamKeys.autoPauseOnStart];
+    return raw is bool ? raw : true;
+  }
+
+  /// Starting word strategy for Swipe-to-Lookup (default `directional`).
+  VideoSwipeLookupStartMode get swipeLookupStartModeParam {
+    final Object? raw = params[VideoTouchParamKeys.startMode];
+    return VideoSwipeLookupStartMode.fromWire(raw is String ? raw : null);
+  }
+
+  /// Sensitivity multiplier for Swipe-to-Lookup (`0.5..2.0`, default `1.0`).
+  double get swipeLookupSensitivityParam {
+    final Object? raw = params[VideoTouchParamKeys.sensitivity];
+    if (raw is! num || !raw.isFinite) return 1.0;
+    return raw.toDouble().clamp(0.5, 2.0);
+  }
+
+  /// Velocity-adaptive speed curve for Swipe-to-Lookup (default `balanced`).
+  VideoSwipeLookupSpeedCurve get swipeLookupSpeedCurveParam {
+    final Object? raw = params[VideoTouchParamKeys.speedCurve];
+    return VideoSwipeLookupSpeedCurve.fromWire(raw is String ? raw : null);
+  }
+
+  /// Whether continuing past the first/last word jumps cues (default `true`).
+  bool get swipeLookupEdgeNavigationParam {
+    final Object? raw = params[VideoTouchParamKeys.edgeNavigation];
+    return raw is bool ? raw : true;
+  }
+
+  /// Edge subtitle navigation mode: peek only or seek video (default `peek`).
+  VideoSwipeLookupEdgeNavigationMode get swipeLookupEdgeNavigationModeParam {
+    final Object? raw = params[VideoTouchParamKeys.edgeNavigationMode];
+    return VideoSwipeLookupEdgeNavigationMode.fromWire(
+      raw is String ? raw : null,
+    );
+  }
+
+  /// Edge resistance distance in dp (`24..120`, default `56.0`).
+  double get swipeLookupEdgeResistanceDpParam {
+    final Object? raw = params[VideoTouchParamKeys.edgeResistanceDp];
+    if (raw is! num || !raw.isFinite) return 56.0;
+    return raw.toDouble().clamp(24.0, 120.0);
+  }
+
+  /// Perpendicular cancel distance threshold in dp (`36..100`, default `56.0`).
+  double get swipeLookupCancelThresholdDpParam {
+    final Object? raw = params[VideoTouchParamKeys.cancelThresholdDp];
+    if (raw is! num || !raw.isFinite) return 56.0;
+    return raw.toDouble().clamp(36.0, 100.0);
+  }
+
+  /// Visual highlight style for Swipe-to-Lookup (default `pill`).
+  VideoSwipeLookupHighlightStyle get swipeLookupHighlightStyleParam {
+    final Object? raw = params[VideoTouchParamKeys.highlightStyle];
+    return VideoSwipeLookupHighlightStyle.fromWire(raw is String ? raw : null);
+  }
+
+  /// Visual highlight color token for Swipe-to-Lookup (default `amber`).
+  VideoSwipeLookupHighlightColor get swipeLookupHighlightColorParam {
+    final Object? raw = params[VideoTouchParamKeys.highlightColor];
+    return VideoSwipeLookupHighlightColor.fromWire(raw is String ? raw : null);
+  }
+
+  /// Whether the peek offset badge (`-1` / `+1`) is shown during edge peek.
+  bool get swipeLookupShowPeekOffsetBadgeParam {
+    final Object? raw = params[VideoTouchParamKeys.showPeekOffsetBadge];
+    return raw is bool ? raw : true;
+  }
+
+  /// Whether the edge tension chevron/meter indicator is shown during dragging.
+  bool get swipeLookupShowEdgeIndicatorParam {
+    final Object? raw = params[VideoTouchParamKeys.showEdgeIndicator];
+    return raw is bool ? raw : true;
+  }
+
+  /// Whether the "Release to cancel" pill is shown when crossing cancel distance.
+  bool get swipeLookupShowCancelPillParam {
+    final Object? raw = params[VideoTouchParamKeys.showCancelPill];
+    return raw is bool ? raw : true;
+  }
+
+  /// Whether changing the highlighted word triggers a light haptic tick.
+  bool get swipeLookupHapticOnWordParam {
+    final Object? raw = params[VideoTouchParamKeys.hapticOnWord];
+    return raw is bool ? raw : true;
+  }
+
+  /// Whether edge cue jumps and cancel enter/exit trigger haptic feedback.
+  bool get swipeLookupHapticOnEdgeAndCancelParam {
+    final Object? raw = params[VideoTouchParamKeys.hapticOnEdgeAndCancel];
+    return raw is bool ? raw : true;
+  }
+
   /// Returns a horizontally mirrored copy of this gesture.
   ///
   /// Mirrors [area], and optionally swaps `swipeLeft ↔ swipeRight` on [trigger]

@@ -27,16 +27,24 @@ void main() {
     LocaleSettings.setLocale(AppLocale.en);
   });
 
-  test('swipeToLookup is strictly hidden from selectable action lists', () {
+  test('swipeToLookup is selectable for continuous triggers only', () {
     for (final VideoTouchTrigger trigger in VideoTouchTrigger.values) {
       final List<VideoTouchAction> selectable = videoTouchSelectableActionsFor(
         trigger,
       );
-      expect(
-        selectable,
-        isNot(contains(VideoTouchAction.swipeToLookup)),
-        reason: 'swipeToLookup must stay hidden until Phase G4 ($trigger)',
-      );
+      if (trigger.kind == VideoTouchTriggerKind.continuous) {
+        expect(
+          selectable,
+          contains(VideoTouchAction.swipeToLookup),
+          reason: 'swipeToLookup must be selectable on $trigger',
+        );
+      } else {
+        expect(
+          selectable,
+          isNot(contains(VideoTouchAction.swipeToLookup)),
+          reason: 'swipeToLookup is continuous-only ($trigger)',
+        );
+      }
     }
   });
 
@@ -393,6 +401,105 @@ void main() {
 
       expect(find.text('Warning'), findsOneWidget);
       expect(find.text('Conflict'), findsNWidgets(2));
+    },
+  );
+
+  testWidgets(
+    'Swipe-to-Lookup advanced sheet toggles peek mode and visual indicator options conditionally',
+    (WidgetTester tester) async {
+      final VideoTouchGestureConfig seed = VideoTouchGesturePresets.empty()
+          .addGesture(
+            profileId: kDefaultVideoTouchProfileId,
+            orientation: VideoTouchOrientation.landscape,
+            gesture: VideoTouchGesture(
+              id: 'swipe_lookup_1',
+              trigger: VideoTouchTrigger.dragHorizontal,
+              action: VideoTouchAction.swipeToLookup,
+              area: VideoTouchGestureArea.fullScreen,
+            ),
+          );
+      final ValueNotifier<VideoTouchGestureConfig> config =
+          ValueNotifier<VideoTouchGestureConfig>(seed);
+      addTearDown(config.dispose);
+
+      await tester.pumpWidget(
+        _wrap(
+          VideoTouchGestureManager(
+            configListenable: config,
+            onConfigChanged: (VideoTouchGestureConfig next) =>
+                config.value = next,
+            subtitleStyle: VideoSubtitleStyle.defaults,
+            initialOrientation: VideoTouchOrientation.landscape,
+            platform: VideoTouchPlatform.android,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.byKey(
+          const ValueKey<String>('touch-gesture-settings-swipe_lookup_1'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Default: edgeNavigation = ON, mode = peek -> all controls visible.
+      expect(
+        find.byKey(const ValueKey<String>('touch-swipe-edge-mode')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('touch-swipe-show-peek-badge')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('touch-swipe-show-edge-indicator')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('touch-swipe-show-cancel-pill')),
+        findsOneWidget,
+      );
+
+      // Switch to Seek mode -> peek offset badge toggle hides, edge indicator stays.
+      final Finder seekSegment = find.text('Seek video');
+      await tester.ensureVisible(seekSegment);
+      await tester.tap(seekSegment);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey<String>('touch-swipe-show-peek-badge')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('touch-swipe-show-edge-indicator')),
+        findsOneWidget,
+      );
+
+      // Disable edge navigation -> mode selector & edge toggles hide; cancel pill stays.
+      final Finder edgeNavSwitch = find.byKey(
+        const ValueKey<String>('touch-swipe-edge-nav'),
+      );
+      await tester.ensureVisible(edgeNavSwitch);
+      await tester.tap(edgeNavSwitch);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey<String>('touch-swipe-edge-mode')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('touch-swipe-show-peek-badge')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('touch-swipe-show-edge-indicator')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('touch-swipe-show-cancel-pill')),
+        findsOneWidget,
+      );
     },
   );
 }

@@ -112,8 +112,10 @@ extension _VideoPortrait on _VideoFushiPageState {
       videoAspectRatio: _videoAspectRatio,
       video: _webMode ? _wrapWebVideoSurface(video) : video,
       currentCue: VideoPortraitCurrentCue(
+        key: _portraitCurrentCueKey,
         listenable: controller,
         currentCue: () => controller.currentCue,
+        swipeLookupListenable: _swipeLookupOverlay,
         onLookup: _handleSubtitleListLookup,
         onTapCue: _handleSubtitleJumpTap,
         emptyHint: t.video_portrait_no_cue,
