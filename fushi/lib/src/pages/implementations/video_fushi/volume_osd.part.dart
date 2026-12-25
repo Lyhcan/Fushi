@@ -225,13 +225,21 @@ extension _VideoVolumeOsd on _VideoFushiPageState {
     await _applyUserVideoVolume(next, persist: false, applyToController: false);
   }
 
-  void _showLevelHud(_VideoLevelHudKind kind, double value) {
+  void _showLevelHud(
+    _VideoLevelHudKind kind,
+    double value, {
+    bool isAuto = false,
+  }) {
     if (!mounted) return;
     final double max = kind == _VideoLevelHudKind.rightVolume
         ? _maxVideoVolume
         : 100.0;
     final double clamped = value.clamp(0.0, max).toDouble();
-    _levelHudNotifier.value = _VideoLevelHudState(kind: kind, value: clamped);
+    _levelHudNotifier.value = _VideoLevelHudState(
+      kind: kind,
+      value: clamped,
+      isAuto: isAuto,
+    );
     _levelHudTimer?.cancel();
     _levelHudTimer = Timer(const Duration(milliseconds: 1600), () {
       if (!mounted) return;
@@ -245,6 +253,17 @@ extension _VideoVolumeOsd on _VideoFushiPageState {
 
   void _showBrightnessOsd(double brightness) {
     _showLevelHud(_VideoLevelHudKind.leftBrightness, brightness);
+  }
+
+  void _showBrightnessAutoOsd() {
+    _showLevelHud(_VideoLevelHudKind.leftBrightness, 0.0, isAuto: true);
+  }
+
+  void _hideLevelHud() {
+    _levelHudTimer?.cancel();
+    _levelHudTimer = null;
+    if (!mounted) return;
+    _levelHudNotifier.value = null;
   }
 
   /// media_kit 移动控制条的「右半区竖滑调音量」回调（TODO-057）。media_kit
@@ -266,6 +285,8 @@ extension _VideoVolumeOsd on _VideoFushiPageState {
   void _onMediaKitBrightnessChanged(double value) {
     if (!_brightness.canControl) return;
     final double clamped = value.clamp(0.0, 1.0).toDouble();
+    _screenBrightnessIsAuto = false;
+    _currentScreenBrightness = clamped;
     _showBrightnessOsd(clamped * 100.0);
     unawaited(_brightness.setBrightness(clamped));
   }
@@ -277,7 +298,22 @@ extension _VideoVolumeOsd on _VideoFushiPageState {
     final double? current = await _brightness.currentBrightness();
     if (current == null) return;
     _enterBrightness = current;
+    _autoSystemBrightness ??= current;
     _currentScreenBrightness ??= current;
+  }
+
+  Future<void> _refreshAutoSystemBrightness() async {
+    if (!_brightness.canControl) return;
+    final double? current = await _brightness.currentBrightness();
+    if (current == null || !mounted) return;
+    _autoSystemBrightness = current;
+  }
+
+  Future<void> _applyBrightnessAuto() async {
+    await _brightness.restore(previous: _enterBrightness);
+    if (_screenBrightnessIsAuto) {
+      await _refreshAutoSystemBrightness();
+    }
   }
 
   Widget _buildRightVolumeIndicator(double volume) {
@@ -308,16 +344,22 @@ extension _VideoVolumeOsd on _VideoFushiPageState {
     );
   }
 
-  Widget _buildLeftBrightnessIndicator(double brightness) {
+  Widget _buildLeftBrightnessIndicator(
+    double brightness, {
+    bool isAuto = false,
+  }) {
     final ColorScheme cs = _videoChromeColorScheme(context);
-    final double clamped = brightness.clamp(0.0, 100.0).toDouble();
+    final double clamped = isAuto
+        ? 0.0
+        : brightness.clamp(0.0, 100.0).toDouble();
     final Color textColor = _osdTextColor(cs);
     final double scale = _videoUiScale;
     return IgnorePointer(
       child: VideoLevelHudCard(
         value: clamped,
+        valueLabel: isAuto ? t.design_system_auto : null,
         uiScale: scale,
-        icon: _brightnessIconFor(clamped),
+        icon: isAuto ? FushiIcons.brightnessAuto : _brightnessIconFor(clamped),
         alignment: Alignment.centerLeft,
         minimum: EdgeInsets.only(
           left: 76 * scale,
@@ -351,7 +393,10 @@ extension _VideoVolumeOsd on _VideoFushiPageState {
                     ? const SizedBox.shrink()
                     : switch (hud.kind) {
                         _VideoLevelHudKind.leftBrightness =>
-                          _buildLeftBrightnessIndicator(hud.value),
+                          _buildLeftBrightnessIndicator(
+                            hud.value,
+                            isAuto: hud.isAuto,
+                          ),
                         _VideoLevelHudKind.rightVolume =>
                           _buildRightVolumeIndicator(hud.value),
                       },

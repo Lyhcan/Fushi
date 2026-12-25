@@ -5,6 +5,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fushi/src/media/video/video_control_customization.dart';
 import 'package:fushi/src/media/video/video_control_popover_placement.dart';
 import 'package:fushi/src/media/video/video_volume_overlays.dart';
+import 'package:fushi/src/utils/adaptive/adaptive_platform.dart';
+import 'package:fushi/src/utils/fushi_icons.dart';
 import '../../pages/video_fushi_page_source_corpus.dart';
 
 void main() {
@@ -371,6 +373,124 @@ void main() {
           },
         );
       }
+    }
+
+    for (final String label in const <String>['Auto', 'Automático']) {
+      testWidgets(
+        'brightness HUD card shows "$label" cleanly in M3E mode without overflow',
+        (WidgetTester tester) async {
+          await setViewport(tester, const Size(844, 390));
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Builder(
+                builder: (BuildContext context) {
+                  final ColorScheme cs = Theme.of(context).colorScheme;
+                  return Scaffold(
+                    body: Stack(
+                      children: <Widget>[
+                        VideoLevelHudCard(
+                          value: 0,
+                          valueLabel: label,
+                          uiScale: 1.0,
+                          icon: FushiIcons.brightnessAuto,
+                          alignment: Alignment.centerLeft,
+                          minimum: const EdgeInsets.only(
+                            left: 76,
+                            top: 16,
+                            right: 16,
+                            bottom: 16,
+                          ),
+                          surfaceColor: cs.inverseSurface.withValues(
+                            alpha: 0.82,
+                          ),
+                          textColor: cs.onInverseSurface,
+                          shadowColor: cs.shadow,
+                          frameKey: videoBrightnessHudFrameKey,
+                          progressKey: videoBrightnessHudProgressKey,
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+          );
+
+          expect(tester.takeException(), isNull);
+          expect(find.text(label), findsOneWidget);
+          final Size frameSize = tester.getSize(
+            find.byKey(videoBrightnessHudFrameKey),
+          );
+          final Size progressSize = tester.getSize(
+            find.byKey(videoBrightnessHudProgressKey),
+          );
+          expect(frameSize.height, greaterThan(40));
+          expect(frameSize.height, lessThanOrEqualTo(72));
+          expect(progressSize.height, closeTo(4, 0.1));
+        },
+      );
+
+      testWidgets(
+        'brightness HUD card shows "$label" cleanly in Cupertino/Glass mode without overflow',
+        (WidgetTester tester) async {
+          await setViewport(tester, const Size(844, 390));
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: ThemeData.dark().copyWith(
+                extensions: const <ThemeExtension<dynamic>>[
+                  FushiGlassTheme(
+                    FushiGlassMaterial.minimal,
+                    glassDesign: true,
+                  ),
+                ],
+              ),
+              home: Builder(
+                builder: (BuildContext context) {
+                  final ColorScheme cs = Theme.of(context).colorScheme;
+                  return Scaffold(
+                    body: Stack(
+                      children: <Widget>[
+                        VideoLevelHudCard(
+                          value: 0,
+                          valueLabel: label,
+                          uiScale: 1.0,
+                          icon: FushiIcons.brightnessAuto,
+                          alignment: Alignment.centerLeft,
+                          minimum: const EdgeInsets.only(
+                            left: 76,
+                            top: 16,
+                            right: 16,
+                            bottom: 16,
+                          ),
+                          surfaceColor: cs.inverseSurface.withValues(
+                            alpha: 0.82,
+                          ),
+                          textColor: cs.onInverseSurface,
+                          shadowColor: cs.shadow,
+                          frameKey: videoBrightnessHudFrameKey,
+                          progressKey: videoBrightnessHudProgressKey,
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+          );
+
+          expect(tester.takeException(), isNull);
+          expect(find.text(label), findsOneWidget);
+          final Size frameSize = tester.getSize(
+            find.byKey(videoBrightnessHudFrameKey),
+          );
+          final Size progressSize = tester.getSize(
+            find.byKey(videoBrightnessHudProgressKey),
+          );
+          expect(frameSize.width, closeTo(48, 0.1));
+          expect(frameSize.height, closeTo(168, 0.1));
+          expect(progressSize.height, closeTo(0, 0.1));
+        },
+      );
     }
   });
 }

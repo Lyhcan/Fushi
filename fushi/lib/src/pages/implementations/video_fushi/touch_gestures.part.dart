@@ -655,23 +655,62 @@ extension _VideoTouchGestures on _VideoFushiPageState {
             : 1.0;
         final bool invert =
             start.params[VideoTouchParamKeys.invertDirection] == true;
-        return _BrightnessContinuousSession(
-          brightnessController: _brightness,
-          startBrightness: _currentScreenBrightness ?? _enterBrightness ?? 0.5,
+        final bool startedInAuto = _screenBrightnessIsAuto;
+        final double startLevel = startedInAuto
+            ? (_autoSystemBrightness ?? _enterBrightness ?? 0.5)
+            : (_currentScreenBrightness ?? _enterBrightness ?? 0.5);
+        return VideoTouchBrightnessSession(
+          startBrightness: startLevel,
+          startedInAuto: startedInAuto,
           sensitivityPx:
               _VideoFushiPageState._videoVerticalGestureSensitivity /
               multiplier,
+          enterAutoThresholdDp:
+              VideoTouchBrightnessSession.enterAutoThresholdDpFor(multiplier),
+          exitAutoHysteresisDp:
+              VideoTouchBrightnessSession.exitAutoHysteresisDpFor(multiplier),
           invertDirection: invert,
-          onChanged: (double level) {
+          onManualChanged: (double level) {
+            _screenBrightnessIsAuto = false;
             _currentScreenBrightness = level;
             if (mounted) _showBrightnessOsd(level * 100.0);
             unawaited(_brightness.setBrightness(level));
           },
-          onRevert: (double level) {
-            // Micro-care #2: revert to pre-drag brightness on cancel, reserving
-            // ScreenBrightnessController.restore() strictly for dispose().
+          onEnterAuto: () {
+            _screenBrightnessIsAuto = true;
+            _currentScreenBrightness = null;
+            if (mounted) _showBrightnessAutoOsd();
+            unawaited(_applyBrightnessAuto());
+          },
+          onKeepHudAlive: (bool isAuto, double level) {
+            if (!mounted) return;
+            if (isAuto) {
+              _showBrightnessAutoOsd();
+            } else {
+              _showBrightnessOsd(level * 100.0);
+            }
+          },
+          onBoundaryHaptic: () {
+            if (_touchGestureConfig.value.settings.hapticFeedbackEnabled) {
+              _triggerTouchHaptic();
+            }
+          },
+          onCommit: (bool endedInAuto, double lastManualLevel) {
+            if (endedInAuto) {
+              unawaited(_refreshAutoSystemBrightness());
+            }
+          },
+          onRevertManual: (double level) {
+            _screenBrightnessIsAuto = false;
             _currentScreenBrightness = level;
+            _hideLevelHud();
             unawaited(_brightness.setBrightness(level));
+          },
+          onRevertAuto: () {
+            _screenBrightnessIsAuto = true;
+            _currentScreenBrightness = null;
+            _hideLevelHud();
+            unawaited(_applyBrightnessAuto());
           },
         );
 
@@ -939,52 +978,6 @@ class _VolumeContinuousSession implements VideoTouchContinuousSession {
   @override
   void onCancel() {
     onRevert(startVolume);
-  }
-}
-
-class _BrightnessContinuousSession implements VideoTouchContinuousSession {
-  _BrightnessContinuousSession({
-    required this.brightnessController,
-    required this.startBrightness,
-    required this.sensitivityPx,
-    this.invertDirection = false,
-    required this.onChanged,
-    required this.onRevert,
-  });
-
-  final ScreenBrightnessController brightnessController;
-  final double startBrightness;
-  final double sensitivityPx;
-  final bool invertDirection;
-  final ValueChanged<double> onChanged;
-  final ValueChanged<double> onRevert;
-
-  VideoTouchAxis _axis = VideoTouchAxis.vertical;
-
-  @override
-  void onStart(VideoTouchContinuousStart event) {
-    _axis = event.axis;
-  }
-
-  @override
-  void onUpdate(VideoTouchContinuousUpdate event) {
-    if (!brightnessController.canControl) return;
-    final double baseSign = _axis == VideoTouchAxis.vertical ? -1.0 : 1.0;
-    final double sign = invertDirection ? -baseSign : baseSign;
-    final double next =
-        (startBrightness + sign * (event.cumulativePrimary / sensitivityPx))
-            .clamp(0.0, 1.0)
-            .toDouble();
-    onChanged(next);
-  }
-
-  @override
-  void onEnd(VideoTouchContinuousEnd event) {}
-
-  @override
-  void onCancel() {
-    if (!brightnessController.canControl) return;
-    onRevert(startBrightness);
   }
 }
 

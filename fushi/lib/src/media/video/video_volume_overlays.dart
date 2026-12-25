@@ -438,6 +438,7 @@ class VideoLevelHudCard extends StatelessWidget {
     required this.frameKey,
     required this.progressKey,
     this.maximum = 100.0,
+    this.valueLabel,
   });
 
   final double value;
@@ -445,6 +446,9 @@ class VideoLevelHudCard extends StatelessWidget {
   /// 电平满格对应的值：亮度恒 100；音量是音量上限（150 / 200 时 100% 不再满格，
   /// 数字照实显示放大后的百分比）。
   final double maximum;
+
+  /// 可选显示文本（如系统亮度「自动」）；为空时 M3E 显示百分比、Apple 仅示电平条。
+  final String? valueLabel;
   final double uiScale;
   final IconData icon;
   final AlignmentGeometry alignment;
@@ -509,10 +513,13 @@ class VideoLevelHudCard extends StatelessWidget {
                               fontSize: 15 * scale,
                               fontWeight: FontWeight.w700,
                             ),
-                            child: Text(
-                              '${clamped.round()}%',
-                              maxLines: 1,
-                              overflow: TextOverflow.clip,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: Text(
+                                valueLabel ?? '${clamped.round()}%',
+                                maxLines: 1,
+                              ),
                             ),
                           ),
                         ),
@@ -586,6 +593,27 @@ class VideoLevelHudCard extends StatelessWidget {
                             child: const ColoredBox(color: Colors.white),
                           ),
                         ),
+                        if (valueLabel != null)
+                          Center(
+                            child: Padding(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: 3 * scale,
+                              ),
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  valueLabel!,
+                                  maxLines: 1,
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 11 * scale,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: -0.2,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
                       ],
                     ),
                   ),

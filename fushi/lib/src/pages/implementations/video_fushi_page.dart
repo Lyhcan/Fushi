@@ -1494,10 +1494,15 @@ class _VideoOsdMessage {
 enum _VideoLevelHudKind { leftBrightness, rightVolume }
 
 class _VideoLevelHudState {
-  const _VideoLevelHudState({required this.kind, required this.value});
+  const _VideoLevelHudState({
+    required this.kind,
+    required this.value,
+    this.isAuto = false,
+  });
 
   final _VideoLevelHudKind kind;
   final double value;
+  final bool isAuto;
 }
 
 /// 集成测试钩子（仅测试用）：对当前 [VideoFushiPage] 的 [State] 读播放位置 /
@@ -2047,6 +2052,8 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
       ValueNotifier<_VideoTouchEditorSession?>(null);
   Duration _touchSeekPreviewLastDelta = Duration.zero;
   double? _currentScreenBrightness;
+  bool _screenBrightnessIsAuto = false;
+  double? _autoSystemBrightness;
   VideoTouchGestureConfig? _pendingTouchGesturePersist;
   Timer? _touchGesturePersistDebounce;
   double? _touchHoldBaseSpeed;
@@ -4703,6 +4710,9 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
         // 多任务切回后 Android 会把系统栏恢复显示，immersiveSticky 只在进入时设一次
         // 不会自动复申 → 这里主动重设，保证「一直隐藏」。桌面 no-op。
         unawaited(_applyVideoImmersiveMode());
+        if (_screenBrightnessIsAuto) {
+          unawaited(_refreshAutoSystemBrightness());
+        }
         // 切窗 / 系统对话框返回（TODO-040 ①）：窗口重新激活时若键盘所有权仍属
         // 本页（页面或其全屏路由是当前路由、无查词浮层），把焦点收回视频——
         // OS 层焦点丢失后 Flutter 不保证归还到原节点。
