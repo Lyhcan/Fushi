@@ -3,6 +3,8 @@ import 'package:flutter/widgets.dart';
 
 import 'package:fushi/src/media/video/subtitle_waveform_segments.dart'
     show SubtitleWaveformSegmentLoader, SubtitleWaveformSegments;
+import 'package:fushi/src/media/video/touch_gestures/video_touch_gesture_area_editor.dart';
+import 'package:fushi/src/media/video/touch_gestures/video_touch_gestures.dart';
 import 'package:fushi/src/media/video/video_asbplayer_config.dart';
 import 'package:fushi/src/media/video/video_control_customization.dart';
 import 'package:fushi/src/media/video/video_custom_action_bindings.dart';
@@ -96,6 +98,9 @@ class VideoQuickSettingsHost extends VideoSettingsHost {
     this.audioTrackSection,
     this.subtitleTrackSection,
     this.onSubtitleCategoryShown,
+    this.touchGestureConfigListenable,
+    this.onTouchGestureConfigChanged,
+    this.onOpenTouchGestureAreaEditor,
   });
 
   /// 实际 app UI scale。视频路由把 [FushiAppUiScale] 中和为 1.0，面板内继承的
@@ -270,4 +275,13 @@ class VideoQuickSettingsHost extends VideoSettingsHost {
   final Widget? audioTrackSection;
   final Widget? subtitleTrackSection;
   final VoidCallback? onSubtitleCategoryShown;
+
+  // ── 统一触控手势（Phase G3：实时配置 + 画面暂停编辑覆盖层）───────────────
+  final ValueListenable<VideoTouchGestureConfig>? touchGestureConfigListenable;
+  final Future<void> Function(VideoTouchGestureConfig config)?
+  onTouchGestureConfigChanged;
+  final Future<VideoTouchAreaEditorResult?> Function(
+    VideoTouchAreaEditorRequest request,
+  )?
+  onOpenTouchGestureAreaEditor;
 }

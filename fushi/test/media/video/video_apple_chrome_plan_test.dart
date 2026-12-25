@@ -242,5 +242,43 @@ void main() {
         VideoControlItem.screenshot,
       ]);
     });
+
+    test(
+      'touchGestures placed in topRight or bottomRight maps to Apple Glass regions',
+      () {
+        final VideoControlLayout topLayout = VideoControlLayout.currentChrome
+            .moveItem(
+              VideoControlItem.touchGestures,
+              VideoControlSlot.topRight,
+            );
+        final VideoControlLayout bottomLayout = VideoControlLayout.currentChrome
+            .moveItem(
+              VideoControlItem.touchGestures,
+              VideoControlSlot.bottomRight,
+            );
+        for (final VideoAppleChromeForm form in VideoAppleChromeForm.values) {
+          final VideoAppleChromePlan topPlan = planVideoAppleChrome(
+            layout: topLayout,
+            form: form,
+            renders: (_) => true,
+          );
+          expect(
+            _items(topPlan.topTrailing),
+            contains(VideoControlItem.touchGestures),
+            reason: 'topRight on $form',
+          );
+          final VideoAppleChromePlan bottomPlan = planVideoAppleChrome(
+            layout: bottomLayout,
+            form: form,
+            renders: (_) => true,
+          );
+          expect(
+            _items(bottomPlan.bottomTrailing),
+            contains(VideoControlItem.touchGestures),
+            reason: 'bottomRight on $form',
+          );
+        }
+      },
+    );
   });
 }

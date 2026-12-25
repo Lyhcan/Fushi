@@ -374,6 +374,7 @@ import 'package:fushi_engine/media/video/video_book_repository.dart';
 import 'package:fushi_engine/media/video/video_path_migration.dart'
     show MovedMediaFiles;
 import 'package:fushi/src/media/video/video_chrome_colors.dart';
+import 'package:fushi/src/media/video/touch_gestures/video_touch_gesture_area_editor.dart';
 import 'package:fushi/src/media/video/touch_gestures/video_touch_gesture_surface.dart';
 import 'package:fushi/src/media/video/touch_gestures/video_touch_gestures.dart';
 import 'package:fushi/src/media/video/video_chrome_hit_test.dart';
@@ -2032,6 +2033,10 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
   /// Phase G2: isolated 120 Hz scrub-seek preview delta (zero page rebuilds).
   final ValueNotifier<Duration?> _touchSeekPreviewDelta =
       ValueNotifier<Duration?>(null);
+
+  /// Phase G3: active full-screen visual area editor session inside the player.
+  final ValueNotifier<_VideoTouchEditorSession?> _touchGestureEditorSession =
+      ValueNotifier<_VideoTouchEditorSession?>(null);
   Duration _touchSeekPreviewLastDelta = Duration.zero;
   double? _currentScreenBrightness;
   VideoTouchGestureConfig? _pendingTouchGesturePersist;
@@ -4567,6 +4572,9 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     // 聊天回放栏与字幕列表同为推挤式侧栏：进 [_hasVideoOverlay]（光标策略）。
     _liveChatVisible.addListener(_applyControlsVisibilityFromMediaKit);
     _videoControlEditMode.addListener(_applyControlsVisibilityFromMediaKit);
+    _touchGestureEditorSession.addListener(
+      _applyControlsVisibilityFromMediaKit,
+    );
     // 学习计时门的页内遮挡输入（侧板 / 布局编辑；剧集列表不盖画面、不停表）。
     _videoSidePanel.addListener(_syncStudyClockLocalCover);
     _videoControlEditMode.addListener(_syncStudyClockLocalCover);
@@ -4591,6 +4599,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     _videoSidePanel.addListener(_touchGestureCancelSignal.poke);
     _episodeListVisible.addListener(_touchGestureCancelSignal.poke);
     _videoControlEditMode.addListener(_touchGestureCancelSignal.poke);
+    _touchGestureEditorSession.addListener(_touchGestureCancelSignal.poke);
     _miniSurface.addListener(_touchGestureCancelSignal.poke);
     _exitFlushCallback = ExitFlushRegistry.instance.register(
       _flushAllForProcessExit,
@@ -8595,6 +8604,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     _videoSidePanel.removeListener(_touchGestureCancelSignal.poke);
     _episodeListVisible.removeListener(_touchGestureCancelSignal.poke);
     _videoControlEditMode.removeListener(_touchGestureCancelSignal.poke);
+    _touchGestureEditorSession.removeListener(_touchGestureCancelSignal.poke);
     _miniSurface.removeListener(_touchGestureCancelSignal.poke);
     _touchGestureCancelSignal.poke();
     // BUG-2105：进程级显示态（系统栏回调 / 横屏锁 / macOS 交通灯）统一在
@@ -8704,6 +8714,9 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     _episodeListVisible.removeListener(_applyControlsVisibilityFromMediaKit);
     _liveChatVisible.removeListener(_applyControlsVisibilityFromMediaKit);
     _videoControlEditMode.removeListener(_applyControlsVisibilityFromMediaKit);
+    _touchGestureEditorSession.removeListener(
+      _applyControlsVisibilityFromMediaKit,
+    );
     _videoSidePanel.removeListener(_syncStudyClockLocalCover);
     _videoControlEditMode.removeListener(_syncStudyClockLocalCover);
     // BUG-1798：与上面六个门控同批摘监听（顺序同理——回调读多个 notifier，先摘再 dispose）。
@@ -8750,6 +8763,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     _restartHideTimerSignal.dispose();
     _controlsCommandSignal.dispose();
     _touchGestureCancelSignal.dispose();
+    _touchGestureEditorSession.dispose();
     _touchGestureConfig.dispose();
     _touchSeekPreviewDelta.dispose();
     _controlsHeld.dispose();
@@ -8870,6 +8884,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
       _liveChatVisible.value ||
       _episodeListVisible.value ||
       _videoControlEditMode.value ||
+      _touchGestureEditorSession.value != null ||
       _lookupOverlayActive.value;
 
   /// 「查词浮层此刻占着指针」的门控真值（BUG-1798）。
@@ -8902,7 +8917,9 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
   // 按钮应继续可见可用（用户：「字幕列表只是侧边栏，左边的按钮应该还可以换出」）。仅真正盖在
   // 控制条之上的 overlay（[_videoSidePanel] 设置 / 音轨 / 倍速等）和编辑态才压制。
   bool get _videoSideActionRailStronglySuppressed =>
-      _videoSidePanel.value != null || _videoControlEditMode.value;
+      _videoSidePanel.value != null ||
+      _videoControlEditMode.value ||
+      _touchGestureEditorSession.value != null;
 
   /// 是否当前用 media_kit 桌面控制条（仅桌面三端有 hover 自动隐藏语义）。
   bool get _isDesktopVideoControls {
@@ -10190,6 +10207,10 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
   /// 必须一并进表——漏掉它就是「pinned popover 开着按 Esc，页面退了、浮层还在」，
   /// 与 BUG-1862 的原始症状同形。
   bool _dismissTopForegroundLayer() {
+    if (_touchGestureEditorSession.value != null) {
+      _closeTouchGestureAreaEditor(null);
+      return true;
+    }
     final VideoForegroundLayer? layer = topVideoForegroundLayer(
       hasVisibleDictionaryPopup: _hasVisiblePopup,
       controlEditActive: _videoControlEditMode.value,
@@ -11414,6 +11435,10 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
         on = panel == _VideoSidePanelKind.chapters;
       case VideoControlItem.settings:
         on = panel == _VideoSidePanelKind.settings;
+      case VideoControlItem.touchGestures:
+        on =
+            panel == _VideoSidePanelKind.settings &&
+            _settingsInitialCategory == settings_dest.VideoGroup.gestures.name;
       case VideoControlItem.statistics:
         on = panel == _VideoSidePanelKind.statistics;
       // 计时键：手动暂停着 = secondary 选中态（「计时已停」是要一眼看到的状态）。
@@ -11881,6 +11906,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
       case VideoControlItem.liveChat:
       case VideoControlItem.danmaku:
       case VideoControlItem.ocrFrame:
+      case VideoControlItem.touchGestures:
       case VideoControlItem.statistics:
       case VideoControlItem.studyTimer:
       // 自定义「快捷键」按钮就是一个普通图标按钮：图标 / tooltip 由绑定动作决定
@@ -12078,6 +12104,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
       case VideoControlItem.replayCue:
       case VideoControlItem.screenshot:
       case VideoControlItem.ocrFrame:
+      case VideoControlItem.touchGestures:
       case VideoControlItem.clipExport:
       case VideoControlItem.subtitleTrack:
       case VideoControlItem.audioTrack:
@@ -12364,6 +12391,8 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
         return Icons.photo_camera_outlined;
       case VideoControlItem.ocrFrame:
         return FushiIcons.ocr;
+      case VideoControlItem.touchGestures:
+        return FushiIcons.touch;
       case VideoControlItem.statistics:
         return FushiIcons.statistics;
       // 图标按手动暂停旗换（[_studyClockManualPaused] 在 [_videoChromeToneListenable] 里）。
@@ -12473,6 +12502,8 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
         return t.video_control_screenshot;
       case VideoControlItem.ocrFrame:
         return t.video_control_ocr_frame;
+      case VideoControlItem.touchGestures:
+        return t.video_settings_cat_gestures;
       case VideoControlItem.statistics:
         return t.video_stats_title;
       // 文案是「按下去会怎样」（同小说计时键）。
@@ -12635,6 +12666,12 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
         break;
       case VideoControlItem.ocrFrame:
         _ocrCurrentFrame();
+        break;
+      case VideoControlItem.touchGestures:
+        _showPlayerSettings(
+          sourceSlot: sourceSlot,
+          initialCategory: settings_dest.VideoGroup.gestures.name,
+        );
         break;
       case VideoControlItem.statistics:
         _toggleVideoStatisticsPanel(sourceSlot: sourceSlot);
@@ -12835,6 +12872,8 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
             item != VideoControlItem.danmaku &&
             // 识别当前画面同理：默认不出现、不进「⋯」，用户拖上播放器才有。
             item != VideoControlItem.ocrFrame &&
+            // 触摸手势入口同理：默认不出现、不进「⋯」，用户拖上播放器才有。
+            item != VideoControlItem.touchGestures &&
             item.isChipRenderable &&
             _shouldRenderControlItem(item))
           VideoBarEntry(
@@ -14272,6 +14311,12 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
       // TODO-1350（字幕轨即时加载）：进入「字幕」分类时（重新）枚举当前视频字幕源，让
       // 字幕轨列表在打开分类那一刻就加载，不再依赖「字幕轨」按钮预填 / 关掉重开。
       onSubtitleCategoryShown: _ensureSubtitleMenuSourcesLoaded,
+      touchGestureConfigListenable: _touchGestureConfig,
+      onTouchGestureConfigChanged: (VideoTouchGestureConfig next) async {
+        _touchGestureConfig.value = next;
+        _queuePersistTouchGestures(next);
+      },
+      onOpenTouchGestureAreaEditor: _openTouchGestureAreaEditor,
       // 主题不再在视频设置里单列：主题属于全局「外观」设置，视频画面自动继承 app 主题
       // （含自定义主题），无需在此重复暴露「视频主题」。
     );

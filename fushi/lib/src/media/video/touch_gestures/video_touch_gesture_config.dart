@@ -9,6 +9,33 @@ import 'package:fushi/src/media/video/touch_gestures/video_touch_gesture_area.da
 import 'package:fushi/src/media/video/touch_gestures/video_touch_gesture_catalog.dart';
 import 'package:fushi/src/media/video/touch_gestures/video_touch_gesture_presets.dart';
 
+/// Default vertical drag distance (dp) representing a full 0–100% range.
+const double kVideoTouchDefaultVerticalRangeDp = 320.0;
+
+/// Minimum customizable vertical drag distance (dp).
+const double kVideoTouchMinVerticalRangeDp = 120.0;
+
+/// Maximum customizable vertical drag distance (dp).
+const double kVideoTouchMaxVerticalRangeDp = 640.0;
+
+/// Converts a user-friendly vertical drag distance in `dp` (for 0–100%) to the
+/// engine's sensitivity multiplier (`320 / dp`).
+double videoTouchDpToSensitivity(double dp) {
+  final double safeDp = dp.isFinite
+      ? dp.clamp(kVideoTouchMinVerticalRangeDp, kVideoTouchMaxVerticalRangeDp)
+      : kVideoTouchDefaultVerticalRangeDp;
+  return (kVideoTouchDefaultVerticalRangeDp / safeDp).clamp(0.2, 3.0);
+}
+
+/// Converts the engine's sensitivity multiplier back to vertical drag `dp`.
+double videoTouchSensitivityToDp(double sensitivity) {
+  final double safe = sensitivity.isFinite ? sensitivity.clamp(0.5, 2.67) : 1.0;
+  return (kVideoTouchDefaultVerticalRangeDp / safe).roundToDouble().clamp(
+    kVideoTouchMinVerticalRangeDp,
+    kVideoTouchMaxVerticalRangeDp,
+  );
+}
+
 /// Video player orientation slot for touch gesture bindings.
 enum VideoTouchOrientation {
   landscape('landscape'),
@@ -254,6 +281,21 @@ class VideoTouchGesture {
     final Object? raw = params[VideoTouchParamKeys.seconds];
     if (raw is! num) return null;
     return raw.round().clamp(1, 300);
+  }
+
+  /// Optional full-width scrub seek span override in seconds (`15..600`).
+  ///
+  /// When `null`, `scrubSeek` uses [dragSeekSensitivityParam] (`low`/`medium`/`high`).
+  int? get scrubSeekCustomSecondsParam {
+    final Object? raw = params[VideoTouchParamKeys.seconds];
+    if (raw is! num || !raw.isFinite) return null;
+    return raw.round().clamp(15, 600);
+  }
+
+  /// Whether a continuous volume/brightness drag direction is inverted.
+  bool get invertDirectionParam {
+    final Object? raw = params[VideoTouchParamKeys.invertDirection];
+    return raw is bool ? raw : false;
   }
 
   /// Temporary speed multiplier for `temporarySpeed` (`0.25..4.0`, default `2.0`).

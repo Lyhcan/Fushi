@@ -194,6 +194,9 @@ enum VideoControlItem implements ControlItemSpec<VideoControlSlot> {
   // 自动识别」范围设置（默认关）。与快捷键 videoOcrFrame 同一实现。**默认不在播放器
   // 上**，也不进「⋯」——同弹幕开关，用户在控件布局编辑器里拖进槽位才出现。
   ocrFrame('ocrFrame'),
+  // 触摸手势快捷入口：打开播放设置面板并直接定位到「手势」页签。**默认不在播放器
+  // 上**，也不进「⋯」——同弹幕 / OCR，用户在控件布局编辑器里拖进槽位才出现。
+  touchGestures('touchGestures'),
   // 观看统计侧栏 / 手动停续学习计时（2026-11-07，对齐小说 ReaderControlItem.statistics /
   // studyTimer）。低频：默认移出播放器、进右上「⋯」（同片段导出），布局编辑器里可拖回。
   statistics('statistics'),
@@ -486,6 +489,8 @@ class VideoControlLayout {
       VideoControlItem.danmaku: VideoControlSlot.hidden,
       // 识别当前画面：同弹幕开关，默认不在播放器上，用户自行加。
       VideoControlItem.ocrFrame: VideoControlSlot.hidden,
+      // 触摸手势入口：同弹幕 / OCR，默认不在播放器上，用户自行加。
+      VideoControlItem.touchGestures: VideoControlSlot.hidden,
       // 长步进：默认不在播放器上（进「⋯」），用户自行加。
       VideoControlItem.longSeekBackward: VideoControlSlot.hidden,
       VideoControlItem.longSeekForward: VideoControlSlot.hidden,
@@ -600,6 +605,8 @@ class VideoControlLayout {
           VideoControlItem.danmaku: VideoControlSlot.hidden,
           // 识别当前画面：同弹幕开关（默认移出、不进「⋯」）。
           VideoControlItem.ocrFrame: VideoControlSlot.hidden,
+          // 触摸手势入口：同弹幕 / OCR（默认移出、不进「⋯」）。
+          VideoControlItem.touchGestures: VideoControlSlot.hidden,
           // 长步进：默认移出播放器、进右下「⋯」（同短步进）。
           VideoControlItem.longSeekBackward: VideoControlSlot.hidden,
           VideoControlItem.longSeekForward: VideoControlSlot.hidden,
@@ -846,6 +853,7 @@ class VideoControlLayout {
         // 新增的弹幕开关：老布局解码时同样落 removed，升级后不会凭空冒出来。
         VideoControlItem.danmaku: VideoControlSlot.hidden,
         VideoControlItem.ocrFrame: VideoControlSlot.hidden,
+        VideoControlItem.touchGestures: VideoControlSlot.hidden,
         // 新增的长步进：老布局同样落 removed（只进「⋯」），不挤已定制的栏。
         VideoControlItem.longSeekBackward: VideoControlSlot.hidden,
         VideoControlItem.longSeekForward: VideoControlSlot.hidden,

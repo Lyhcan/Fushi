@@ -7,6 +7,8 @@ import 'package:fushi/src/utils/components/glass/fushi_icon.dart';
 import 'package:fushi/src/utils/fushi_icons.dart';
 import 'package:path/path.dart' as p;
 
+import 'package:fushi/src/media/video/touch_gestures/video_touch_gesture_manager.dart';
+import 'package:fushi/src/media/video/touch_gestures/video_touch_gestures.dart';
 import 'package:fushi/src/media/video/video_asbplayer_config.dart';
 import 'package:fushi/src/media/video/video_control_customization.dart';
 import 'package:fushi/src/media/video/video_custom_action_bindings.dart';
@@ -1168,4 +1170,74 @@ Widget buildVideoImmersiveControlLayoutEditor(SettingsContext context) {
     layout: host.immersiveControlLayout!(),
     onLayoutChanged: host.onImmersiveControlLayoutChanged,
   );
+}
+
+/// 统一触控手势管理视图（Phase G3）：播放页内走 host（实时应用 + 暂停画面编辑
+/// 覆盖层）；全局设置页无 host 时订阅 prefsRepo 并打开居中比例预览编辑页。
+Widget buildVideoTouchGesturesManager(SettingsContext settingsContext) {
+  final VideoQuickSettingsHost? host = videoQuickSettingsHostOf(
+    settingsContext,
+  );
+  if (host != null &&
+      host.touchGestureConfigListenable != null &&
+      host.onTouchGestureConfigChanged != null) {
+    return VideoTouchGestureManager(
+      configListenable: host.touchGestureConfigListenable!,
+      onConfigChanged: host.onTouchGestureConfigChanged!,
+      subtitleStyle: host.subtitleStyle(),
+      onOpenAreaEditor: host.onOpenTouchGestureAreaEditor,
+    );
+  }
+  return _GlobalVideoTouchGesturesBridge(settingsContext: settingsContext);
+}
+
+class _GlobalVideoTouchGesturesBridge extends StatefulWidget {
+  const _GlobalVideoTouchGesturesBridge({required this.settingsContext});
+
+  final SettingsContext settingsContext;
+
+  @override
+  State<_GlobalVideoTouchGesturesBridge> createState() =>
+      _GlobalVideoTouchGesturesBridgeState();
+}
+
+class _GlobalVideoTouchGesturesBridgeState
+    extends State<_GlobalVideoTouchGesturesBridge> {
+  late final ValueNotifier<VideoTouchGestureConfig> _notifier =
+      ValueNotifier<VideoTouchGestureConfig>(
+        widget.settingsContext.appModel.videoTouchGestures,
+      );
+
+  @override
+  void initState() {
+    super.initState();
+    widget.settingsContext.appModel.prefsRepo.addListener(_syncFromPrefs);
+  }
+
+  @override
+  void dispose() {
+    widget.settingsContext.appModel.prefsRepo.removeListener(_syncFromPrefs);
+    _notifier.dispose();
+    super.dispose();
+  }
+
+  void _syncFromPrefs() {
+    final VideoTouchGestureConfig next =
+        widget.settingsContext.appModel.videoTouchGestures;
+    if (next != _notifier.value) {
+      _notifier.value = next;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return VideoTouchGestureManager(
+      configListenable: _notifier,
+      onConfigChanged: (VideoTouchGestureConfig next) async {
+        _notifier.value = next;
+        await widget.settingsContext.appModel.setVideoTouchGestures(next);
+      },
+      subtitleStyle: currentVideoSubtitleStyle(widget.settingsContext),
+    );
+  }
 }

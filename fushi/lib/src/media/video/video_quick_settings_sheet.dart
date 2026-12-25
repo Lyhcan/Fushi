@@ -91,6 +91,7 @@ class VideoQuickSettingsSheet extends StatefulWidget {
     VideoGroup.shaders,
     VideoGroup.mpv,
     VideoGroup.danmaku,
+    VideoGroup.gestures,
     VideoGroup.controls,
   ];
 
@@ -407,6 +408,8 @@ class _VideoQuickSettingsSheetState extends State<VideoQuickSettingsSheet>
         return t.video_settings_cat_picture;
       case VideoGroup.danmaku:
         return t.video_settings_cat_danmaku;
+      case VideoGroup.gestures:
+        return t.video_settings_cat_gestures;
       case VideoGroup.controls:
         return t.video_settings_cat_controls;
     }
@@ -428,6 +431,8 @@ class _VideoQuickSettingsSheetState extends State<VideoQuickSettingsSheet>
         return t.video_settings_cat_picture_hint;
       case VideoGroup.danmaku:
         return t.video_settings_cat_danmaku_hint;
+      case VideoGroup.gestures:
+        return t.video_settings_cat_gestures_hint;
       case VideoGroup.controls:
         return t.video_settings_cat_controls_hint;
     }
@@ -580,6 +585,34 @@ class _VideoQuickSettingsSheetState extends State<VideoQuickSettingsSheet>
                 ],
               ),
         ];
+      case VideoGroup.gestures:
+        // 统一触控手势管理页自带卡片与分组，走整页正文避免再套一层设置行外框。
+        for (final SettingsSection s in base.sections) {
+          for (final SettingsItem item in s.items) {
+            if (item is SettingsCustomItem &&
+                item.id == _touchGesturesItemId &&
+                item.isVisible(settingsContext)) {
+              shaderBody = item.builder;
+            }
+          }
+        }
+        sections = <SettingsSection>[
+          for (final SettingsSection s in base.sections)
+            if (s.items.any((SettingsItem i) => i.id != _touchGesturesItemId))
+              SettingsSection(
+                id: s.id,
+                title: s.title,
+                footer: s.footer,
+                visible: s.visible,
+                presentation: s.presentation,
+                summaryBuilder: s.summaryBuilder,
+                liveListenable: s.liveListenable,
+                items: <SettingsItem>[
+                  for (final SettingsItem i in s.items)
+                    if (i.id != _touchGesturesItemId) i,
+                ],
+              ),
+        ];
       case VideoGroup.danmaku:
       case VideoGroup.controls:
         sections = base.sections;
@@ -598,6 +631,9 @@ class _VideoQuickSettingsSheetState extends State<VideoQuickSettingsSheet>
 
   /// 「画质增强」页的着色器管理视图条目 id（settings_schema_video.dart）。
   static const String _shaderManagerItemId = 'video.player.shaders';
+
+  /// 「手势」页的触控手势管理视图条目 id（settings_schema_video.dart）。
+  static const String _touchGesturesItemId = 'video.player.touch_gestures';
 
   /// 「字幕外观」小节顶部的实时样式预览行：16:9 模拟画面上按当前样式渲染一行
   /// 日文示例字幕（共享组件，与全局设置 › 视频同一份，样式函数与播放页同源）。

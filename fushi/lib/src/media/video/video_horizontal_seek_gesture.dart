@@ -75,11 +75,16 @@ class VideoHorizontalSeekGesture {
     required Duration duration,
     required Duration position,
     required VideoSeekSensitivity sensitivity,
+    Duration? fullWidthSpanOverride,
   }) {
     if (!dragDx.isFinite || !surfaceWidth.isFinite) return Duration.zero;
     if (surfaceWidth <= 0 || duration <= Duration.zero) return Duration.zero;
 
-    final int spanMs = _resolveSpan(duration, sensitivity).inMilliseconds;
+    final int spanMs = _resolveSpan(
+      duration,
+      sensitivity,
+      fullWidthSpanOverride: fullWidthSpanOverride,
+    ).inMilliseconds;
     if (spanMs <= 0) return Duration.zero;
 
     final double norm = (dragDx.abs() / surfaceWidth).clamp(0.0, 1.0);
@@ -107,6 +112,7 @@ class VideoHorizontalSeekGesture {
     required Duration duration,
     required Duration position,
     required VideoSeekSensitivity sensitivity,
+    Duration? fullWidthSpanOverride,
   }) {
     final Duration delta = resolveDelta(
       dragDx: dragDx,
@@ -114,6 +120,7 @@ class VideoHorizontalSeekGesture {
       duration: duration,
       position: position,
       sensitivity: sensitivity,
+      fullWidthSpanOverride: fullWidthSpanOverride,
     );
     final int positionMs = position.inMilliseconds.clamp(
       0,
@@ -128,8 +135,9 @@ class VideoHorizontalSeekGesture {
   /// 地板先被总时长兜住，保证极短片（比 15 秒还短）不会出现「地板 > 全片」的反直觉档。
   static Duration _resolveSpan(
     Duration duration,
-    VideoSeekSensitivity sensitivity,
-  ) {
+    VideoSeekSensitivity sensitivity, {
+    Duration? fullWidthSpanOverride,
+  }) {
     final int durationMs = duration.inMilliseconds;
     final int floorMs = math.min(
       math.max(
@@ -142,7 +150,8 @@ class VideoHorizontalSeekGesture {
       floorMs,
       (durationMs * _spanCeilFraction).round(),
     );
-    final int baseMs = sensitivity.fullWidthSpan.inMilliseconds;
+    final int baseMs =
+        (fullWidthSpanOverride ?? sensitivity.fullWidthSpan).inMilliseconds;
     return Duration(milliseconds: baseMs.clamp(floorMs, ceilMs));
   }
 }

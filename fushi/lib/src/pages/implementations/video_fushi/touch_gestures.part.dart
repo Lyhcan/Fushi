@@ -30,6 +30,7 @@ extension _VideoTouchGestures on _VideoFushiPageState {
       _videoSidePanel.value != null ||
       _episodeListVisible.value ||
       _videoControlEditMode.value ||
+      _touchGestureEditorSession.value != null ||
       _subtitleDragAdjustActive ||
       _discLearningBlocked ||
       _hasVisiblePopup;
@@ -516,6 +517,81 @@ extension _VideoTouchGestures on _VideoFushiPageState {
     }
   }
 
+  // ── Phase G3: live full-screen area editor overlay ────────────────────────
+
+  Future<VideoTouchAreaEditorResult?> _openTouchGestureAreaEditor(
+    VideoTouchAreaEditorRequest request,
+  ) {
+    final _VideoTouchEditorSession? existing = _touchGestureEditorSession.value;
+    if (existing != null) {
+      existing.completer.complete(null);
+    }
+    final VideoPlayerController? controller = _controller;
+    final bool wasPlaying = controller?.isPlaying ?? false;
+
+    // Keep `_videoSidePanel` mounted via `Offstage` (see side_panel.part.dart)
+    // so VideoTouchGestureManager stays alive to receive the editor result
+    // (including unsaved draft creation flows).
+    _markControlsVisible(false);
+    if (wasPlaying && controller != null) {
+      unawaited(controller.pause());
+    }
+
+    final Completer<VideoTouchAreaEditorResult?> completer =
+        Completer<VideoTouchAreaEditorResult?>();
+    _touchGestureEditorSession.value = _VideoTouchEditorSession(
+      request: request,
+      completer: completer,
+      resumePlaybackOnExit: wasPlaying,
+    );
+    return completer.future;
+  }
+
+  void _closeTouchGestureAreaEditor(VideoTouchAreaEditorResult? result) {
+    final _VideoTouchEditorSession? session = _touchGestureEditorSession.value;
+    if (session == null) return;
+    _touchGestureEditorSession.value = null;
+
+    if (session.resumePlaybackOnExit && _controller != null) {
+      unawaited(_controller!.play());
+    }
+    if (mounted) {
+      _focusOwnership.reclaim(FocusReclaimCause.overlayClosed);
+    }
+    if (!session.completer.isCompleted) {
+      session.completer.complete(result);
+    }
+  }
+
+  Widget _buildTouchGestureEditorOverlay({bool splitPortrait = false}) {
+    return Positioned.fill(
+      child: ValueListenableBuilder<_VideoTouchEditorSession?>(
+        valueListenable: _touchGestureEditorSession,
+        builder: (BuildContext context, _VideoTouchEditorSession? session, _) {
+          if (session == null) return const SizedBox.shrink();
+          final Size size = MediaQuery.sizeOf(context);
+          final Rect? splitRect = splitPortrait && _portraitVideoBottom > 0
+              ? Rect.fromLTWH(0, 0, size.width, _portraitVideoBottom)
+              : null;
+          return VideoTouchGestureAreaEditor(
+            config: session.request.config,
+            profileId: session.request.profileId,
+            orientation: session.request.orientation,
+            gesture: session.request.gesture,
+            scope: session.request.scope,
+            platform: session.request.platform,
+            subtitleStyle: session.request.subtitleStyle,
+            liveVideoOverlay: true,
+            liveVideoRect: splitRect,
+            onCancel: () => _closeTouchGestureAreaEditor(null),
+            onSave: (VideoTouchAreaEditorResult res) =>
+                _closeTouchGestureAreaEditor(res),
+          );
+        },
+      ),
+    );
+  }
+
   // ── Continuous 2-axis sessions ────────────────────────────────────────────
 
   VideoTouchContinuousSession? _createTouchContinuousSession(
@@ -528,10 +604,15 @@ extension _VideoTouchGestures on _VideoFushiPageState {
         final VideoSeekSensitivity sensitivity = rawSens is String
             ? VideoSeekSensitivity.fromName(rawSens)
             : _asbConfig.dragSeekSensitivity;
+        final Object? rawSpanSec = start.params[VideoTouchParamKeys.seconds];
+        final Duration? customSpan = rawSpanSec is num && rawSpanSec.isFinite
+            ? Duration(seconds: rawSpanSec.round().clamp(15, 600))
+            : null;
         return _ScrubSeekContinuousSession(
           controller: controller,
           previewNotifier: _touchSeekPreviewDelta,
           sensitivity: sensitivity,
+          fullWidthSpanOverride: customSpan,
         );
 
       case VideoTouchAction.adjustVolume:
@@ -539,12 +620,15 @@ extension _VideoTouchGestures on _VideoFushiPageState {
         final double multiplier = rawSens is num && rawSens.isFinite
             ? rawSens.toDouble().clamp(0.2, 3.0)
             : 1.0;
+        final bool invert =
+            start.params[VideoTouchParamKeys.invertDirection] == true;
         return _VolumeContinuousSession(
           startVolume: _volumeDisplay.value,
           maxVolume: _maxVideoVolume,
           sensitivityPx:
               _VideoFushiPageState._videoVerticalGestureSensitivity /
               multiplier,
+          invertDirection: invert,
           onApply: (double vol) {
             if (!mounted) return;
             _syncVolumeDisplay(vol);
@@ -567,12 +651,15 @@ extension _VideoTouchGestures on _VideoFushiPageState {
         final double multiplier = rawSens is num && rawSens.isFinite
             ? rawSens.toDouble().clamp(0.2, 3.0)
             : 1.0;
+        final bool invert =
+            start.params[VideoTouchParamKeys.invertDirection] == true;
         return _BrightnessContinuousSession(
           brightnessController: _brightness,
           startBrightness: _currentScreenBrightness ?? _enterBrightness ?? 0.5,
           sensitivityPx:
               _VideoFushiPageState._videoVerticalGestureSensitivity /
               multiplier,
+          invertDirection: invert,
           onChanged: (double level) {
             _currentScreenBrightness = level;
             if (mounted) _showBrightnessOsd(level * 100.0);
@@ -627,11 +714,13 @@ class _ScrubSeekContinuousSession implements VideoTouchContinuousSession {
     required this.controller,
     required this.previewNotifier,
     required this.sensitivity,
+    this.fullWidthSpanOverride,
   });
 
   final VideoPlayerController controller;
   final ValueNotifier<Duration?> previewNotifier;
   final VideoSeekSensitivity sensitivity;
+  final Duration? fullWidthSpanOverride;
 
   int _baseMs = 0;
   int _durationMs = 0;
@@ -653,6 +742,7 @@ class _ScrubSeekContinuousSession implements VideoTouchContinuousSession {
       duration: Duration(milliseconds: _durationMs),
       position: Duration(milliseconds: _baseMs),
       sensitivity: sensitivity,
+      fullWidthSpanOverride: fullWidthSpanOverride,
     );
     _lastDelta = delta;
     previewNotifier.value = delta;
@@ -684,6 +774,7 @@ class _VolumeContinuousSession implements VideoTouchContinuousSession {
     required this.startVolume,
     required this.maxVolume,
     required this.sensitivityPx,
+    this.invertDirection = false,
     required this.onApply,
     required this.onCommit,
     required this.onRevert,
@@ -692,6 +783,7 @@ class _VolumeContinuousSession implements VideoTouchContinuousSession {
   final double startVolume;
   final double maxVolume;
   final double sensitivityPx;
+  final bool invertDirection;
   final ValueChanged<double> onApply;
   final ValueChanged<double> onCommit;
   final ValueChanged<double> onRevert;
@@ -707,7 +799,8 @@ class _VolumeContinuousSession implements VideoTouchContinuousSession {
 
   @override
   void onUpdate(VideoTouchContinuousUpdate event) {
-    final double sign = _axis == VideoTouchAxis.vertical ? -1.0 : 1.0;
+    final double baseSign = _axis == VideoTouchAxis.vertical ? -1.0 : 1.0;
+    final double sign = invertDirection ? -baseSign : baseSign;
     final double next =
         (startVolume +
                 sign * (event.cumulativePrimary / sensitivityPx) * maxVolume)
@@ -733,6 +826,7 @@ class _BrightnessContinuousSession implements VideoTouchContinuousSession {
     required this.brightnessController,
     required this.startBrightness,
     required this.sensitivityPx,
+    this.invertDirection = false,
     required this.onChanged,
     required this.onRevert,
   });
@@ -740,6 +834,7 @@ class _BrightnessContinuousSession implements VideoTouchContinuousSession {
   final ScreenBrightnessController brightnessController;
   final double startBrightness;
   final double sensitivityPx;
+  final bool invertDirection;
   final ValueChanged<double> onChanged;
   final ValueChanged<double> onRevert;
 
@@ -753,7 +848,8 @@ class _BrightnessContinuousSession implements VideoTouchContinuousSession {
   @override
   void onUpdate(VideoTouchContinuousUpdate event) {
     if (!brightnessController.canControl) return;
-    final double sign = _axis == VideoTouchAxis.vertical ? -1.0 : 1.0;
+    final double baseSign = _axis == VideoTouchAxis.vertical ? -1.0 : 1.0;
+    final double sign = invertDirection ? -baseSign : baseSign;
     final double next =
         (startBrightness + sign * (event.cumulativePrimary / sensitivityPx))
             .clamp(0.0, 1.0)
@@ -816,6 +912,18 @@ class _SpeedContinuousSession implements VideoTouchContinuousSession {
   void onCancel() {
     onRevert(startSpeed);
   }
+}
+
+class _VideoTouchEditorSession {
+  const _VideoTouchEditorSession({
+    required this.request,
+    required this.completer,
+    required this.resumePlaybackOnExit,
+  });
+
+  final VideoTouchAreaEditorRequest request;
+  final Completer<VideoTouchAreaEditorResult?> completer;
+  final bool resumePlaybackOnExit;
 }
 
 class _ReservedNoOpContinuousSession implements VideoTouchContinuousSession {

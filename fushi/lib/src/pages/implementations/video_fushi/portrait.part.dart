@@ -132,7 +132,11 @@ extension _VideoPortrait on _VideoFushiPageState {
     // 设置 / 速度 / 画质等侧栏挂在整页上（手机竖屏是贴底面板），不压进视频那一条。
     return Stack(
       fit: StackFit.expand,
-      children: <Widget>[layout, _buildVideoSidePanelOverlay(controller)],
+      children: <Widget>[
+        layout,
+        _buildVideoSidePanelOverlay(controller),
+        _buildTouchGestureEditorOverlay(splitPortrait: true),
+      ],
     );
   }
 

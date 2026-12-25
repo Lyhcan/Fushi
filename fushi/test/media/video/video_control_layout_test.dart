@@ -1633,4 +1633,99 @@ void main() {
       contains('_setVideoDanmakuEnabled(!appModel.videoDanmakuEnabled)'),
     );
   });
+
+  group('touchGestures control item', () {
+    test('round-trips its storage id', () {
+      expect(VideoControlItem.touchGestures.storageValue, 'touchGestures');
+      expect(
+        VideoControlItem.fromStorage('touchGestures'),
+        VideoControlItem.touchGestures,
+      );
+    });
+
+    test('is offered in the editor palette and removable on all platforms', () {
+      expect(VideoControlItem.touchGestures.isChipRenderable, isTrue);
+      expect(
+        VideoControlItem.customizableItems,
+        contains(VideoControlItem.touchGestures),
+      );
+      expect(VideoControlItem.touchGestures.canRemoveFromPlayer(), isTrue);
+      expect(
+        VideoControlItem.touchGestures.canRemoveFromPlayer(
+          isTouchControls: true,
+        ),
+        isTrue,
+      );
+    });
+
+    test(
+      'factory, current and old saved layouts all leave it off the player',
+      () {
+        expect(
+          VideoControlLayout.defaults.isOnPlayer(
+            VideoControlItem.touchGestures,
+          ),
+          isFalse,
+        );
+        final VideoControlLayout fresh = VideoControlLayout.decode('');
+        expect(fresh.isOnPlayer(VideoControlItem.touchGestures), isFalse);
+        expect(fresh.removedItems, contains(VideoControlItem.touchGestures));
+        final VideoControlLayout decodedV3 = VideoControlLayout.decode(
+          jsonEncode(<String, Object>{
+            'version': 3,
+            'slots': <String, List<String>>{
+              'bottomCenter': <String>['playPause'],
+              'bottomRight': <String>['volume', 'fullscreen'],
+            },
+          }),
+        );
+        expect(decodedV3.isOnPlayer(VideoControlItem.touchGestures), isFalse);
+        final VideoControlLayout decodedV1 = VideoControlLayout.decode(
+          jsonEncode(<String, Object>{
+            'version': 1,
+            'placements': <String, String>{'speed': 'bottom'},
+          }),
+        );
+        expect(decodedV1.isOnPlayer(VideoControlItem.touchGestures), isFalse);
+      },
+    );
+
+    test(
+      'can be dragged to topRight or bottomRight and survives encode/decode',
+      () {
+        final VideoControlLayout top = VideoControlLayout.currentChrome
+            .moveItem(
+              VideoControlItem.touchGestures,
+              VideoControlSlot.topRight,
+            );
+        expect(
+          VideoControlLayout.decode(
+            top.encode(),
+          ).itemsIn(VideoControlSlot.topRight),
+          contains(VideoControlItem.touchGestures),
+        );
+        final VideoControlLayout bottom = VideoControlLayout.currentChrome
+            .moveItem(
+              VideoControlItem.touchGestures,
+              VideoControlSlot.bottomRight,
+            );
+        expect(
+          VideoControlLayout.decode(
+            bottom.encode(),
+          ).itemsIn(VideoControlSlot.bottomRight),
+          contains(VideoControlItem.touchGestures),
+        );
+      },
+    );
+
+    test('player page keeps touchGestures out of the ⋯ overflow menu', () {
+      final String page = File(
+        'lib/src/pages/implementations/video_fushi_page.dart',
+      ).readAsStringSync();
+      final int start = page.indexOf('List<VideoBarEntry> _foldedBarEntries(');
+      expect(start, greaterThan(0));
+      final String body = page.substring(start, start + 1500);
+      expect(body, contains('item != VideoControlItem.touchGestures'));
+    });
+  });
 }

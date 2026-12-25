@@ -282,40 +282,24 @@ void main() {
       );
     });
 
-    test('schema 有「双击快进步长」行（video.playback.double_tap）并投影进 playback 分类', () {
-      // 阶段B：行声明移入 settings_schema_video.dart，面板按 VideoPlacement 投影
-      // 渲染；守卫改锁 schema 声明（保护不变：有该行、写 doubleTapSeekSeconds、
-      // 字幕哨兵用具名常量、经双路写穿即时回调 + 落盘）。
-      final int start = schemaSrc.indexOf("id: 'video.playback.double_tap'");
-      expect(
-        start,
-        greaterThanOrEqualTo(0),
-        reason: '缺双击快进步长行声明 video.playback.double_tap',
-      );
-      final int end = schemaSrc.indexOf("id: '", start + 1);
-      expect(end, greaterThan(start));
-      final String body = schemaSrc.substring(start, end);
-      expect(
-        body.contains('VideoPlacement(group: VideoGroup.playback'),
-        isTrue,
-        reason: '双击快进步长行必须投影进播放页面板 playback 分类',
-      );
-      expect(
-        body.contains('doubleTapSeekSeconds:'),
-        isTrue,
-        reason: 'onChanged 必须 copyWith(doubleTapSeekSeconds:) 落盘',
-      );
-      expect(
-        body.contains('commitVideoAsbConfig('),
-        isTrue,
-        reason: '必须经 commitVideoAsbConfig 双路写穿（host 即时回调 / 无 host 落 pref）',
-      );
-      expect(
-        body.contains('VideoAsbplayerConfig.kDoubleTapSubtitle'),
-        isTrue,
-        reason: '字幕选项必须用具名哨兵常量',
-      );
-    });
+    test(
+      'G3: schema replaces legacy double_tap with video.gestures.open and video.player.touch_gestures',
+      () {
+        expect(schemaSrc.contains("id: 'video.playback.double_tap'"), isFalse);
+        expect(schemaSrc.contains("id: 'video.gestures.open'"), isTrue);
+        expect(schemaSrc.contains("id: 'video.player.touch_gestures'"), isTrue);
+        expect(
+          schemaSrc.contains('VideoPlacement(group: VideoGroup.gestures'),
+          isTrue,
+        );
+        expect(
+          File(
+            'lib/src/media/video/video_asbplayer_config.dart',
+          ).readAsStringSync().contains('kDoubleTapSubtitle'),
+          isTrue,
+        );
+      },
+    );
   });
 
   group('点击画面播放/暂停开关（tapTogglesPlayback）与双击暂停开关', () {
@@ -365,31 +349,23 @@ void main() {
       );
     });
 
-    test('schema 有「双击画面播放/暂停」行并经双路写穿落盘、全平台可见', () {
-      final int start = schemaSrc.indexOf(
-        "id: 'video.playback.double_tap_toggles_playback'",
-      );
-      expect(
-        start,
-        greaterThanOrEqualTo(0),
-        reason: '缺双击暂停开关行 video.playback.double_tap_toggles_playback',
-      );
-      final int end = schemaSrc.indexOf("id: '", start + 1);
-      expect(end, greaterThan(start));
-      final String body = schemaSrc.substring(start, end);
-      expect(
-        body.contains('VideoPlacement(group: VideoGroup.playback'),
-        isTrue,
-      );
-      expect(
-        body.contains('doubleTapTogglesPlayback:'),
-        isTrue,
-        reason: 'onChanged 必须 copyWith(doubleTapTogglesPlayback:) 落盘',
-      );
-      expect(body.contains('commitVideoAsbConfig('), isTrue);
-      // 移动端与桌面触屏都真实生效，不得按平台隐藏。
-      expect(body.contains('visible:'), isFalse);
-    });
+    test(
+      'G3: legacy double_tap_toggles_playback row is replaced by unified gestures UI',
+      () {
+        expect(
+          schemaSrc.contains(
+            "id: 'video.playback.double_tap_toggles_playback'",
+          ),
+          isFalse,
+        );
+        expect(
+          File(
+            'lib/src/media/video/touch_gestures/video_touch_gesture_presets.dart',
+          ).readAsStringSync().contains('asb.doubleTapTogglesPlayback'),
+          isTrue,
+        );
+      },
+    );
 
     test('schema 有「点击画面播放/暂停」行并经双路写穿落盘', () {
       final int start = schemaSrc.indexOf(
@@ -472,34 +448,16 @@ void main() {
       ('video.playback.brightness_swipe_gesture', 'brightnessSwipeGesture'),
       ('video.playback.volume_swipe_gesture', 'volumeSwipeGesture'),
     ]) {
-      test('schema 行 $id 经双路写穿落盘、仅移动端可见', () {
-        final int start = schemaSrc.indexOf("id: '$id'");
-        expect(start, greaterThanOrEqualTo(0), reason: '缺设置行 $id');
-        final int end = schemaSrc.indexOf("id: '", start + 1);
-        expect(end, greaterThan(start));
-        final String body = schemaSrc.substring(start, end);
-        expect(
-          body.contains('VideoPlacement(group: VideoGroup.playback'),
-          isTrue,
-          reason: '该行必须投影进播放页面板 playback 分类',
-        );
-        expect(body.contains('.$field'), isTrue, reason: 'value 必须读 $field');
-        expect(
-          body.contains('copyWith($field: value)'),
-          isTrue,
-          reason: 'onChanged 必须 copyWith($field:) 落盘',
-        );
-        expect(
-          body.contains('commitVideoAsbConfig('),
-          isTrue,
-          reason: '必须经 commitVideoAsbConfig 双路写穿（host 即时回调 / 无 host 落 pref）',
-        );
-        expect(
-          body.contains('visible: (_) => isMobilePlatform'),
-          isTrue,
-          reason: '桌面控制条没有竖滑手势，桌面显示是假开关',
-        );
-      });
+      test(
+        'G3: legacy $id row is removed from schema while preset migration reads $field',
+        () {
+          expect(schemaSrc.contains("id: '$id'"), isFalse);
+          final String presetsSrc = File(
+            'lib/src/media/video/touch_gestures/video_touch_gesture_presets.dart',
+          ).readAsStringSync();
+          expect(presetsSrc.contains('asb.$field'), isTrue);
+        },
+      );
     }
   });
 }

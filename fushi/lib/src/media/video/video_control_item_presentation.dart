@@ -130,6 +130,8 @@ IconData videoControlItemIcon(
       return FushiIcons.danmaku;
     case VideoControlItem.ocrFrame:
       return FushiIcons.ocr;
+    case VideoControlItem.touchGestures:
+      return FushiIcons.touch;
     case VideoControlItem.statistics:
       return FushiIcons.statistics;
     case VideoControlItem.studyTimer:
@@ -228,6 +230,8 @@ String videoControlItemLabel(
       return t.video_control_danmaku;
     case VideoControlItem.ocrFrame:
       return t.video_control_ocr_frame;
+    case VideoControlItem.touchGestures:
+      return t.video_settings_cat_gestures;
     case VideoControlItem.statistics:
       return t.video_stats_title;
     case VideoControlItem.studyTimer:

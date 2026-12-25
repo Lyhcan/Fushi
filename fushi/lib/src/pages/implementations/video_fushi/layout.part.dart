@@ -919,6 +919,9 @@ extension _VideoLayout on _VideoFushiPageState {
                         if (_portraitLayoutKind(context) ==
                             VideoPortraitLayoutKind.none)
                           _buildVideoSidePanelOverlay(controller),
+                        if (_portraitLayoutKind(context) ==
+                            VideoPortraitLayoutKind.none)
+                          _buildTouchGestureEditorOverlay(),
                         _buildVideoControlPopoverOverlay(controller),
                         ValueListenableBuilder<bool>(
                           valueListenable: _videoControlEditMode,

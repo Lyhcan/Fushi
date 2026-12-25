@@ -13,7 +13,6 @@ import 'package:fushi/src/utils/misc/playback_speed.dart'
         kVideoPlaybackSpeedStep,
         snapVideoPlaybackSpeed;
 import 'package:fushi/src/media/video/video_danmaku_model.dart';
-import 'package:fushi/src/media/video/video_horizontal_seek_gesture.dart';
 import 'package:fushi/src/media/video/video_immersive_mode.dart';
 import 'package:fushi/src/media/video/video_playlist_order.dart';
 import 'package:fushi/src/media/video/video_lua_script_manager.dart';
@@ -507,43 +506,24 @@ SettingsDestination buildVideoDestination() {
         presentation: SettingsSectionPresentation.alwaysExpanded,
         title: t.section_video_controls,
         items: <SettingsItem>[
-          SettingsSegmentedItem<int>(
-            id: 'video.playback.double_tap',
-            title: t.video_setting_double_tap,
-            subtitle: t.video_setting_double_tap_hint,
-            icon: Icons.touch_app_outlined,
-            video: VideoPlacement(group: VideoGroup.playback, order: 90),
-            options: <SettingsSegmentOption<int>>[
-              SettingsSegmentOption<int>(
-                value: 0,
-                label: t.video_setting_double_tap_off,
-              ),
-              for (final int seconds in <int>[3, 5, 10])
-                SettingsSegmentOption<int>(
-                  value: seconds,
-                  label: '${seconds}s',
-                ),
-              SettingsSegmentOption<int>(
-                value: VideoAsbplayerConfig.kDoubleTapSubtitle,
-                label: t.video_setting_double_tap_subtitle,
-              ),
-            ],
-            selected: (SettingsContext settingsContext) =>
-                currentVideoAsbConfig(settingsContext).doubleTapSeekSeconds,
-            onChanged: (SettingsContext settingsContext, int value) async {
-              await commitVideoAsbConfig(
-                settingsContext,
-                (VideoAsbplayerConfig c) =>
-                    c.copyWith(doubleTapSeekSeconds: value),
-              );
-            },
-            defaultValue: VideoAsbplayerConfig.defaults.doubleTapSeekSeconds,
+          // Phase G3: unified touch gesture profiles & visual area editor.
+          // Replaces the 5 legacy touch-only rows (double_tap,
+          // double_tap_toggles_playback, drag_seek_sensitivity,
+          // brightness_swipe_gesture, volume_swipe_gesture) in the UI while
+          // keeping VideoAsbplayerConfig & automatic migration intact.
+          SettingsNavigationItem(
+            id: 'video.gestures.open',
+            title: t.video_touch_gestures_title,
+            subtitle: t.video_touch_gestures_hint,
+            icon: FushiIcons.touch,
+            showIcon: true,
+            child: buildVideoTouchGesturesDestination,
           ),
           // 鼠标单击画面是否切换播放/暂停（默认开 = 旧行为），对应桌面控制条主题的
           // `playAndPauseOnTap`。关掉后单击只唤醒/收起控制条；空格键、控制条按钮、
           // 右键菜单的播放/暂停是独立入口，不受影响。
           // BUG-3310：只在桌面可见——移动端单击从不改播放态，本开关在移动端已无任何
-          // 效果（双击暂停改归下面的 `double_tap_toggles_playback`），露出来就是假开关。
+          // 效果，露出来就是假开关。
           SettingsSwitchItem(
             id: 'video.playback.tap_toggles_playback',
             title: t.video_setting_tap_toggles_playback,
@@ -561,27 +541,6 @@ SettingsDestination buildVideoDestination() {
               );
             },
             defaultValue: VideoAsbplayerConfig.defaults.tapTogglesPlayback,
-          ),
-          // 触屏双击画面（中带 / 双击快退快进关闭时任意位置）切换播放/暂停（BUG-221 /
-          // BUG-3310）。移动端与桌面触屏共用，故全平台可见；桌面鼠标双击是切全屏，
-          // 不读本开关。紧挨「双击快退快进」（order 90），两条双击设置放在一起。
-          SettingsSwitchItem(
-            id: 'video.playback.double_tap_toggles_playback',
-            title: t.video_setting_double_tap_toggles_playback,
-            subtitle: t.video_setting_double_tap_toggles_playback_hint,
-            icon: FushiIcons.touch,
-            video: VideoPlacement(group: VideoGroup.playback, order: 91),
-            value: (SettingsContext settingsContext) =>
-                currentVideoAsbConfig(settingsContext).doubleTapTogglesPlayback,
-            onChanged: (SettingsContext settingsContext, bool value) async {
-              await commitVideoAsbConfig(
-                settingsContext,
-                (VideoAsbplayerConfig c) =>
-                    c.copyWith(doubleTapTogglesPlayback: value),
-              );
-            },
-            defaultValue:
-                VideoAsbplayerConfig.defaults.doubleTapTogglesPlayback,
           ),
           // 长按倍速 / 跳转步长 / 句末暂停都落在 videoAsbplayerConfig；无 host 时是
           // 全局默认（下次播放生效），host 在场经页面回调即时生效（与播放页内调一致）。
@@ -702,79 +661,6 @@ SettingsDestination buildVideoDestination() {
             },
             defaultValue: VideoAsbplayerConfig.defaults.longSeekSeconds
                 .toDouble(),
-          ),
-          // BUG-1485：触屏横滑调进度的灵敏度。旧实现把「每像素跨多少时间」按视频总
-          // 时长比例换算，长片一拽就起飞；换算模型改成「拖过整屏 = 固定一段时长」
-          // （[VideoHorizontalSeekGesture]），这里让用户在三档之间选。仅移动端可见
-          // ——桌面无横滑手势（鼠标拖进度条 + 键盘 seek 键），显出来是假开关。
-          SettingsSegmentedItem<VideoSeekSensitivity>(
-            id: 'video.playback.drag_seek_sensitivity',
-            title: t.video_setting_drag_seek_sensitivity,
-            subtitle: t.video_setting_drag_seek_sensitivity_hint,
-            icon: Icons.swipe_outlined,
-            visible: (_) => isMobilePlatform,
-            video: VideoPlacement(group: VideoGroup.playback, order: 95),
-            options: <SettingsSegmentOption<VideoSeekSensitivity>>[
-              for (final VideoSeekSensitivity value
-                  in VideoSeekSensitivity.values)
-                SettingsSegmentOption<VideoSeekSensitivity>(
-                  value: value,
-                  label: _videoDragSeekSensitivityLabel(value),
-                ),
-            ],
-            selected: (SettingsContext settingsContext) =>
-                currentVideoAsbConfig(settingsContext).dragSeekSensitivity,
-            onChanged:
-                (
-                  SettingsContext settingsContext,
-                  VideoSeekSensitivity value,
-                ) async {
-                  await commitVideoAsbConfig(
-                    settingsContext,
-                    (VideoAsbplayerConfig c) =>
-                        c.copyWith(dragSeekSensitivity: value),
-                  );
-                },
-            defaultValue: VideoAsbplayerConfig.defaults.dragSeekSensitivity,
-          ),
-          // issue #1525：移动端左半区竖滑调亮度 / 右半区竖滑调音量各自可关（默认开 =
-          // 旧行为），常误触的用户改用系统亮度条与实体音量键。仅移动端可见——桌面控制条
-          // 本无这两个手势，显出来是假开关。播放页在场时经 host 回调即时生效。
-          SettingsSwitchItem(
-            id: 'video.playback.brightness_swipe_gesture',
-            title: t.video_setting_brightness_swipe_gesture,
-            subtitle: t.video_setting_brightness_swipe_gesture_hint,
-            icon: Icons.brightness_6_outlined,
-            visible: (_) => isMobilePlatform,
-            video: VideoPlacement(group: VideoGroup.playback, order: 96),
-            value: (SettingsContext settingsContext) =>
-                currentVideoAsbConfig(settingsContext).brightnessSwipeGesture,
-            onChanged: (SettingsContext settingsContext, bool value) async {
-              await commitVideoAsbConfig(
-                settingsContext,
-                (VideoAsbplayerConfig c) =>
-                    c.copyWith(brightnessSwipeGesture: value),
-              );
-            },
-            defaultValue: VideoAsbplayerConfig.defaults.brightnessSwipeGesture,
-          ),
-          SettingsSwitchItem(
-            id: 'video.playback.volume_swipe_gesture',
-            title: t.video_setting_volume_swipe_gesture,
-            subtitle: t.video_setting_volume_swipe_gesture_hint,
-            icon: Icons.volume_up_outlined,
-            visible: (_) => isMobilePlatform,
-            video: VideoPlacement(group: VideoGroup.playback, order: 97),
-            value: (SettingsContext settingsContext) =>
-                currentVideoAsbConfig(settingsContext).volumeSwipeGesture,
-            onChanged: (SettingsContext settingsContext, bool value) async {
-              await commitVideoAsbConfig(
-                settingsContext,
-                (VideoAsbplayerConfig c) =>
-                    c.copyWith(volumeSwipeGesture: value),
-              );
-            },
-            defaultValue: VideoAsbplayerConfig.defaults.volumeSwipeGesture,
           ),
           // 「重置控件布局」原独占一个「控件」section（仅此一项）；单项撑一个分区
           // 是欠填充结构，并入「控制与手势」尾部。面板里归「控制」分类、排在拖拽编辑器后。
@@ -1689,9 +1575,28 @@ SettingsDestination buildVideoDestination() {
             cliValue: videoControlLayoutCli,
             builder: buildVideoControlLayoutEditor,
           ),
+          // Phase G3: unified touch gestures tab inside the player sheet.
+          SettingsCustomItem(
+            id: 'video.player.touch_gestures',
+            visible: videoHostVisible,
+            video: VideoPlacement(group: VideoGroup.gestures, order: 10),
+            builder: buildVideoTouchGesturesManager,
+          ),
         ],
       ),
     ],
+  );
+}
+
+/// 「视频 › 触控手势」子页：全局入口直接渲染统一手势管理页（与播放页面板同源）。
+SettingsDestination buildVideoTouchGesturesDestination() {
+  return SettingsDestination(
+    id: SettingsDestinationId.video,
+    title: t.video_touch_gestures_title,
+    summary: t.video_touch_gestures_hint,
+    icon: FushiIcons.touch,
+    sections: const <SettingsSection>[],
+    body: buildVideoTouchGesturesManager,
   );
 }
 
@@ -3392,19 +3297,6 @@ String _videoSubtitleObscureModeLabel(VideoSubtitleObscureMode mode) {
       return t.video_setting_subtitle_obscure_blur;
     case VideoSubtitleObscureMode.hide:
       return t.video_setting_subtitle_obscure_hide;
-  }
-}
-
-/// 横滑调进度灵敏度三档的本地化标签（BUG-1485）。穷举枚举无 default，新增档编译期
-/// 强制补齐。
-String _videoDragSeekSensitivityLabel(VideoSeekSensitivity value) {
-  switch (value) {
-    case VideoSeekSensitivity.low:
-      return t.video_setting_drag_seek_sensitivity_low;
-    case VideoSeekSensitivity.medium:
-      return t.video_setting_drag_seek_sensitivity_medium;
-    case VideoSeekSensitivity.high:
-      return t.video_setting_drag_seek_sensitivity_high;
   }
 }
 

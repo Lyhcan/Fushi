@@ -61,12 +61,12 @@ void main() {
     // TODO-286 parity list: every pref-only video setting that also lives in the
     // in-player sheet must be reachable from home settings.
     for (final String id in <String>[
-      // Playback
+      // Playback & Gestures (Phase G3 replaces legacy double_tap with gestures entry)
       'video.playback.auto_play_next',
       'video.playback.playlist_order',
       'video.playback.immersive_mode',
       'video.playback.picture_fit',
-      'video.playback.double_tap',
+      'video.gestures.open',
       'video.playback.lock_window_aspect',
       'video.playback.long_press_speed',
       'video.playback.custom_speed_a',
@@ -171,6 +171,7 @@ void main() {
         'video.danmaku.area',
         'video.player.danmaku_block_rules',
         'video.player.controls_editor',
+        'video.player.touch_gestures',
       };
       final Map<String, SettingsItem> byId = <String, SettingsItem>{
         for (final SettingsItem item in allItems()) item.id: item,

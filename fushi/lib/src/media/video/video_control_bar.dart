@@ -113,6 +113,7 @@ int? videoControlItemBarPriority(VideoControlItem item) {
     // 弹幕开关：用户主动拖上来的才在栏上，设置面板另有同一开关，放不下时可以先收。
     case VideoControlItem.danmaku:
     case VideoControlItem.ocrFrame:
+    case VideoControlItem.touchGestures:
       return 35;
     case VideoControlItem.clipExport:
     case VideoControlItem.statistics:

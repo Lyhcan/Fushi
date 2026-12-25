@@ -74,6 +74,7 @@ extension _VideoSidePanel on _VideoFushiPageState {
 
   void _hideVideoSidePanel() {
     _videoSidePanel.value = null;
+    _settingsInitialCategory = null;
     // BUG-253：面板关闭后唤回一次控制条（poke 在 [_videoSidePanel] 复位为 null 之后才
     // 放行），给用户「面板已关、控制条回来了」的即时反馈，与解锁沉浸态的范式一致。
     _pokeControlsVisible();
@@ -186,29 +187,39 @@ extension _VideoSidePanel on _VideoFushiPageState {
         valueListenable: _videoSidePanel,
         builder: (BuildContext context, _VideoSidePanelState? panelState, __) {
           if (panelState == null) return const SizedBox.shrink();
-          // 手柄重设计 P3：侧栏随打开挂载，挂载即领焦点进面板、卸载还给页面
-          // 焦点——D-pad 才能在速度/设置/章节/画质行间移动。
-          final Widget panelContent = PanelFocusScope(
-            visible: true,
-            restoreFocus: () =>
-                _focusOwnership.reclaim(FocusReclaimCause.overlayClosed),
-            child: _buildVideoSidePanelContent(panelState, controller),
-          );
-          // BUG-254：面板打开时在面板「后面 / 左侧空白」铺一层全屏不可见 barrier，
-          // 点面板之外任意位置 → [_hideVideoSidePanel] 关闭面板。barrier 用
-          // [HitTestBehavior.opaque] 吃掉点击，**不**冒泡到下方控制条 [Listener]，
-          // 因此点空白只关面板、不会触发暂停 / 全屏（与 [_handleVideoPointerUp] 的
-          // 侧栏早返回门控一致）。面板本体是不透明 Material、在 Stack 上层，点面板内
-          // 部命中面板自身、到不了 barrier，故只有点外部才关闭。
-          return Stack(
-            fit: StackFit.expand,
-            children: <Widget>[
-              GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: _hideVideoSidePanel,
-              ),
-              panelContent,
-            ],
+          // Phase G3: while the live visual gesture editor is open, keep the
+          // side panel state mounted (so draft gesture dialogs & awaiters stay
+          // alive) while hiding it visually and from hit-testing.
+          return ValueListenableBuilder<_VideoTouchEditorSession?>(
+            valueListenable: _touchGestureEditorSession,
+            builder:
+                (
+                  BuildContext context,
+                  _VideoTouchEditorSession? editorSession,
+                  Widget? _,
+                ) {
+                  final bool hiddenForEditor = editorSession != null;
+                  final Widget panelContent = PanelFocusScope(
+                    visible: !hiddenForEditor,
+                    restoreFocus: () => _focusOwnership.reclaim(
+                      FocusReclaimCause.overlayClosed,
+                    ),
+                    child: _buildVideoSidePanelContent(panelState, controller),
+                  );
+                  return Offstage(
+                    offstage: hiddenForEditor,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: <Widget>[
+                        GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: _hideVideoSidePanel,
+                        ),
+                        panelContent,
+                      ],
+                    ),
+                  );
+                },
           );
         },
       ),

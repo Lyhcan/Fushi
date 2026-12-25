@@ -27,7 +27,16 @@ class ReaderPlacement {
 /// [ReaderGroup] 同款设计。取值对齐 video_quick_settings_sheet 的现有大分类
 /// （playback/audio/subtitle/shaders/mpv/danmaku/controls），阶段 B 重写该
 /// 面板时按此投影 schema。
-enum VideoGroup { playback, audio, subtitle, shaders, mpv, danmaku, controls }
+enum VideoGroup {
+  playback,
+  audio,
+  subtitle,
+  shaders,
+  mpv,
+  danmaku,
+  gestures,
+  controls,
+}
 
 /// 描述某个 [SettingsItem] 在视频快捷面板里的放置位置。
 /// 为 null 表示该项不出现在视频面板（仅全局可见）。

@@ -51,6 +51,16 @@ const List<VideoTouchGridPreset> kVideoTouchGridPresets =
       VideoTouchGridPreset(rows: 3, cols: 4),
     ];
 
+/// Editor `-` / `+` grid presets (2, 4, 6, 8, and 12 cells).
+const List<VideoTouchGridPreset> kVideoTouchEditorGridPresets =
+    <VideoTouchGridPreset>[
+      VideoTouchGridPreset(rows: 1, cols: 2),
+      VideoTouchGridPreset(rows: 2, cols: 2),
+      VideoTouchGridPreset(rows: 2, cols: 3),
+      VideoTouchGridPreset(rows: 2, cols: 4),
+      VideoTouchGridPreset(rows: 3, cols: 4),
+    ];
+
 /// Pure-Dart 2D point (replaces `dart:ui`'s `Offset` in domain layer).
 @immutable
 class NormalizedPoint {
@@ -478,6 +488,89 @@ class VideoTouchGestureArea {
       }
     }
     return false;
+  }
+
+  /// Converts this area into a clamped [VideoTouchAreaMode.freeRect] using the
+  /// bounding box of its active rectangles (enforcing [kVideoTouchMinFreeRectSpan]).
+  VideoTouchGestureArea toFreeRectArea() {
+    if (mode == VideoTouchAreaMode.freeRect) return this;
+    final List<NormalizedRect> rects = toRects();
+    double left = 1.0;
+    double top = 1.0;
+    double right = 0.0;
+    double bottom = 0.0;
+    for (final NormalizedRect r in rects) {
+      if (r.left < left) left = r.left;
+      if (r.top < top) top = r.top;
+      if (r.right > right) right = r.right;
+      if (r.bottom > bottom) bottom = r.bottom;
+    }
+    return VideoTouchGestureArea.freeRect(
+      NormalizedRect.clamped(
+        left: left,
+        top: top,
+        right: right,
+        bottom: bottom,
+        minSpan: kVideoTouchMinFreeRectSpan,
+      ),
+      unknownFields: unknownFields,
+    );
+  }
+
+  /// Resamples this area onto a [rows] × [cols] grid, preserving its visual
+  /// shape and guaranteeing at least one selected cell.
+  VideoTouchGestureArea resampleToGrid({required int rows, required int cols}) {
+    final int safeRows = rows.clamp(
+      kVideoTouchGridMinDim,
+      kVideoTouchGridMaxDim,
+    );
+    final int safeCols = cols.clamp(
+      kVideoTouchGridMinDim,
+      kVideoTouchGridMaxDim,
+    );
+    if (mode == VideoTouchAreaMode.grid &&
+        this.rows == safeRows &&
+        this.cols == safeCols) {
+      return this;
+    }
+    final List<VideoTouchGridCell> selected = <VideoTouchGridCell>[];
+    for (int r = 0; r < safeRows; r++) {
+      final double cy = (r + 0.5) / safeRows;
+      for (int c = 0; c < safeCols; c++) {
+        final double cx = (c + 0.5) / safeCols;
+        if (containsPoint(cx, cy)) {
+          selected.add(VideoTouchGridCell(r, c));
+        }
+      }
+    }
+    if (selected.isEmpty) {
+      // Fallback: pick the cell containing the area-weighted centroid.
+      final List<NormalizedRect> rects = toRects();
+      double totalArea = 0.0;
+      double sumX = 0.0;
+      double sumY = 0.0;
+      for (final NormalizedRect rect in rects) {
+        final double a = rect.area;
+        totalArea += a;
+        sumX += ((rect.left + rect.right) * 0.5) * a;
+        sumY += ((rect.top + rect.bottom) * 0.5) * a;
+      }
+      final double cx = totalArea > 0.0 ? sumX / totalArea : 0.5;
+      final double cy = totalArea > 0.0 ? sumY / totalArea : 0.5;
+      final int col = cx >= 1.0
+          ? safeCols - 1
+          : (cx * safeCols).floor().clamp(0, safeCols - 1);
+      final int row = cy >= 1.0
+          ? safeRows - 1
+          : (cy * safeRows).floor().clamp(0, safeRows - 1);
+      selected.add(VideoTouchGridCell(row, col));
+    }
+    return VideoTouchGestureArea.grid(
+      rows: safeRows,
+      cols: safeCols,
+      cells: selected,
+      unknownFields: unknownFields,
+    );
   }
 
   /// Returns a horizontally mirrored copy of this area.

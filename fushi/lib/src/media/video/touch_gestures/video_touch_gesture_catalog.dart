@@ -146,6 +146,7 @@ abstract final class VideoTouchParamKeys {
   static const String speed = 'speed';
   static const String dragModulatesSpeed = 'dragModulatesSpeed';
   static const String sensitivity = 'sensitivity';
+  static const String invertDirection = 'invertDirection';
   static const String mode = 'mode';
   static const String targetProfileId = 'targetProfileId';
 
