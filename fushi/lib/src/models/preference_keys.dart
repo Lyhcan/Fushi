@@ -108,6 +108,12 @@ const String kLibraryManualOrderPrefKeyPrefix = 'library_manual_order::';
 /// 只在 `video_remember_orientation` 开着时读写。
 const String kVideoOrientationPrefKeyPrefix = 'video_orientation::';
 
+/// Unified customizable video touch gesture configuration (`v1` JSON string).
+/// Portable across devices (`PortableSettingsPolicy`) and included in profile
+/// snapshots (`ProfileKeys`). Empty string triggers deterministic first-read
+/// migration from `video_asbplayer_config`.
+const String kVideoTouchGesturesPrefKey = 'video_touch_gestures';
+
 /// 「联网搜索抓前几页网页交给 AI」的一次性确认（String：`''` 没问过 /
 /// [kAiWebSearchPageFetchAllow] / [kAiWebSearchPageFetchDeny]）。跟着 `ai_web_search`
 /// 设备本地：同意的是这台设备上配的那个后端。
@@ -1496,6 +1502,7 @@ const Set<String> kKnownPreferenceKeys = <String>{
   // 旧库残留行无人读。）
   'video_theme_song_auto_skip',
   'video_time_display_remaining',
+  'video_touch_gestures',
   'video_youtube_quality_height',
   // bool（默认 true）：浏览器手机上滚动时收起工具栏（web_browser_prefs.dart，设备本地）。
   'web_browser_collapse_toolbar_on_scroll',

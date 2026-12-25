@@ -124,6 +124,8 @@ import 'package:fushi/src/media/video/video_danmaku_model.dart';
 import 'package:fushi/src/media/video/video_hdr_output.dart'
     show VideoHdrOutputMode, kVideoHdrOutputPref;
 import 'package:fushi/src/media/video/video_control_customization.dart';
+import 'package:fushi/src/media/video/video_asbplayer_config.dart';
+import 'package:fushi/src/media/video/touch_gestures/video_touch_gestures.dart';
 import 'package:fushi/src/reader/eink_full_refresh.dart';
 import 'package:fushi/src/reader/reader_control_layout.dart';
 import 'package:fushi/src/media/manga/reader/manga_control_layout.dart';
@@ -3626,6 +3628,25 @@ class PreferencesRepository extends ChangeNotifier
 
   Future<void> setVideoAsbplayerConfig(String json) async {
     await setPref('video_asbplayer_config', json);
+    notifyListeners();
+  }
+
+  /// Raw JSON string for unified customizable video touch gestures (`v1`).
+  /// Empty string means unset and triggers deterministic first-read migration
+  /// from [videoAsbplayerConfig].
+  String get videoTouchGesturesRaw =>
+      getPref('video_touch_gestures', defaultValue: '') as String;
+
+  /// Resolved customizable video touch gesture configuration (auto-migrates
+  /// from [VideoAsbplayerConfig] on first read when unset).
+  VideoTouchGestureConfig get videoTouchGestures =>
+      resolveVideoTouchGestureConfig(
+        rawJson: videoTouchGesturesRaw,
+        legacyAsbConfig: VideoAsbplayerConfig.decode(videoAsbplayerConfig),
+      );
+
+  Future<void> setVideoTouchGestures(VideoTouchGestureConfig config) async {
+    await setPref('video_touch_gestures', config.encode());
     notifyListeners();
   }
 

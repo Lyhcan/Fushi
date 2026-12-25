@@ -421,6 +421,7 @@ import 'package:fushi_engine/media/video/video_path_migration.dart'
     show DownloadRelocation;
 import 'package:fushi/src/media/video/video_danmaku_model.dart';
 import 'package:fushi/src/media/video/video_control_customization.dart';
+import 'package:fushi/src/media/video/touch_gestures/video_touch_gestures.dart';
 import 'package:fushi/src/media/video/video_custom_action_bindings.dart';
 import 'package:fushi/src/media/video/video_immersive_control_layout.dart';
 import 'package:fushi/src/media/video/video_subtitle_mask_config.dart';
@@ -8108,6 +8109,14 @@ class AppModel
 
   Future<void> setVideoAsbplayerConfig(String json) =>
       prefsRepo.setVideoAsbplayerConfig(json);
+
+  /// Unified customizable video touch gestures (`v1` JSON; auto-migrated from
+  /// `video_asbplayer_config` on first read when unset).
+  VideoTouchGestureConfig get videoTouchGestures =>
+      _prefsRepo?.videoTouchGestures ?? VideoTouchGesturePresets.fushiDefault();
+
+  Future<void> setVideoTouchGestures(VideoTouchGestureConfig config) =>
+      prefsRepo.setVideoTouchGestures(config);
 
   /// 视频控制按钮 9-槽位布局（TODO-274/312 phase 2，持久化键沿用旧三档时期键名，v1 自动迁移）。
   VideoControlLayout get videoControlLayout => prefsRepo.videoControlLayout;
