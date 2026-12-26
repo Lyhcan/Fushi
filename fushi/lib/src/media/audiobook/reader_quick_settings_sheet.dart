@@ -153,6 +153,7 @@ class ReaderQuickSettingsSheet extends StatefulWidget {
     this.lyricsMode = false,
     this.onToggleLyricsMode,
     this.onOpenLyricsControlLayout,
+    this.onOpenTouchGestures,
     this.extractDir,
     this.onReloadChapter,
     this.onLyricsReload,
@@ -267,6 +268,9 @@ class ReaderQuickSettingsSheet extends StatefulWidget {
 
   /// 「歌词模式」页的「按钮布局」：打开歌词页次要按钮的布局编辑器。null = 不显示。
   final VoidCallback? onOpenLyricsControlLayout;
+
+  /// 「翻页与手势」页顶的「触控手势」入口：原地切到 `_kReaderPanelTouchGestures`。
+  final VoidCallback? onOpenTouchGestures;
 
   /// When true, skip AudiobookBridge JS calls and disable ttu-only features.
   final bool isFushiReader;
@@ -1329,17 +1333,51 @@ class _ReaderQuickSettingsSheetState extends State<ReaderQuickSettingsSheet>
   /// 某标签页的 schema 小节（常用展开 / 高级折叠），按设计系统选渲染器。
   Widget _buildReaderTabSchema(ReaderSettingsTab tab) {
     final SettingsContext settingsContext = _settingsContext();
+    List<SettingsSection> sections = buildReaderSettingsSections(
+      collectReaderItems(settingsContext),
+      tab,
+      listeningTab: _settingsTabs.contains(ReaderSettingsTab.listening),
+    );
+    if (tab == ReaderSettingsTab.gestures &&
+        widget.onOpenTouchGestures != null) {
+      final VoidCallback openTouchGestures = widget.onOpenTouchGestures!;
+      sections = <SettingsSection>[
+        for (final SettingsSection section in sections)
+          SettingsSection(
+            id: section.id,
+            presentation: section.presentation,
+            summaryBuilder: section.summaryBuilder,
+            title: section.title,
+            footer: section.footer,
+            visible: section.visible,
+            liveListenable: section.liveListenable,
+            items: <SettingsItem>[
+              for (final SettingsItem item in section.items)
+                if (item is SettingsNavigationItem &&
+                    item.id == 'reading.gestures.open')
+                  SettingsNavigationItem(
+                    id: item.id,
+                    title: item.title,
+                    subtitle: item.subtitle,
+                    icon: item.icon,
+                    showIcon: item.showIcon,
+                    visible: item.visible,
+                    reader: item.reader,
+                    onTap: (_) => openTouchGestures(),
+                  )
+                else
+                  item,
+            ],
+          ),
+      ];
+    }
     return _buildSettingsDestinationContent(
       settingsContext,
       SettingsDestination(
         id: SettingsDestinationId.readerQuickSettings,
         title: tab.label,
         icon: FushiIcons.settings,
-        sections: buildReaderSettingsSections(
-          collectReaderItems(settingsContext),
-          tab,
-          listeningTab: _settingsTabs.contains(ReaderSettingsTab.listening),
-        ),
+        sections: sections,
       ),
     );
   }

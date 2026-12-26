@@ -40,10 +40,11 @@ void main() {
       expect(pinned, 4);
       expect(d.hasBottomItems, isFalse);
       expect(d.showsTitle, isTrue);
-      // 计时开关、顶栏 / 底栏开关与有声书传输键出厂全在托盘。
+      // 计时开关、顶栏 / 底栏开关、触控手势与有声书传输键出厂全在托盘。
       expect(d.core.removedItems, <ReaderControlItem>{
         ReaderControlItem.studyTimer,
         ReaderControlItem.toolbars,
+        ReaderControlItem.touchGestures,
         ReaderControlItem.audiobookPrev,
         ReaderControlItem.audiobookPlayPause,
         ReaderControlItem.audiobookNext,

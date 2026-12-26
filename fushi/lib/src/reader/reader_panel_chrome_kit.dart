@@ -90,44 +90,110 @@ class ReaderPanelHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final bool glass = isGlassDesign(context);
+    final bool tightHeader = actions.isNotEmpty;
+    final double badgeSize = tightHeader ? 36 : 40;
+    final double badgeGap = tightHeader ? 10 : 14;
     final String? sub = subtitle?.trim();
-    final TextStyle? titleStyle = theme.textTheme.titleLarge?.copyWith(
+    final TextStyle? baseTitleStyle = theme.textTheme.titleLarge?.copyWith(
       fontWeight: glass ? FontWeight.w700 : FontWeight.w800,
       color: fushiNeutralBlockForeground(context),
       height: 1.15,
     );
-    final Widget titleBlock = AnimatedSwitcher(
-      duration: fushiMotionDuration(context, FushiMotion.short),
-      switchInCurve: FushiMotion.enter,
-      switchOutCurve: FushiMotion.exit,
-      layoutBuilder: (Widget? current, List<Widget> previous) => Stack(
-        alignment: AlignmentDirectional.centerStart,
-        children: <Widget>[...previous, if (current != null) current],
-      ),
-      child: Column(
-        key: ValueKey<String>('reader_panel_header_$title'),
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Text(
-            title,
-            key: const ValueKey<String>('fushi_side_sheet_title'),
-            style: titleStyle,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          if (sub != null && sub.isNotEmpty)
-            Text(
-              sub,
-              key: const ValueKey<String>('fushi_side_sheet_subtitle'),
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: fushiNeutralSecondaryForeground(context),
-              ),
+    final Widget titleBlock = LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        final double baseSize = baseTitleStyle?.fontSize ?? 22.0;
+        TextStyle? resolvedStyle = baseTitleStyle;
+        if (tightHeader && constraints.maxWidth.isFinite) {
+          final TextScaler scaler = MediaQuery.textScalerOf(context);
+          final TextDirection dir = Directionality.of(context);
+          for (final double candidate in <double>[baseSize, 19.0, 17.5, 16.0]) {
+            final TextStyle? style = baseTitleStyle?.copyWith(
+              fontSize: candidate,
+            );
+            final TextPainter tp = TextPainter(
+              text: TextSpan(text: title, style: style),
               maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-        ],
-      ),
+              textDirection: dir,
+              textScaler: scaler,
+            )..layout();
+            resolvedStyle = style;
+            if (tp.width <= constraints.maxWidth) break;
+          }
+        }
+        return AnimatedSwitcher(
+          duration: fushiMotionDuration(context, FushiMotion.short),
+          switchInCurve: FushiMotion.enter,
+          switchOutCurve: FushiMotion.exit,
+          layoutBuilder: (Widget? current, List<Widget> previous) => Stack(
+            alignment: AlignmentDirectional.centerStart,
+            children: <Widget>[...previous, if (current != null) current],
+          ),
+          child: Column(
+            key: ValueKey<String>('reader_panel_header_$title'),
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              if (tightHeader)
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: AlignmentDirectional.centerStart,
+                  child: Text(
+                    title,
+                    key: const ValueKey<String>('fushi_side_sheet_title'),
+                    style: resolvedStyle,
+                    maxLines: 1,
+                  ),
+                )
+              else
+                Text(
+                  title,
+                  key: const ValueKey<String>('fushi_side_sheet_title'),
+                  style: resolvedStyle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              if (sub != null && sub.isNotEmpty)
+                Text(
+                  sub,
+                  key: const ValueKey<String>('fushi_side_sheet_subtitle'),
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: fushiNeutralSecondaryForeground(context),
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+            ],
+          ),
+        );
+      },
+    );
+    final Widget trailingButtons = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        ...actions,
+        if (onClose != null)
+          Semantics(
+            identifier: 'fushi.reader.side_sheet.close',
+            child: glass
+                ? FushiIconButtonControl.filledTonal(
+                    key: const ValueKey<String>('fushi_side_sheet_close'),
+                    icon: const FushiIcon(FushiIcons.close),
+                    iconSize: 18,
+                    tooltip: MaterialLocalizations.of(
+                      context,
+                    ).closeButtonTooltip,
+                    onPressed: onClose,
+                  )
+                : FushiIconButtonControl(
+                    key: const ValueKey<String>('fushi_side_sheet_close'),
+                    icon: const FushiIcon(FushiIcons.close),
+                    tooltip: MaterialLocalizations.of(
+                      context,
+                    ).closeButtonTooltip,
+                    onPressed: onClose,
+                  ),
+          ),
+      ],
     );
     return ConstrainedBox(
       constraints: BoxConstraints(
@@ -136,40 +202,37 @@ class ReaderPanelHeader extends StatelessWidget {
             : kReaderPanelHeaderHeight,
       ),
       child: Padding(
-        padding: EdgeInsetsDirectional.fromSTEB(20, compact ? 2 : 10, 8, 6),
+        padding: EdgeInsetsDirectional.fromSTEB(
+          tightHeader ? 16 : 20,
+          compact ? 2 : 10,
+          tightHeader ? 6 : 8,
+          6,
+        ),
         child: Row(
           children: <Widget>[
             if (icon != null) ...<Widget>[
               ReaderPanelIconBadge(
                 key: const ValueKey<String>('fushi_side_sheet_icon'),
                 icon: icon!,
+                size: badgeSize,
               ),
-              const SizedBox(width: 14),
+              SizedBox(width: badgeGap),
             ],
             Expanded(child: titleBlock),
-            ...actions,
-            if (onClose != null)
-              Semantics(
-                identifier: 'fushi.reader.side_sheet.close',
-                child: glass
-                    ? FushiIconButtonControl.filledTonal(
-                        key: const ValueKey<String>('fushi_side_sheet_close'),
-                        icon: const FushiIcon(FushiIcons.close),
-                        iconSize: 18,
-                        tooltip: MaterialLocalizations.of(
-                          context,
-                        ).closeButtonTooltip,
-                        onPressed: onClose,
-                      )
-                    : FushiIconButtonControl(
-                        key: const ValueKey<String>('fushi_side_sheet_close'),
-                        icon: const FushiIcon(FushiIcons.close),
-                        tooltip: MaterialLocalizations.of(
-                          context,
-                        ).closeButtonTooltip,
-                        onPressed: onClose,
-                      ),
-              ),
+            if (tightHeader)
+              IconButtonTheme(
+                data: IconButtonThemeData(
+                  style: IconButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    minimumSize: const Size(38, 38),
+                    padding: const EdgeInsets.all(6),
+                  ),
+                ),
+                child: trailingButtons,
+              )
+            else
+              trailingButtons,
           ],
         ),
       ),

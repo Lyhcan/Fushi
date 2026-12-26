@@ -20,6 +20,7 @@ Future<T?> showReaderSettingsSideDialog<T>({
   bool bottomSheetWhenCompact = false,
   ReaderPanelSwitcher? switcher,
   ValueListenable<bool>? studyClockTransparentWhen,
+  ValueListenable<bool>? offstageWhen,
 }) {
   final ReaderSideSheetSide side =
       preferences.getPref(kReaderSettingsPanelSidePref) == 'left'
@@ -38,6 +39,7 @@ Future<T?> showReaderSettingsSideDialog<T>({
     bottomSheetWhenCompact: bottomSheetWhenCompact,
     switcher: switcher,
     studyClockTransparentWhen: studyClockTransparentWhen,
+    offstageWhen: offstageWhen,
     builder: (BuildContext context) => _ReaderSettingsSideSession(
       key: sessionKey,
       controller: controller,

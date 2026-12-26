@@ -781,6 +781,7 @@ Future<T?> showReaderSideSheet<T>({
   bool bottomSheetWhenCompact = false,
   ReaderPanelSwitcher? switcher,
   ValueListenable<bool>? studyClockTransparentWhen,
+  ValueListenable<bool>? offstageWhen,
 }) {
   // showGeneralDialog 不像 showDialog 那样捕获主题：抽屉只会拿到 Navigator 层
   // 的根主题。歌词模式把整页换成封面取色主题（LyricsThemeHost），从页面 context
@@ -800,6 +801,9 @@ Future<T?> showReaderSideSheet<T>({
     readerPanelTierFor(window.width),
     presentation: openedAs,
   );
+  final Color scrimColor = scrim == 0
+      ? Colors.transparent
+      : Theme.of(context).colorScheme.scrim.withValues(alpha: scrim);
   ReaderPanelPresentation presentationOf(BuildContext ctx) =>
       readerPanelPresentationFor(
         MediaQuery.sizeOf(ctx),
@@ -809,9 +813,10 @@ Future<T?> showReaderSideSheet<T>({
     context: context,
     barrierDismissible: true,
     barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
-    barrierColor: scrim == 0
-        ? Colors.transparent
-        : Theme.of(context).colorScheme.scrim.withValues(alpha: scrim),
+    // When offstageWhen is provided, the scrim is rendered inside Offstage so
+    // live full-screen editors (e.g. touch gesture area editor) hide both the
+    // panel and its backdrop without unmounting the panel State or losing drafts.
+    barrierColor: offstageWhen != null ? Colors.transparent : scrimColor,
     transitionDuration: motion ? FushiMotion.long : Duration.zero,
     // 侧板随 [studyClockTransparentWhen] 豁免学习计时（统计侧板），见
     // StudyClockTransparentSettings（BUG-3994）。
@@ -881,7 +886,7 @@ Future<T?> showReaderSideSheet<T>({
                   ? const Offset(-1, 0)
                   : const Offset(1, 0),
           };
-          return SlideTransition(
+          final Widget animatedPanel = SlideTransition(
             position: Tween<Offset>(
               begin: begin,
               end: Offset.zero,
@@ -893,6 +898,34 @@ Future<T?> showReaderSideSheet<T>({
               ),
               child: child,
             ),
+          );
+          if (offstageWhen == null) return animatedPanel;
+          final Widget panelWithScrim = Stack(
+            fit: StackFit.expand,
+            children: <Widget>[
+              if (scrim > 0)
+                IgnorePointer(
+                  child: FadeTransition(
+                    opacity: animation,
+                    child: ColoredBox(
+                      key: const ValueKey<String>(
+                        'fushi_reader_side_sheet_scrim',
+                      ),
+                      color: scrimColor,
+                    ),
+                  ),
+                ),
+              animatedPanel,
+            ],
+          );
+          return ValueListenableBuilder<bool>(
+            valueListenable: offstageWhen,
+            child: panelWithScrim,
+            builder: (BuildContext context, bool hidden, Widget? content) =>
+                Offstage(
+                  offstage: hidden,
+                  child: IgnorePointer(ignoring: hidden, child: content),
+                ),
           );
         },
   );

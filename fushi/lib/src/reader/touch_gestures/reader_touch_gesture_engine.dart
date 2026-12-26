@@ -9,6 +9,19 @@ import 'package:fushi/src/media/touch_gestures/touch_gesture_types.dart';
 import 'package:fushi/src/reader/touch_gestures/reader_touch_gesture_catalog.dart';
 import 'package:fushi/src/reader/touch_gestures/reader_touch_gesture_config.dart';
 import 'package:fushi/src/reader/touch_gestures/reader_touch_gesture_presets.dart';
+import 'package:fushi/src/reader/touch_gestures/reader_trackpad_settings.dart';
+
+/// Typed haptic event emitted by [ReaderTouchGestureEngine] and Reader runtime.
+enum ReaderTouchHapticEvent {
+  /// Executable discrete action (trackpad tap, discrete swipe, multi-tap).
+  discreteAction,
+
+  /// `longPress` or `holdAndRelease` threshold fired.
+  holdStart,
+
+  /// Continuous boundary crossing (e.g., Brightness `Auto ↔ 0%`).
+  boundaryCross,
+}
 
 /// Which reader gesture surface owns a [ReaderTouchGestureEngine] instance.
 enum ReaderTouchSurfaceKind {
@@ -48,6 +61,140 @@ class ReaderTouchEdgeInsets {
     right: math.max(minDp, right),
     bottom: math.max(minDp, bottom),
   );
+}
+
+/// Pure-Dart screen edge side used for directional system-edge diagnostics.
+enum ReaderSystemEdgeSide { left, right, top, bottom }
+
+/// Bit-like mask of which protected system edges contain a pointer-down point.
+@immutable
+class ReaderSystemEdgeMask {
+  const ReaderSystemEdgeMask({
+    this.inLeft = false,
+    this.inRight = false,
+    this.inTop = false,
+    this.inBottom = false,
+  });
+
+  static const ReaderSystemEdgeMask zero = ReaderSystemEdgeMask();
+
+  factory ReaderSystemEdgeMask.fromPoint({
+    required TouchPoint globalPos,
+    required TouchSize viewportSize,
+    required ReaderTouchEdgeInsets safeEdges,
+  }) {
+    if (!viewportSize.isValid) return zero;
+    return ReaderSystemEdgeMask(
+      inLeft: globalPos.x < safeEdges.left,
+      inRight: globalPos.x > viewportSize.width - safeEdges.right,
+      inTop: globalPos.y < safeEdges.top,
+      inBottom: globalPos.y > viewportSize.height - safeEdges.bottom,
+    );
+  }
+
+  final bool inLeft;
+  final bool inRight;
+  final bool inTop;
+  final bool inBottom;
+
+  bool get any => inLeft || inRight || inTop || inBottom;
+}
+
+/// Returns `true` when a drag/swipe starting inside [edges] moves inward along
+/// a direction that competes with OS edge gestures (`left → dx > 0`,
+/// `right → dx < 0`, `top → dy > 0`, `bottom → dy < 0`).
+bool isReaderMotionBlockedBySystemEdges({
+  required bool avoidSystemEdges,
+  required ReaderSystemEdgeMask edges,
+  required TouchAxis axis,
+  required double primaryDelta,
+}) {
+  if (!avoidSystemEdges || !edges.any) return false;
+  switch (axis) {
+    case TouchAxis.horizontal:
+      if (primaryDelta > 0) return edges.inLeft;
+      if (primaryDelta < 0) return edges.inRight;
+      return false;
+    case TouchAxis.vertical:
+      if (primaryDelta > 0) return edges.inTop;
+      if (primaryDelta < 0) return edges.inBottom;
+      return false;
+    case TouchAxis.none:
+      return false;
+  }
+}
+
+/// Whether [trigger] can legitimately fire starting inside [edges] under
+/// directional system-edge protection.
+///
+/// Taps, holds, vertical drags/swipes along left/right edges, and horizontal
+/// drags/swipes along top/bottom edges always remain free.
+bool canReaderTriggerStartInSystemEdges({
+  required TouchTrigger trigger,
+  required ReaderSystemEdgeMask edges,
+  required bool avoidSystemEdges,
+}) {
+  if (!avoidSystemEdges || !edges.any) return true;
+  switch (trigger) {
+    case TouchTrigger.singleTap:
+    case TouchTrigger.doubleTap:
+    case TouchTrigger.tripleTap:
+    case TouchTrigger.longPress:
+    case TouchTrigger.holdAndRelease:
+      return true;
+    case TouchTrigger.swipeRight:
+      return !edges.inLeft;
+    case TouchTrigger.swipeLeft:
+      return !edges.inRight;
+    case TouchTrigger.swipeDown:
+      return !edges.inTop;
+    case TouchTrigger.swipeUp:
+      return !edges.inBottom;
+    case TouchTrigger.dragHorizontal:
+      return !(edges.inLeft && edges.inRight);
+    case TouchTrigger.dragVertical:
+      return !(edges.inTop && edges.inBottom);
+  }
+}
+
+/// Returns the set of protected system-edge sides where [area] + [trigger]
+/// truly compete with OS edge gestures (empty when [avoidSystemEdges] is off
+/// or for non-competing directions such as vertical drags along side edges).
+Set<ReaderSystemEdgeSide> readerSystemEdgeCompetingSides({
+  required TouchGestureArea area,
+  required TouchTrigger trigger,
+  required bool avoidSystemEdges,
+  required double leftFrac,
+  required double rightFrac,
+  required double topFrac,
+  required double bottomFrac,
+}) {
+  if (!avoidSystemEdges) return const <ReaderSystemEdgeSide>{};
+  final bool checkLeft =
+      trigger == TouchTrigger.swipeRight ||
+      trigger == TouchTrigger.dragHorizontal;
+  final bool checkRight =
+      trigger == TouchTrigger.swipeLeft ||
+      trigger == TouchTrigger.dragHorizontal;
+  final bool checkTop =
+      trigger == TouchTrigger.swipeDown || trigger == TouchTrigger.dragVertical;
+  final bool checkBottom =
+      trigger == TouchTrigger.swipeUp || trigger == TouchTrigger.dragVertical;
+  if (!checkLeft && !checkRight && !checkTop && !checkBottom) {
+    return const <ReaderSystemEdgeSide>{};
+  }
+  final Set<ReaderSystemEdgeSide> sides = <ReaderSystemEdgeSide>{};
+  for (final NormalizedRect r in area.toRects()) {
+    if (checkLeft && r.left < leftFrac) sides.add(ReaderSystemEdgeSide.left);
+    if (checkRight && r.right > 1.0 - rightFrac) {
+      sides.add(ReaderSystemEdgeSide.right);
+    }
+    if (checkTop && r.top < topFrac) sides.add(ReaderSystemEdgeSide.top);
+    if (checkBottom && r.bottom > 1.0 - bottomFrac) {
+      sides.add(ReaderSystemEdgeSide.bottom);
+    }
+  }
+  return sides;
 }
 
 /// Current runtime reader state used to filter executable touch actions.
@@ -223,7 +370,7 @@ abstract interface class ReaderTouchEngineHost {
     TouchContinuousStart<ReaderTouchAction> start,
   );
 
-  void onHapticFeedback();
+  void onHapticFeedback(ReaderTouchHapticEvent event);
 
   void onArenaDecision(int pointer, ReaderTouchArenaDecision decision);
 }
@@ -291,8 +438,7 @@ class ReaderTouchGestureEngine {
   TouchSize _surfaceSize = TouchSize.zero;
   double _downNx = 0.0;
   double _downNy = 0.0;
-  bool _startedInSystemEdge = false;
-  bool _startedInHorizontalSystemEdge = false;
+  ReaderSystemEdgeMask _downEdgeMask = ReaderSystemEdgeMask.zero;
 
   ReaderTouchTimer? _holdTimer;
   ReaderTouchTimer? _stationaryYieldTimer;
@@ -337,16 +483,20 @@ class ReaderTouchGestureEngine {
   }) {
     if (surfaceKind != ReaderTouchSurfaceKind.page) return true;
     if (host.suspended || host.mode.isLyricsMode) return false;
-    final bool inSystemEdge = _isInSystemEdge(
+    final ReaderSystemEdgeMask edgeMask = ReaderSystemEdgeMask.fromPoint(
       globalPos: globalPos,
       viewportSize: viewportSize,
       safeEdges: systemGestureInsets.withMinimum(kMinSystemEdgeGuardDp),
     );
+    final bool avoidEdges = host.config.avoidSystemEdges;
     for (final ReaderTouchScopedGesture scoped in _executableHits(nx, ny)) {
       final TouchTrigger trigger = scoped.gesture.trigger;
       if (trigger == TouchTrigger.singleTap) continue;
-      if ((trigger.isContinuousDrag || trigger.isDiscreteSwipe) &&
-          inSystemEdge) {
+      if (!canReaderTriggerStartInSystemEdges(
+        trigger: trigger,
+        edges: edgeMask,
+        avoidSystemEdges: avoidEdges,
+      )) {
         continue;
       }
       return true;
@@ -402,12 +552,7 @@ class ReaderTouchGestureEngine {
     _lastMoveTime = timestamp;
     _downNx = normalizedX.clamp(0.0, 1.0);
     _downNy = normalizedY.clamp(0.0, 1.0);
-    _startedInSystemEdge = _isInSystemEdge(
-      globalPos: globalPos,
-      viewportSize: viewportSize,
-      safeEdges: safeEdges,
-    );
-    _startedInHorizontalSystemEdge = _isInHorizontalSystemEdge(
+    _downEdgeMask = ReaderSystemEdgeMask.fromPoint(
       globalPos: globalPos,
       viewportSize: viewportSize,
       safeEdges: safeEdges,
@@ -559,10 +704,13 @@ class ReaderTouchGestureEngine {
         _cancelPendingTimers();
         _cancelMultiTap();
 
-        final bool blockedByEdge =
-            surfaceKind == ReaderTouchSurfaceKind.trackpad
-            ? (axis == TouchAxis.horizontal && _startedInHorizontalSystemEdge)
-            : _startedInSystemEdge;
+        final double primaryDelta = axis == TouchAxis.horizontal ? dx : dy;
+        final bool blockedByEdge = isReaderMotionBlockedBySystemEdges(
+          avoidSystemEdges: host.config.avoidSystemEdges,
+          edges: _downEdgeMask,
+          axis: axis,
+          primaryDelta: primaryDelta,
+        );
         if (blockedByEdge) {
           if (surfaceKind == ReaderTouchSurfaceKind.page) {
             _emitArenaDecision(pointer, ReaderTouchArenaDecision.reject);
@@ -611,7 +759,15 @@ class ReaderTouchGestureEngine {
           }
         }
 
-        if (_hasAnyDiscreteSwipeRule(_downNx, _downNy, axis)) {
+        final bool hasSwipe = _downEdgeMask.any && host.config.avoidSystemEdges
+            ? _hasDiscreteSwipeRuleForDirection(
+                _downNx,
+                _downNy,
+                axis,
+                primaryDelta,
+              )
+            : _hasAnyDiscreteSwipeRule(_downNx, _downNy, axis);
+        if (hasSwipe) {
           if (surfaceKind == ReaderTouchSurfaceKind.page) {
             _emitArenaDecision(pointer, ReaderTouchArenaDecision.accept);
           }
@@ -696,13 +852,23 @@ class ReaderTouchGestureEngine {
             _activeDragAxis == TouchAxis.horizontal
             ? (dx < 0 ? TouchTrigger.swipeLeft : TouchTrigger.swipeRight)
             : (dy < 0 ? TouchTrigger.swipeUp : TouchTrigger.swipeDown);
-        final bool qualified = dist >= minDist;
+        final double primaryDelta = _activeDragAxis == TouchAxis.horizontal
+            ? dx
+            : dy;
+        final bool blockedByEdge = isReaderMotionBlockedBySystemEdges(
+          avoidSystemEdges: host.config.avoidSystemEdges,
+          edges: _downEdgeMask,
+          axis: _activeDragAxis,
+          primaryDelta: primaryDelta,
+        );
+        final bool qualified = dist >= minDist && !blockedByEdge;
         final ReaderTouchGesture? rule = qualified
             ? _findFirstTriggerRule(_downNx, _downNy, swipeTrigger)
             : null;
         _activeDragAxis = TouchAxis.none;
         _resetPointer();
         if (rule != null && !host.suspended && !host.mode.isLyricsMode) {
+          _emitHaptic(ReaderTouchHapticEvent.discreteAction);
           host.onDiscreteAction(
             rule,
             localPos: localPos,
@@ -835,6 +1001,16 @@ class ReaderTouchGestureEngine {
     _phase = _EnginePhase.ignored;
   }
 
+  void _emitHaptic(ReaderTouchHapticEvent event) {
+    if (!host.config.settings.hapticFeedbackEnabled) return;
+    if (event == ReaderTouchHapticEvent.discreteAction &&
+        host.config.trackpadSettings.hapticScope !=
+            ReaderTouchHapticScope.trackpadAndGestures) {
+      return;
+    }
+    host.onHapticFeedback(event);
+  }
+
   void _onHoldTimerFired() {
     _holdTimer = null;
     if (_phase != _EnginePhase.downPending || _activePointerId == null) return;
@@ -851,9 +1027,7 @@ class ReaderTouchGestureEngine {
     if (surfaceKind == ReaderTouchSurfaceKind.page) {
       _emitArenaDecision(_activePointerId!, ReaderTouchArenaDecision.accept);
     }
-    if (host.config.settings.hapticFeedbackEnabled) {
-      host.onHapticFeedback();
-    }
+    _emitHaptic(ReaderTouchHapticEvent.holdStart);
 
     if (candidate.trigger == TouchTrigger.holdAndRelease) {
       _activeHoldGesture = candidate;
@@ -921,6 +1095,7 @@ class ReaderTouchGestureEngine {
       final ReaderTouchGesture? rule = _pendingSingleRule;
       _cancelMultiTap();
       if (rule != null) {
+        _emitHaptic(ReaderTouchHapticEvent.discreteAction);
         host.onDiscreteAction(
           rule,
           localPos: localPos,
@@ -936,6 +1111,7 @@ class ReaderTouchGestureEngine {
       final ReaderTouchGesture? rule = _pendingDoubleRule;
       _cancelMultiTap();
       if (rule != null) {
+        _emitHaptic(ReaderTouchHapticEvent.discreteAction);
         host.onDiscreteAction(
           rule,
           localPos: localPos,
@@ -950,6 +1126,7 @@ class ReaderTouchGestureEngine {
       final ReaderTouchGesture? rule = _pendingTripleRule;
       _cancelMultiTap();
       if (rule != null) {
+        _emitHaptic(ReaderTouchHapticEvent.discreteAction);
         host.onDiscreteAction(
           rule,
           localPos: localPos,
@@ -990,6 +1167,7 @@ class ReaderTouchGestureEngine {
       final ReaderTouchGesture? rule = _pendingDoubleRule;
       _cancelMultiTap();
       if (rule != null) {
+        _emitHaptic(ReaderTouchHapticEvent.discreteAction);
         host.onDiscreteAction(
           rule,
           localPos: localPos,
@@ -1003,6 +1181,7 @@ class ReaderTouchGestureEngine {
       final ReaderTouchGesture? rule = _pendingTripleRule;
       _cancelMultiTap();
       if (rule != null) {
+        _emitHaptic(ReaderTouchHapticEvent.discreteAction);
         host.onDiscreteAction(
           rule,
           localPos: localPos,
@@ -1047,6 +1226,7 @@ class ReaderTouchGestureEngine {
         rule.trigger,
       );
       if (fallback == null) return;
+      _emitHaptic(ReaderTouchHapticEvent.discreteAction);
       host.onDiscreteAction(
         fallback,
         localPos: localPos,
@@ -1055,6 +1235,7 @@ class ReaderTouchGestureEngine {
       );
       return;
     }
+    _emitHaptic(ReaderTouchHapticEvent.discreteAction);
     host.onDiscreteAction(
       rule,
       localPos: localPos,
@@ -1126,26 +1307,17 @@ class ReaderTouchGestureEngine {
     return false;
   }
 
-  static bool _isInSystemEdge({
-    required TouchPoint globalPos,
-    required TouchSize viewportSize,
-    required ReaderTouchEdgeInsets safeEdges,
-  }) {
-    if (!viewportSize.isValid) return false;
-    return globalPos.x < safeEdges.left ||
-        globalPos.x > viewportSize.width - safeEdges.right ||
-        globalPos.y < safeEdges.top ||
-        globalPos.y > viewportSize.height - safeEdges.bottom;
-  }
-
-  static bool _isInHorizontalSystemEdge({
-    required TouchPoint globalPos,
-    required TouchSize viewportSize,
-    required ReaderTouchEdgeInsets safeEdges,
-  }) {
-    if (!viewportSize.isValid) return false;
-    return globalPos.x < safeEdges.left ||
-        globalPos.x > viewportSize.width - safeEdges.right;
+  bool _hasDiscreteSwipeRuleForDirection(
+    double nx,
+    double ny,
+    TouchAxis axis,
+    double primaryDelta,
+  ) {
+    if (primaryDelta == 0.0) return false;
+    final TouchTrigger wanted = axis == TouchAxis.horizontal
+        ? (primaryDelta < 0 ? TouchTrigger.swipeLeft : TouchTrigger.swipeRight)
+        : (primaryDelta < 0 ? TouchTrigger.swipeUp : TouchTrigger.swipeDown);
+    return _findFirstTriggerRule(nx, ny, wanted) != null;
   }
 
   static double _distance(TouchPoint a, TouchPoint b) {

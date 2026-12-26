@@ -247,7 +247,8 @@ void main() {
       'reading_controls.page_turn_animation_speed',
       'reading_controls.page_turn_follow_drag',
     ]);
-    expect(ids.first, 'reading_controls.tap_zone_layout');
+    expect(ids.first, 'reading.gestures.open');
+    expect(ids[1], 'reading_controls.tap_zone_layout');
     final SettingsSegmentedItem<Object> effect =
         items[first] as SettingsSegmentedItem<Object>;
     final SettingsSegmentedItem<Object> speed =

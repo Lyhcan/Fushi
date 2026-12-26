@@ -76,6 +76,7 @@ extension _ReaderTouchGestures on _ReaderFushiPageState {
       isDictionaryShown ||
       _appearanceSheetOpen ||
       _sideSheetOpen ||
+      _readerTouchAreaEditorOpen ||
       _readerTextContextMenuActive ||
       _selectionActionBarEntry != null ||
       _pageCurlDrag != null ||
@@ -165,10 +166,59 @@ extension _ReaderTouchGestures on _ReaderFushiPageState {
     );
   }
 
-  void _triggerReaderTouchHaptic() {
+  void _triggerReaderTouchHaptic([
+    ReaderTouchHapticEvent event = ReaderTouchHapticEvent.holdStart,
+  ]) {
     if (!isMobilePlatform) return;
     if (!_readerTouchConfig.value.settings.hapticFeedbackEnabled) return;
-    unawaited(HapticFeedback.selectionClick());
+    final ReaderTrackpadSettings ts = _readerTouchConfig.value.trackpadSettings;
+    if (event == ReaderTouchHapticEvent.discreteAction &&
+        ts.hapticScope != ReaderTouchHapticScope.trackpadAndGestures) {
+      return;
+    }
+    unawaited(
+      ts.hapticStrength == ReaderTouchHapticStrength.medium
+          ? HapticFeedback.lightImpact()
+          : HapticFeedback.selectionClick(),
+    );
+  }
+
+  /// Applies a new [ReaderTouchGestureConfig], syncing structural trackpad
+  /// layout (only calling `_rebuild` when strip geometry/mode/activity changes)
+  /// and scheduling debounced persistence.
+  void _applyReaderTouchConfigChange(ReaderTouchGestureConfig next) {
+    _readerTouchConfig.value = next;
+    _syncReaderTrackpadLayoutAfterConfigChange();
+    _queuePersistReaderTouchGestures(next);
+  }
+
+  /// Rebuilds the page only when structural trackpad layout changes (`active`,
+  /// `isReservedSpace`, `stripHeightDp`, `reservedBottomBandDp`) so 120 Hz
+  /// marker opacity/color/style slider drags never rebuild the whole reader.
+  void _syncReaderTrackpadLayoutAfterConfigChange() {
+    if (!mounted) return;
+    final ReaderTrackpadResolvedLayout next = _readerTrackpadLayout;
+    final bool layoutChanged = _lastRenderedTrackpadLayout != next;
+    _lastRenderedTrackpadLayout = next;
+    _maybeSyncReservedTrackpadBandChange();
+    if (layoutChanged) {
+      _rebuild(() {});
+    }
+  }
+
+  /// Synchronizes WebView viewport height and chrome insets ONLY when the
+  /// reserved trackpad band actually changes (mode, height, orientation, or
+  /// audiobook presence). Never runs on play/pause or bar show/hide.
+  void _maybeSyncReservedTrackpadBandChange() {
+    if (!mounted) return;
+    final double nextBand = _reservedTrackpadBand;
+    if ((nextBand - _lastAppliedReservedTrackpadBand).abs() <= 0.5) return;
+    _lastAppliedReservedTrackpadBand = nextBand;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(_syncPageSize());
+      unawaited(_applyChromeInsetsAndReanchor());
+    });
   }
 
   // ── Cancellation & cleanup ────────────────────────────────────────────────
@@ -244,6 +294,7 @@ extension _ReaderTouchGestures on _ReaderFushiPageState {
     final ReaderTouchGestureConfig next = appModelNoUpdate.readerTouchGestures;
     if (next != _readerTouchConfig.value) {
       _readerTouchConfig.value = next;
+      _syncReaderTrackpadLayoutAfterConfigChange();
     }
   }
 
@@ -265,12 +316,122 @@ extension _ReaderTouchGestures on _ReaderFushiPageState {
     await appModelNoUpdate.setReaderTouchGestures(pending);
   }
 
+  ReaderAreaGuideGeometry _buildReaderAreaGuideGeometry() {
+    final ReaderSettings? s = _settings;
+    final ReaderFushiSource src = ReaderFushiSource.instance;
+    final List<String> parts = <String>[];
+    if (src.showReadingTimer) {
+      parts.add(
+        _formatReaderTouchTime(
+          Duration(milliseconds: _readingSessionTotals().durationMs),
+        ),
+      );
+    }
+    final int? curChars = _progressCurrentChars;
+    final int? totalChars = _progressTotalChars;
+    if (src.showTopProgressBar &&
+        curChars != null &&
+        totalChars != null &&
+        totalChars > 0) {
+      final double pct = (curChars / totalChars).clamp(0.0, 1.0);
+      parts.add('${(pct * 100.0).toStringAsFixed(1)}%');
+    } else if (src.showTopProgressBar && parts.isEmpty) {
+      parts.add('6.7%');
+    }
+    final String sample = parts.join(' · ');
+    final EdgeInsets viewPad = MediaQuery.viewPaddingOf(context);
+    final PreferencesRepository prefs = appModelNoUpdate.prefsRepo;
+    final bool ballEnabled =
+        prefs.floatingBallInApp &&
+        (_toolbarsHidden ||
+            prefs.floatingBallButtons(FloatingBallScope.reader).isNotEmpty);
+    final bool ballOnLeft =
+        ReaderFloatingBallDock.decode(prefs.floatingBallDock) ==
+        ReaderFloatingBallDock.left;
+    return ReaderAreaGuideGeometry(
+      marginTopPercent: s?.marginTop ?? ReaderSettings.defaultMarginTopPercent,
+      marginBottomPercent:
+          s?.marginBottom ?? ReaderSettings.defaultMarginBottomPercent,
+      marginLeftPercent:
+          s?.marginLeft ?? ReaderSettings.defaultMarginLeftPercent,
+      marginRightPercent:
+          s?.marginRight ?? ReaderSettings.defaultMarginRightPercent,
+      statusFooterEnabled: _statusFooterEnabled,
+      footerSampleText: sample,
+      bottomSafeDp: _stableTrackpadBottomInset,
+      horizontalSafeInset: math.max(viewPad.left, viewPad.right),
+      floatingBallEnabled: ballEnabled,
+      floatingBallOnLeft: ballOnLeft,
+      floatingBallVerticalFraction: prefs.floatingBallVerticalFraction,
+      modeContext: _currentReaderTouchModeContext,
+    );
+  }
+
+  /// Opens the live Visual Area Editor over the real book page using a
+  /// `RawDialogRoute` so `FloatingBallRouteObserver` keeps the Reader page as
+  /// `_topPage`, cleanly hiding and restoring the Reader Floating Ball across
+  /// Save, Cancel, and Android Back without leaking to the side sheet.
+  Future<ReaderTouchAreaEditorResult?> _openReaderTouchGestureAreaEditor(
+    ReaderTouchAreaEditorRequest request,
+  ) async {
+    if (_readerTouchAreaEditorOpen || !mounted) return null;
+    _cancelReaderTouchGestures();
+    final AudiobookPlayerController? ctrl = _audiobookController;
+    final bool wasPlaying = ctrl?.isPlaying ?? false;
+    if (wasPlaying && ctrl != null) {
+      unawaited(ctrl.pause());
+    }
+    _readerSideSheetOffstage.value = true;
+    if (mounted) {
+      _rebuild(() => _readerTouchAreaEditorOpen = true);
+    }
+    try {
+      return await Navigator.of(context).push<ReaderTouchAreaEditorResult>(
+        RawDialogRoute<ReaderTouchAreaEditorResult>(
+          barrierColor: Colors.transparent,
+          barrierDismissible: false,
+          transitionDuration: Duration.zero,
+          pageBuilder:
+              (
+                BuildContext routeCtx,
+                Animation<double> animation,
+                Animation<double> secondaryAnimation,
+              ) => ReaderTouchGestureAreaEditor(
+                config: request.config,
+                profileId: request.profileId,
+                orientation: request.orientation,
+                gesture: request.gesture,
+                scope: request.scope,
+                platform: request.platform,
+                guideGeometry: request.guideGeometry,
+                hideToolbarsEnabled: _toolbarsHidden,
+                liveOverlay: true,
+                onCancel: () => Navigator.of(routeCtx).maybePop(),
+                onSave: (ReaderTouchAreaEditorResult res) =>
+                    Navigator.of(routeCtx).pop(res),
+              ),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        _readerSideSheetOffstage.value = false;
+        _rebuild(() => _readerTouchAreaEditorOpen = false);
+      } else {
+        _readerTouchAreaEditorOpen = false;
+      }
+      if (wasPlaying && ctrl != null && mounted) {
+        unawaited(ctrl.play());
+      }
+    }
+  }
+
   // ── Surface builders ──────────────────────────────────────────────────────
 
   Widget _buildReaderPageSelectiveGestureHost(Widget child) {
     return ReaderPageSelectiveGestureHost(
       configListenable: _readerTouchConfig,
       platform: _currentReaderTouchPlatform,
+      coordinateMapper: _readerTrackpadCoordinateMapper,
       modeResolver: () => _currentReaderTouchModeContext,
       isSuspended: () => _readerTouchGesturesSuspended,
       isSyntheticPointer: GamepadCursorController.instance.isSyntheticPointer,
@@ -286,7 +447,7 @@ extension _ReaderTouchGestures on _ReaderFushiPageState {
             required TouchPoint localPos,
             required TouchPoint globalPos,
             required TouchSize surfaceSize,
-          }) => _executeReaderTouchDiscreteAction(gesture),
+          }) => _executeReaderTouchDiscreteAction(gesture, fromEngine: true),
       onHoldStart:
           (
             ReaderTouchGesture gesture, {
@@ -306,15 +467,37 @@ extension _ReaderTouchGestures on _ReaderFushiPageState {
           _handleReaderTouchHoldEnd(gesture, cancelled: cancelled),
       createContinuousSession: _createReaderTouchContinuousSession,
       onHapticFeedback: _triggerReaderTouchHaptic,
+      onHapticEvent: _triggerReaderTouchHaptic,
       child: child,
     );
   }
 
   Widget _buildReaderBottomTrackpadStrip() {
+    final bool barPainted = _bottomBarShouldPaint;
+    if (_wasBottomBarPaintedForTrackpadMarkers && !barPainted) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _readerTrackpadRevealSignal.cancelAll();
+      });
+    }
+    _wasBottomBarPaintedForTrackpadMarkers = barPainted;
+    _maybeSyncReservedTrackpadBandChange();
+    final ReaderTrackpadResolvedLayout layout = _readerTrackpadLayout;
+    _lastRenderedTrackpadLayout = layout;
     return ReaderBottomTrackpadStrip(
       enabled: _readerTouchTrackpadEnabled,
+      previewVisible: _touchGesturesPanelActive,
+      suppressVisuals: _readerTouchAreaEditorOpen,
       configListenable: _readerTouchConfig,
       platform: _currentReaderTouchPlatform,
+      stableBottomInset: _stableTrackpadBottomInset,
+      paperBackgroundColor: _themeBackgroundColor(),
+      defaultMarkerColor: _themeTextColor(),
+      hostedFooter: _statusFooterHostedInTrackpad
+          ? _buildHostedTrackpadStatusFooter()
+          : null,
+      overlayFooterVisible: false,
+      revealMarkerSignal: _readerTrackpadRevealSignal,
+      isAudiobookPlaying: _audiobookController?.isPlaying ?? false,
       modeResolver: () => _currentReaderTouchModeContext,
       isSuspended: () => _readerTouchGesturesSuspended,
       isSyntheticPointer: GamepadCursorController.instance.isSyntheticPointer,
@@ -330,7 +513,7 @@ extension _ReaderTouchGestures on _ReaderFushiPageState {
             required TouchPoint localPos,
             required TouchPoint globalPos,
             required TouchSize surfaceSize,
-          }) => _executeReaderTouchDiscreteAction(gesture),
+          }) => _executeReaderTouchDiscreteAction(gesture, fromEngine: true),
       onHoldStart:
           (
             ReaderTouchGesture gesture, {
@@ -350,6 +533,7 @@ extension _ReaderTouchGestures on _ReaderFushiPageState {
           _handleReaderTouchHoldEnd(gesture, cancelled: cancelled),
       createContinuousSession: _createReaderTouchContinuousSession,
       onHapticFeedback: _triggerReaderTouchHaptic,
+      onHapticEvent: _triggerReaderTouchHaptic,
     );
   }
 
@@ -369,13 +553,26 @@ extension _ReaderTouchGestures on _ReaderFushiPageState {
     double? at(int i) =>
         i < args.length ? _ReaderFushiPageState._toDouble(args[i]) : null;
     if (args.length >= sizeIndex + 2) {
+      final double? rawY = at(xIndex + 1);
+      final double? rawH = at(sizeIndex + 1);
       final ({double x, double y})? pt = normalizeReaderTapPoint(
         x: at(xIndex),
-        y: at(xIndex + 1),
+        y: rawY,
         viewportWidth: at(sizeIndex),
-        viewportHeight: at(sizeIndex + 1),
+        viewportHeight: rawH,
       );
-      if (pt != null) return (nx: pt.x, ny: pt.y);
+      if (pt != null) {
+        final ReaderTrackpadCoordinateMapper mapper =
+            _readerTrackpadCoordinateMapper;
+        final double ny =
+            mapper.stripHeightDp > 0.0 &&
+                rawY != null &&
+                rawH != null &&
+                rawH > 0
+            ? mapper.pageLocalYToNormalized(rawY, rawH)
+            : pt.y;
+        return (nx: pt.x, ny: ny);
+      }
     }
     return (nx: 0.5, ny: 0.5);
   }
@@ -428,7 +625,8 @@ extension _ReaderTouchGestures on _ReaderFushiPageState {
         _focusOwnership.reclaim(FocusReclaimCause.gesture);
         return true;
       }
-      _executeReaderTouchDiscreteAction(gesture);
+      _triggerReaderTouchHaptic(ReaderTouchHapticEvent.discreteAction);
+      _executeReaderTouchDiscreteAction(gesture, fromEngine: true);
       return true;
     }
     if (needsReaderEmergencyControlsFallback(
@@ -458,7 +656,8 @@ extension _ReaderTouchGestures on _ReaderFushiPageState {
     if (gesture != null &&
         (gesture.action == ReaderTouchAction.previousPage ||
             gesture.action == ReaderTouchAction.nextPage)) {
-      _executeReaderTouchDiscreteAction(gesture);
+      _triggerReaderTouchHaptic(ReaderTouchHapticEvent.discreteAction);
+      _executeReaderTouchDiscreteAction(gesture, fromEngine: true);
       return true;
     }
     _toggleChrome();
@@ -468,7 +667,10 @@ extension _ReaderTouchGestures on _ReaderFushiPageState {
 
   // ── Discrete actions (all 37 ReaderTouchAction variants) ──────────────────
 
-  void _executeReaderTouchDiscreteAction(ReaderTouchGesture gesture) {
+  void _executeReaderTouchDiscreteAction(
+    ReaderTouchGesture gesture, {
+    bool fromEngine = false,
+  }) {
     _focusOwnership.reclaim(FocusReclaimCause.gesture);
     final AudiobookPlayerController? ctrl = _readerHasActiveAudiobook
         ? _audiobookController
@@ -493,8 +695,11 @@ extension _ReaderTouchGestures on _ReaderFushiPageState {
             .resolveSwitchProfileAction(gesture);
         if (!result.didSwitch) return;
         _readerTouchConfig.value = result.config;
+        _syncReaderTrackpadLayoutAfterConfigChange();
         _queuePersistReaderTouchGestures(result.config);
-        _triggerReaderTouchHaptic();
+        if (!fromEngine) {
+          _triggerReaderTouchHaptic(ReaderTouchHapticEvent.discreteAction);
+        }
         if (result.switchedTo != null) {
           _showReaderDiscreteOsd(
             result.switchedTo!.name,
@@ -645,14 +850,14 @@ extension _ReaderTouchGestures on _ReaderFushiPageState {
         unawaited(_paginate(dir));
         return;
       case ReaderTouchAction.previousChapter:
-        if (_audiobookController != null) {
+        if (ctrl != null) {
           unawaited(_handleBoundarySkip(-1));
         } else if (_book != null && _currentChapter > 0) {
           unawaited(_navigateToChapter(_currentChapter - 1, manual: true));
         }
         return;
       case ReaderTouchAction.nextChapter:
-        if (_audiobookController != null) {
+        if (ctrl != null) {
           unawaited(_handleBoundarySkip(1));
         } else if (_book != null &&
             _currentChapter < _book!.chapters.length - 1) {
@@ -774,7 +979,8 @@ extension _ReaderTouchGestures on _ReaderFushiPageState {
               _showReaderBrightnessOsd(level);
             }
           },
-          onBoundaryHaptic: _triggerReaderTouchHaptic,
+          onBoundaryHaptic: () =>
+              _triggerReaderTouchHaptic(ReaderTouchHapticEvent.boundaryCross),
           onCommit: (bool endedInAuto, double lastManualLevel) {
             _setReaderTouchOsd(
               endedInAuto

@@ -251,6 +251,11 @@ class VideoTouchGestureConfig {
 
   const VideoTouchGestureConfig._(this.core);
 
+  /// Wraps an already-validated neutral [TouchGestureConfigCore].
+  factory VideoTouchGestureConfig.fromCore(
+    TouchGestureConfigCore<VideoTouchAction> core,
+  ) => VideoTouchGestureConfig._(core);
+
   static const int currentVersion = kTouchGestureSchemaVersion;
 
   static String _actionToWire(VideoTouchAction action) => action.wire;

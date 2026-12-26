@@ -185,6 +185,7 @@ final List<ReaderSettingsSectionSpec> kReaderSettingsSections =
         tab: ReaderSettingsTab.gestures,
         title: () => t.reader_panel_section_common,
         itemIds: const <String>[
+          'reading.gestures.open',
           'reading_controls.volume_page_turning',
           'reading_controls.highlight_on_tap',
           'reading_controls.wheel_page_turn_interval',

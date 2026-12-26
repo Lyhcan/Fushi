@@ -107,12 +107,14 @@ double readerPopupBottomReserve({
   required bool floatingChromePainted,
   required double floatingChromeExtent,
   required double chromeBaseBand,
+  double minReserve = 0,
 }) {
-  if (squeezeReserve > 0) return readerBottomReserve;
-  if (floatingChromePainted && floatingChromeExtent > 0) {
-    return chromeBaseBand + floatingChromeExtent;
-  }
-  return 0;
+  final double base = squeezeReserve > 0
+      ? readerBottomReserve
+      : (floatingChromePainted && floatingChromeExtent > 0
+            ? chromeBaseBand + floatingChromeExtent
+            : 0.0);
+  return base > minReserve ? base : minReserve;
 }
 
 /// 底部 chrome 下沿离屏底的距离（逻辑 px）——它画在哪条带之上，与阅读器页的实际

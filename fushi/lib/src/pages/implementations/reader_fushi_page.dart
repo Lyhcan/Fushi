@@ -60,6 +60,10 @@ import 'package:fushi/src/pages/base_source_page.dart';
 import 'package:fushi/src/pages/implementations/collections_page.dart';
 import 'package:fushi/src/pages/implementations/statistics_center_page.dart';
 import 'package:fushi/src/models/app_model.dart';
+import 'package:fushi/src/models/preferences_repository.dart'
+    show PreferencesRepository;
+import 'package:fushi/src/reader/reader_floating_ball.dart'
+    show ReaderFloatingBallDock;
 import 'package:fushi/src/models/theme_notifier.dart'
     show ThemeNotifier, deriveSurfaceRolesFrom;
 import 'package:fushi/src/models/content_font_chain.dart';
@@ -114,6 +118,8 @@ import 'package:fushi/src/platform/screen_brightness_controller.dart';
 import 'package:fushi/src/reader/reader_chrome_hit_test.dart';
 import 'package:fushi/src/reader/reader_touch_gesture_surface.dart';
 import 'package:fushi/src/reader/touch_gestures/reader_touch_gestures.dart';
+import 'package:fushi/src/reader/touch_gestures_ui/reader_touch_gesture_area_editor.dart';
+import 'package:fushi/src/reader/touch_gestures_ui/reader_touch_gesture_manager.dart';
 import 'package:fushi/src/reader/reader_touch_osd_overlay.dart';
 import 'package:fushi/src/shortcuts/gamepad_cursor_controller.dart';
 import 'package:fushi/src/media/audiobook/lyrics_cue_window_slide.dart';
@@ -2275,6 +2281,17 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
       ValueNotifier<ReaderTouchOsdState?>(null);
   final _ReaderTouchCancelNotifier _readerTouchCancelSignal =
       _ReaderTouchCancelNotifier();
+  final _ReaderTouchCancelNotifier _readerTrackpadRevealSignal =
+      _ReaderTouchCancelNotifier();
+  final ValueNotifier<bool> _readerSideSheetOffstage = ValueNotifier<bool>(
+    false,
+  );
+  bool _readerTouchAreaEditorOpen = false;
+  double _stableTrackpadBottomInset = 0;
+  TouchOrientation? _lastTrackpadInsetOrientation;
+  double _lastAppliedReservedTrackpadBand = 0;
+  ReaderTrackpadResolvedLayout? _lastRenderedTrackpadLayout;
+  bool _wasBottomBarPaintedForTrackpadMarkers = false;
   Timer? _readerTouchOsdTimer;
   Timer? _readerTouchPersistDebounce;
   ReaderTouchGestureConfig? _pendingReaderTouchConfigPersist;
@@ -3443,6 +3460,70 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
   /// 正文底部总预留 = 底栏预留 + 底部带（状态行与系统底 inset 取大，不再相加）。
   double get _readerBottomReserve => _bottomChromeReserve + _statusFooterBand;
 
+  /// Resolved bottom trackpad strip layout (unified `Reserved space` vs `Overlay`).
+  ReaderTrackpadResolvedLayout get _readerTrackpadLayout =>
+      resolveReaderTrackpadLayout(
+        config: _readerTouchConfig.value,
+        orientation: _currentReaderTouchOrientation,
+        platform: _currentReaderTouchPlatform,
+        mode: _currentReaderTouchModeContext,
+        stableBottomInset: _stableTrackpadBottomInset,
+      );
+
+  /// Physical height strictly reserved below `InAppWebView` (0 in `Overlay`).
+  double get _reservedTrackpadBand =>
+      _readerTrackpadLayout.reservedBottomBandDp;
+
+  /// True while the `Touch gestures` panel is open (and not behind the live
+  /// Area Editor), allowing the blue audiobook bar to step aside visually while
+  /// the live trackpad strip previews markers in place with zero reflow.
+  bool get _touchGesturesPanelActive =>
+      _panelKind?.value == _kReaderPanelTouchGestures &&
+      !_readerTouchAreaEditorOpen;
+
+  /// True when the status footer is hosted inside the single trackpad strip
+  /// (both `Reserved space` and `Overlay`, preventing a second stacked bar or
+  /// vertical misalignment). Reverts to `_buildStatusFooter()` when the trackpad
+  /// is inactive or when bottom chrome is open outside the Touch gestures panel.
+  bool get _statusFooterHostedInTrackpad =>
+      !_readerTouchAreaEditorOpen &&
+      _readerTrackpadLayout.active &&
+      _statusFooterShouldPaint &&
+      !_statusFooterInBottomBar &&
+      (!_bottomBarShouldPaint || _touchGesturesPanelActive);
+
+  /// Effective WebView viewport size (shrunk strictly by [_reservedTrackpadBand]
+  /// so JS pagination matches the actual WebView container with zero clipping).
+  Size get _readerWebViewViewportSize {
+    final Size screen = MediaQuery.sizeOf(context);
+    return Size(
+      screen.width,
+      math.max(1.0, screen.height - _reservedTrackpadBand),
+    );
+  }
+
+  /// Bottom inset passed to JS inside the WebView (avoids double-reserving
+  /// footer/system insets already inside [_reservedTrackpadBand]).
+  double get _readerWebViewBottomInset => _reservedTrackpadBand > 0
+      ? math.max(0.0, _readerBottomReserve - _reservedTrackpadBand)
+      : _readerBottomReserve;
+
+  /// Piecewise-linear vertical & symmetric horizontal coordinate mapper keeping
+  /// `Reserved space`, `Overlay`, and page gesture hit-testing 100% aligned.
+  ReaderTrackpadCoordinateMapper get _readerTrackpadCoordinateMapper {
+    final ReaderTrackpadResolvedLayout layout = _readerTrackpadLayout;
+    final EdgeInsets viewPad = MediaQuery.viewPaddingOf(context);
+    return ReaderTrackpadCoordinateMapper(
+      screenHeight: MediaQuery.sizeOf(context).height,
+      bottomSafeDp: layout.bottomSafeDp,
+      stripHeightDp: layout.stripHeightDp,
+      anchorTopNormalized: layout.anchorTopNormalized,
+      isReservedSpace: layout.isReservedSpace,
+      screenWidth: MediaQuery.sizeOf(context).width,
+      horizontalSafeInset: math.max(viewPad.left, viewPad.right),
+    );
+  }
+
   @override
   double get popupBottomReserve => readerPopupBottomReserve(
     // 挤压底栏：_bottomChromeReserve 已含「占位 + 非悬浮」两道门控。
@@ -3462,6 +3543,7 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
       paintedFooterBand: _statusFooterPaintedBand,
       bottomInset: _stableBottomInset,
     ),
+    minReserve: _reservedTrackpadBand,
   );
 
   @override
@@ -4475,6 +4557,8 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
     _readerTouchConfig.dispose();
     _readerTouchOsd.dispose();
     _readerTouchCancelSignal.dispose();
+    _readerTrackpadRevealSignal.dispose();
+    _readerSideSheetOffstage.dispose();
     _chrome.removeListener(_onChromeControllerChanged);
     appModelNoUpdate.prefsRepo.removeListener(_onPrefsRepoChanged);
     _chrome.dispose();
@@ -4720,7 +4804,7 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
   Future<void> _syncPageSize() async {
     // 覆盖层架构：正文在歌词层下面照常存活，窗口尺寸变化照常重排。
     if (_controller == null || !_readerContentReady) return;
-    final Size screen = MediaQuery.of(context).size;
+    final Size screen = _readerWebViewViewportSize;
     final double w = screen.width;
     final double h = screen.height;
     // BUG-210 / TODO-146: 宽、高共用 1px 容差判定（见 readerViewportNeedsRepaginate）。
@@ -4825,6 +4909,22 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
     _stableTopInset = vp.top;
     _stableBottomInset = vp.bottom;
     _sourceReviewBannerHeight = bannerHeight;
+    final Size mqSize = MediaQuery.sizeOf(context);
+    final TouchOrientation trackpadOrient = mqSize.height > mqSize.width
+        ? TouchOrientation.portrait
+        : TouchOrientation.landscape;
+    final double nextTrackpadBottom = resolveStableTrackpadBottomInset(
+      currentStableInset: _stableTrackpadBottomInset,
+      viewPaddingBottom: vp.bottom,
+      orientationChanged: _lastTrackpadInsetOrientation != trackpadOrient,
+      chromeTransientlyRevealed:
+          _chromeTransientVisible || _bottomBarShouldPaint,
+    );
+    _lastTrackpadInsetOrientation = trackpadOrient;
+    if (nextTrackpadBottom != _stableTrackpadBottomInset) {
+      _stableTrackpadBottomInset = nextTrackpadBottom;
+      _maybeSyncReservedTrackpadBandChange();
+    }
     if (insetChanged) {
       unawaited(_applyChromeInsets());
     }
@@ -5029,7 +5129,11 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
                           // [_coveredByLyricsOverlay] 统一停 Ticker（判据只在那里写一次）。
                           _coveredByLyricsOverlay(
                             'body',
-                            Positioned.fill(
+                            Positioned(
+                              top: 0,
+                              left: 0,
+                              right: 0,
+                              bottom: _reservedTrackpadBand,
                               child: _buildReaderPageSelectiveGestureHost(
                                 _buildBody(),
                               ),
@@ -5038,7 +5142,11 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
                           if (_pageCurlEnabled)
                             _coveredByLyricsOverlay(
                               'page_curl',
-                              Positioned.fill(
+                              Positioned(
+                                top: 0,
+                                left: 0,
+                                right: 0,
+                                bottom: _reservedTrackpadBand,
                                 child: _buildPageCurlOverlay(bgColor),
                               ),
                             ),
@@ -5047,7 +5155,11 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
                               _chapterFadeInPending)
                             _coveredByLyricsOverlay(
                               'chapter_transition',
-                              Positioned.fill(
+                              Positioned(
+                                top: 0,
+                                left: 0,
+                                right: 0,
+                                bottom: _reservedTrackpadBand,
                                 child:
                                     _chapterFadeInPending &&
                                         _chapterTransitionSnapshot == null
@@ -5117,7 +5229,8 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
                           // BUG-4103：卡片来源回看横幅（含它自己的状态栏那一条），高度与
                           // [_topChromeInset] 同源，正文 / 顶栏 / 弹窗都排在它下沿之下。
                           if (_sourceReviewSession
-                              case final SourceReviewSession session)
+                              case final SourceReviewSession session
+                              when !_readerTouchAreaEditorOpen)
                             Positioned(
                               key: const ValueKey<String>(
                                 'reader_source_review_banner',
@@ -5153,8 +5266,8 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
                           ),
                           // 在线书缺图提示（悬浮胶囊，不占正文位置）。
                           if (_onlineMissingImages
-                              case final ReaderMissingImagesWiring
-                                  missingImages)
+                              case final ReaderMissingImagesWiring missingImages
+                              when !_readerTouchAreaEditorOpen)
                             _coveredByLyricsOverlay(
                               'online_missing_images',
                               Positioned(

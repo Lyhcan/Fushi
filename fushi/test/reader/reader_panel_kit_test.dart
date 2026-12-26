@@ -113,4 +113,52 @@ void main() {
       findsNWidgets(2),
     );
   });
+
+  testWidgets(
+    'Touch gestures header fits completely at 344 dp and 380 dp with 3 buttons',
+    (WidgetTester tester) async {
+      for (final double width in <double>[344.0, 380.0]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData(useMaterial3: true),
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: width,
+                  child: ReaderPanelHeader(
+                    title: 'Touch gestures',
+                    icon: FushiIcons.touch,
+                    actions: <Widget>[
+                      IconButton(
+                        onPressed: () {},
+                        icon: const Icon(FushiIcons.back),
+                      ),
+                      IconButton(
+                        onPressed: () {},
+                        icon: const Icon(Icons.first_page),
+                      ),
+                    ],
+                    onClose: () {},
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: 'width=$width');
+        final Finder titleFinder = find.byKey(
+          const ValueKey<String>('fushi_side_sheet_title'),
+        );
+        final Text title = tester.widget<Text>(titleFinder);
+        expect(title.data, 'Touch gestures');
+        expect(title.overflow, isNot(TextOverflow.ellipsis));
+        final Rect headerRect = tester.getRect(find.byType(ReaderPanelHeader));
+        final Rect titleRect = tester.getRect(titleFinder);
+        expect(titleRect.right, lessThanOrEqualTo(headerRect.right));
+        expect(titleRect.left, greaterThanOrEqualTo(headerRect.left));
+      }
+    },
+  );
 }

@@ -5,6 +5,7 @@ import 'package:fushi/src/media/touch_gestures/touch_gesture_config.dart';
 import 'package:fushi/src/media/touch_gestures/touch_gesture_types.dart';
 import 'package:fushi/src/reader/touch_gestures/reader_touch_gesture_catalog.dart';
 import 'package:fushi/src/reader/touch_gestures/reader_touch_gesture_presets.dart';
+import 'package:fushi/src/reader/touch_gestures/reader_trackpad_settings.dart';
 
 /// Minimum normalized free-rectangle span for EPUB Reader touch areas.
 ///
@@ -152,6 +153,10 @@ class ReaderTouchGestureConfig {
 
   const ReaderTouchGestureConfig._(this.core);
 
+  factory ReaderTouchGestureConfig.fromCore(
+    TouchGestureConfigCore<ReaderTouchAction> core,
+  ) => ReaderTouchGestureConfig._(core);
+
   static const int currentVersion = kTouchGestureSchemaVersion;
 
   static String _actionToWire(ReaderTouchAction action) => action.wire;
@@ -166,6 +171,55 @@ class ReaderTouchGestureConfig {
 
   ReaderTouchGestureProfile get activeProfile => core.activeProfile;
   bool get canDeleteProfile => core.canDeleteProfile;
+
+  /// Storage key inside `settings.unknownFields` for directional system-edge
+  /// protection (defaults to `true` when omitted for full backwards compatibility).
+  static const String kAvoidSystemEdgesKey = 'avoidSystemEdges';
+
+  /// Whether edge drags competing with OS gestures yield to the system.
+  ///
+  /// Filtered strictly by direction (`left → dx > 0`, `right → dx < 0`,
+  /// `top → dy > 0`, `bottom → dy < 0`). Vertical drags along side edges,
+  /// horizontal drags along top/bottom edges, and taps/holds always remain free.
+  bool get avoidSystemEdges {
+    final Object? raw = settings.unknownFields[kAvoidSystemEdgesKey];
+    return raw is bool ? raw : true;
+  }
+
+  /// Returns a copy with [enabled] stored under
+  /// `settings.unknownFields['avoidSystemEdges']` (removed cleanly when `true`
+  /// so default JSON remains unchanged and backwards-compatible).
+  ReaderTouchGestureConfig withAvoidSystemEdges(bool enabled) {
+    final Map<String, Object?> nextUnknown = Map<String, Object?>.of(
+      settings.unknownFields,
+    );
+    if (enabled) {
+      nextUnknown.remove(kAvoidSystemEdgesKey);
+    } else {
+      nextUnknown[kAvoidSystemEdgesKey] = false;
+    }
+    return copyWith(settings: settings.copyWith(unknownFields: nextUnknown));
+  }
+
+  /// Resolved Reader trackpad, ghost marker, tap pulse, and haptic preferences.
+  ReaderTrackpadSettings get trackpadSettings =>
+      ReaderTrackpadSettings.fromJson(
+        settings.unknownFields[ReaderTrackpadSettings.kStorageKey],
+      );
+
+  /// Returns a copy with [next] stored under `settings.unknownFields['readerTrackpad']`
+  /// (removed cleanly when equal to defaults with no unknown fields).
+  ReaderTouchGestureConfig withTrackpadSettings(ReaderTrackpadSettings next) {
+    final Map<String, Object?> nextUnknown = Map<String, Object?>.of(
+      settings.unknownFields,
+    );
+    if (next == ReaderTrackpadSettings.defaults && next.unknownFields.isEmpty) {
+      nextUnknown.remove(ReaderTrackpadSettings.kStorageKey);
+    } else {
+      nextUnknown[ReaderTrackpadSettings.kStorageKey] = next.toJson();
+    }
+    return copyWith(settings: settings.copyWith(unknownFields: nextUnknown));
+  }
 
   ReaderTouchGestureProfile? profileById(String id) => core.profileById(id);
 
@@ -214,18 +268,36 @@ class ReaderTouchGestureConfig {
   ReaderTouchGestureConfig copyWith({
     String? activeProfileId,
     TouchGestureGlobalSettings? settings,
+    ReaderTrackpadSettings? trackpadSettings,
     ReaderTouchGestureOrientationSet? globalGestures,
     List<ReaderTouchGestureProfile>? profiles,
     Map<String, Object?>? unknownFields,
-  }) => ReaderTouchGestureConfig._(
-    core.copyWith(
-      activeProfileId: activeProfileId,
-      settings: settings,
-      globalGestures: globalGestures,
-      profiles: profiles,
-      unknownFields: unknownFields,
-    ),
-  );
+  }) {
+    TouchGestureGlobalSettings? nextSettings = settings;
+    if (trackpadSettings != null) {
+      final TouchGestureGlobalSettings baseSettings = settings ?? this.settings;
+      final Map<String, Object?> nextUnknown = Map<String, Object?>.of(
+        baseSettings.unknownFields,
+      );
+      if (trackpadSettings == ReaderTrackpadSettings.defaults &&
+          trackpadSettings.unknownFields.isEmpty) {
+        nextUnknown.remove(ReaderTrackpadSettings.kStorageKey);
+      } else {
+        nextUnknown[ReaderTrackpadSettings.kStorageKey] = trackpadSettings
+            .toJson();
+      }
+      nextSettings = baseSettings.copyWith(unknownFields: nextUnknown);
+    }
+    return ReaderTouchGestureConfig._(
+      core.copyWith(
+        activeProfileId: activeProfileId,
+        settings: nextSettings,
+        globalGestures: globalGestures,
+        profiles: profiles,
+        unknownFields: unknownFields,
+      ),
+    );
+  }
 
   ReaderTouchGestureConfig selectProfile(String profileId) =>
       ReaderTouchGestureConfig._(core.selectProfile(profileId));

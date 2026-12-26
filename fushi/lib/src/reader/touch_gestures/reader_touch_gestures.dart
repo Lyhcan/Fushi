@@ -10,3 +10,4 @@ export 'reader_touch_gesture_config.dart';
 export 'reader_touch_gesture_conflicts.dart';
 export 'reader_touch_gesture_engine.dart';
 export 'reader_touch_gesture_presets.dart';
+export 'reader_trackpad_settings.dart';

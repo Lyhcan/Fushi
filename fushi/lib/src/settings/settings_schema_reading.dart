@@ -9,11 +9,22 @@ import 'package:fushi/src/pages/implementations/highlight_style_page.dart';
 import 'package:fushi/src/pages/implementations/home_page.dart';
 import 'package:fushi/src/reader/continuous_chapter_turn_resistance.dart';
 import 'package:fushi/src/reader/page_turn_animation.dart';
+import 'package:fushi/src/floating_ball/floating_ball_config.dart'
+    show FloatingBallScope;
+import 'package:fushi/src/reader/reader_floating_ball.dart'
+    show ReaderFloatingBallDock;
+import 'package:fushi/src/reader/reader_chrome_floating.dart'
+    show readerToolbarsHidden;
+import 'package:fushi/src/reader/reader_status_footer.dart'
+    show readerStatusFooterEnabled;
 import 'package:fushi/src/reader/reader_tap_zones.dart';
 import 'package:fushi/src/reader/reader_control_layout.dart';
 import 'package:fushi/src/reader/reader_page_spread.dart';
 import 'package:fushi/src/reader/reader_control_layout_editor.dart';
 import 'package:fushi/src/reader/reader_settings.dart';
+import 'package:fushi/src/reader/touch_gestures/reader_touch_gestures.dart';
+import 'package:fushi/src/reader/touch_gestures_ui/reader_touch_gesture_area_editor.dart';
+import 'package:fushi/src/reader/touch_gestures_ui/reader_touch_gesture_manager.dart';
 import 'package:fushi/src/settings/settings_actions.dart';
 import 'package:fushi/src/settings/settings_context.dart';
 import 'package:fushi/src/settings/settings_destination.dart';
@@ -736,6 +747,20 @@ SettingsDestination buildReadingDestination() {
         presentation: SettingsSectionPresentation.alwaysExpanded,
         title: t.settings_section_page_turn_input,
         items: <SettingsItem>[
+          // Phase R3b: unified customizable touch gesture profiles, trackpad,
+          // and visual area editor.
+          SettingsNavigationItem(
+            id: 'reading.gestures.open',
+            title: t.reader_touch_gestures_title,
+            subtitle: t.reader_touch_gestures_hint,
+            icon: FushiIcons.touch,
+            showIcon: true,
+            reader: const ReaderPlacement(
+              group: ReaderGroup.behavior,
+              order: 30,
+            ),
+            child: buildReaderTouchGesturesDestination,
+          ),
           // indZkg2A0I：点击翻页区域模板。三种 view mode 都生效（滚动 = 滚一屏、
           // VN = 上一屏 / 下一屏），只作用于没点到文字的点击——点词查词优先。
           // 消费端在点击时现读 ReaderFushiSource，不需要重注脚本。
@@ -743,6 +768,7 @@ SettingsDestination buildReadingDestination() {
             id: 'reading_controls.tap_zone_layout',
             title: t.reader_tap_zone_layout,
             icon: FushiIcons.touch,
+            visible: (_) => isDesktopPlatform,
             defaultValue: ReaderSettings.defaultTapZoneLayout,
             subtitleBuilder: (SettingsContext c) =>
                 switch (c.readerSource.tapZoneLayout) {
@@ -1613,4 +1639,110 @@ String readerBodyFontSummary(List<Map<String, dynamic>> fonts) {
         name.trim(),
   ];
   return names.isEmpty ? t.reader_body_font_default : names.join(' › ');
+}
+
+/// 「阅读 › 触控手势」子页：全局入口直接渲染统一手势管理页（与阅读器侧板同源）。
+SettingsDestination buildReaderTouchGesturesDestination() {
+  return SettingsDestination(
+    id: SettingsDestinationId.reading,
+    title: t.reader_touch_gestures_title,
+    summary: t.reader_touch_gestures_hint,
+    icon: FushiIcons.touch,
+    sections: const <SettingsSection>[],
+    body: buildReaderTouchGesturesManager,
+  );
+}
+
+/// Builds the global Reader touch gestures manager backed by `prefsRepo`.
+Widget buildReaderTouchGesturesManager(SettingsContext settingsContext) =>
+    _GlobalReaderTouchGesturesBridge(settingsContext: settingsContext);
+
+class _GlobalReaderTouchGesturesBridge extends StatefulWidget {
+  const _GlobalReaderTouchGesturesBridge({required this.settingsContext});
+
+  final SettingsContext settingsContext;
+
+  @override
+  State<_GlobalReaderTouchGesturesBridge> createState() =>
+      _GlobalReaderTouchGesturesBridgeState();
+}
+
+class _GlobalReaderTouchGesturesBridgeState
+    extends State<_GlobalReaderTouchGesturesBridge> {
+  late final ValueNotifier<ReaderTouchGestureConfig> _notifier =
+      ValueNotifier<ReaderTouchGestureConfig>(
+        widget.settingsContext.appModel.readerTouchGestures,
+      );
+
+  @override
+  void initState() {
+    super.initState();
+    widget.settingsContext.appModel.prefsRepo.addListener(_syncFromPrefs);
+  }
+
+  @override
+  void dispose() {
+    widget.settingsContext.appModel.prefsRepo.removeListener(_syncFromPrefs);
+    _notifier.dispose();
+    super.dispose();
+  }
+
+  void _syncFromPrefs() {
+    if (!mounted) return;
+    final ReaderTouchGestureConfig next =
+        widget.settingsContext.appModel.readerTouchGestures;
+    if (next != _notifier.value) {
+      _notifier.value = next;
+    }
+    setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ReaderFushiSource src = widget.settingsContext.readerSource;
+    final PreferencesRepository prefs =
+        widget.settingsContext.appModel.prefsRepo;
+    final bool hideToolbars = readerToolbarsHidden(
+      hideToolbarsPreference: src.hideToolbars,
+      inAppFloatingBallEnabled: prefs.floatingBallInApp,
+    );
+    final bool ballEnabled =
+        prefs.floatingBallInApp &&
+        (hideToolbars ||
+            prefs.floatingBallButtons(FloatingBallScope.reader).isNotEmpty);
+    final bool ballOnLeft =
+        ReaderFloatingBallDock.decode(prefs.floatingBallDock) ==
+        ReaderFloatingBallDock.left;
+    final bool footerEnabled = readerStatusFooterEnabled(
+      desktop: isDesktopPlatform,
+      lyricsMode: false,
+      showTimer: src.showReadingTimer,
+      showProgress: src.showTopProgressBar,
+      showChars: src.showSessionChars,
+      showSpeed: src.showCharsPerHour,
+    );
+    final List<String> sampleParts = <String>[
+      if (src.showReadingTimer) '1:59',
+      if (src.showTopProgressBar) '6.7%',
+    ];
+    return ReaderTouchGestureManager(
+      configListenable: _notifier,
+      hideToolbarsEnabled: hideToolbars,
+      guideGeometry: ReaderAreaGuideGeometry(
+        marginTopPercent: src.readerMarginTop,
+        marginBottomPercent: src.readerMarginBottom,
+        marginLeftPercent: src.readerMarginLeft,
+        marginRightPercent: src.readerMarginRight,
+        statusFooterEnabled: footerEnabled,
+        footerSampleText: sampleParts.join(' · '),
+        floatingBallEnabled: ballEnabled,
+        floatingBallOnLeft: ballOnLeft,
+        floatingBallVerticalFraction: prefs.floatingBallVerticalFraction,
+      ),
+      onConfigChanged: (ReaderTouchGestureConfig next) async {
+        _notifier.value = next;
+        await widget.settingsContext.appModel.setReaderTouchGestures(next);
+      },
+    );
+  }
 }

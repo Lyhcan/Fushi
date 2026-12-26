@@ -1330,7 +1330,7 @@ extension _ReaderChrome on _ReaderFushiPageState {
     // TODO-975：底栏预留经单一真相源 _readerBottomReserve（悬浮态恒 0、挤压态含底栏高
     // + 系统 inset），取代散落的 `_showChrome ? height+inset : inset` 三元式。
     final double top = _readerTopOffset;
-    final double bottom = _readerBottomReserve;
+    final double bottom = _readerWebViewBottomInset;
     // 下发给 WebView 的 chrome 预留是「正文顶部/底部空带」的唯一来源；用户报「悬浮态
     // 顶部空带依旧在」时，导出的诊断日志里能直接看到每次下发的分项，不必再猜。
     studyDiag(
@@ -1825,7 +1825,10 @@ extension _ReaderChrome on _ReaderFushiPageState {
     // 覆盖层自带全套播放控件，⋯ 菜单里是底栏 / 顶栏的全部操作。这里只停画，
     // 预留高不受影响（正文版面不随进出歌词变化）。
     if (_floatingToolbars) return _buildFloatingBottomChrome();
-    if (_lyricsMode || !_bottomBarShouldPaint) {
+    if (_lyricsMode ||
+        !_bottomBarShouldPaint ||
+        _touchGesturesPanelActive ||
+        _readerTouchAreaEditorOpen) {
       return const SizedBox.shrink();
     }
     if (_audiobookController != null) {
@@ -1965,6 +1968,7 @@ extension _ReaderChrome on _ReaderFushiPageState {
       case ReaderControlItem.studyTimer:
       case ReaderControlItem.title:
       case ReaderControlItem.settings:
+      case ReaderControlItem.touchGestures:
         return true;
       // 歌词模式必须挂着有声书控制器（[_toggleLyricsMode] 进入分支的前置），没有
       // 控制器就没有可切的歌词，这颗键整个不出现。
@@ -2169,6 +2173,15 @@ extension _ReaderChrome on _ReaderFushiPageState {
           pinned: true,
           semanticsId: 'fushi.reader.bottom.settings',
           onPressed: () => unawaited(_showAppearanceSheet()),
+        );
+      case ReaderControlItem.touchGestures:
+        return ReaderHeaderAction(
+          key: const ValueKey<String>('fushi_reader_touch_gestures_button'),
+          icon: FushiIcons.touch,
+          label: t.reader_touch_gestures_title,
+          semanticsId: 'fushi.reader.header.touch_gestures',
+          onPressed: () =>
+              unawaited(_openReaderPanel(_kReaderPanelTouchGestures)),
         );
       // ── 有声书传输键：语义与底栏播放条 [AudiobookPlayBar] 逐颗对齐——上一句 /
       // 下一句跟随「跳转方式」偏好（0 = 按句，N = 按 N 秒），播放键按运行态换图标
@@ -2422,6 +2435,7 @@ extension _ReaderChrome on _ReaderFushiPageState {
   Widget _buildReaderFloatingBallScene() {
     return FloatingBallScene(
       scope: FloatingBallScope.reader,
+      hideBall: _readerTouchAreaEditorOpen,
       aiContext: _readerAiContext,
       pinnedIds: <String>[
         if (_hasEverLoaded && _toolbarsHidden) ...<String>[
@@ -2621,9 +2635,15 @@ extension _ReaderChrome on _ReaderFushiPageState {
     final ValueNotifier<bool> statisticsShown = ValueNotifier<bool>(
       kind == _kReaderPanelStatistics,
     );
+    bool lastTouchGesturesPanel = kind == _kReaderPanelTouchGestures;
     void onKindChanged() {
       statisticsShown.value = notifier.value == _kReaderPanelStatistics;
       _syncPanelClockHold(notifier.value);
+      final bool nowTouchPanel = notifier.value == _kReaderPanelTouchGestures;
+      if (nowTouchPanel != lastTouchGesturesPanel) {
+        lastTouchGesturesPanel = nowTouchPanel;
+        if (mounted) _rebuild(() {});
+      }
     }
 
     try {
@@ -2645,6 +2665,9 @@ extension _ReaderChrome on _ReaderFushiPageState {
       if (!mounted) return;
       _ReaderNavLanding landingPending = navLanding;
       _panelKind = notifier;
+      if (kind == _kReaderPanelTouchGestures && mounted) {
+        _rebuild(() {});
+      }
       _syncPanelClockHold(kind);
       notifier.addListener(onKindChanged);
       await _presentSideSheet(
@@ -2785,6 +2808,38 @@ extension _ReaderChrome on _ReaderFushiPageState {
           presentation: ReaderQuickSettingsPresentation.audiobookPanel,
           initialSubPage: 'audiobook',
         );
+      case _kReaderPanelTouchGestures:
+        return ReaderSideSheet(
+          title: t.reader_touch_gestures_title,
+          icon: FushiIcons.touch,
+          onClose: () => Navigator.of(context).maybePop(),
+          headerActions: <Widget>[
+            FushiIconButtonControl(
+              key: const ValueKey<String>(
+                'fushi_reader_touch_gestures_back_to_settings',
+              ),
+              tooltip: t.reader_touch_back_to_settings,
+              icon: const FushiIcon(FushiIcons.back),
+              onPressed: () {
+                final ValueNotifier<String>? live = _panelKind;
+                if (live != null) {
+                  live.value = _kReaderPanelSettings;
+                }
+              },
+            ),
+            const ReaderSettingsSideButton(),
+          ],
+          child: ReaderTouchGestureManager(
+            configListenable: _readerTouchConfig,
+            guideGeometry: _buildReaderAreaGuideGeometry(),
+            hideToolbarsEnabled: _toolbarsHidden,
+            defaultMarkerColor: _themeTextColor(),
+            paperBackgroundColor: _themeBackgroundColor(),
+            platform: _currentReaderTouchPlatform,
+            onOpenAreaEditor: _openReaderTouchGestureAreaEditor,
+            onConfigChanged: _applyReaderTouchConfigChange,
+          ),
+        );
       default:
         return _buildQuickSettingsSheet(
           favorites: favorites,
@@ -2827,6 +2882,7 @@ extension _ReaderChrome on _ReaderFushiPageState {
             bottomSheetWhenCompact: true,
             switcher: switcher,
             studyClockTransparentWhen: studyClockTransparentWhen,
+            offstageWhen: _readerSideSheetOffstage,
             builder: builder,
           );
           return;
@@ -2837,6 +2893,7 @@ extension _ReaderChrome on _ReaderFushiPageState {
           bottomSheetWhenCompact: true,
           switcher: switcher,
           studyClockTransparentWhen: studyClockTransparentWhen,
+          offstageWhen: _readerSideSheetOffstage,
           builder: builder,
         );
       });
@@ -3069,6 +3126,14 @@ extension _ReaderChrome on _ReaderFushiPageState {
       onOpenJumpHistory: _jumpHistory.isEmpty
           ? null
           : () => unawaited(_openJumpHistoryPanel()),
+      onOpenTouchGestures: () {
+        final ValueNotifier<String>? live = _panelKind;
+        if (live != null) {
+          live.value = _kReaderPanelTouchGestures;
+        } else {
+          unawaited(_openReaderPanel(_kReaderPanelTouchGestures));
+        }
+      },
       readerPaperColors: () =>
           (bg: _themeBackgroundColor(), fg: _themeTextColor()),
     );
@@ -3478,7 +3543,9 @@ extension _ReaderChrome on _ReaderFushiPageState {
 
   Widget _buildDesktopHeader() {
     if (_floatingToolbars) return _buildFloatingHeader();
-    if (!_desktopChromeEnabled || !_bottomBarShouldPaint) {
+    if (!_desktopChromeEnabled ||
+        !_bottomBarShouldPaint ||
+        _readerTouchAreaEditorOpen) {
       return const SizedBox.shrink();
     }
     final Color fg = _themeTextColor();
@@ -3551,7 +3618,7 @@ extension _ReaderChrome on _ReaderFushiPageState {
       right: viewPadding.right + kReaderFloatingBarMargin,
       child: RepaintBoundary(
         child: FushiChromeReveal(
-          visible: _bottomBarShouldPaint,
+          visible: _bottomBarShouldPaint && !_readerTouchAreaEditorOpen,
           from: AxisDirection.up,
           child: ReaderTouchChromeRegion(
             child: FushiFloatingTopBar(
@@ -3673,7 +3740,11 @@ extension _ReaderChrome on _ReaderFushiPageState {
           child: FocusScope(
             node: _chromeFocusScope,
             child: FushiChromeReveal(
-              visible: !_lyricsMode && _bottomBarShouldPaint,
+              visible:
+                  !_lyricsMode &&
+                  _bottomBarShouldPaint &&
+                  !_touchGesturesPanelActive &&
+                  !_readerTouchAreaEditorOpen,
               from: AxisDirection.down,
               child: Center(
                 child: ConstrainedBox(
@@ -3856,9 +3927,11 @@ extension _ReaderChrome on _ReaderFushiPageState {
   /// 点状态行 = 点顶部进度 pill 的同义动作（悬浮态唤出 / 收起，挤压态切底栏）。
   /// 纯指针面，不进焦点遍历池（TODO-700 不变式）。
   Widget _buildStatusFooter() {
-    // 读数并进底栏那块遮罩时由 [_wrapBottomChromeBar] 画（底部只有一块面、一行
-    // 居中读数），这里不再单独铺一层，否则同一串读数上下两份。
-    if (!_statusFooterShouldPaint || _statusFooterInBottomBar) {
+    // 读数并进底栏那块遮罩或并进预留触控带时不再单独铺一层，否则同一串读数上下两份。
+    if (!_statusFooterShouldPaint ||
+        _statusFooterInBottomBar ||
+        _statusFooterHostedInTrackpad ||
+        _readerTouchAreaEditorOpen) {
       return const SizedBox.shrink();
     }
     return Positioned(
@@ -3868,6 +3941,47 @@ extension _ReaderChrome on _ReaderFushiPageState {
       // BUG-1692：状态行排在 WebView **之后**绘制，必须自带 RepaintBoundary，否则并进
       // 页面级 PictureLayer 的整窗 cull rect，macOS 上整块 WebView 收不到鼠标事件。
       child: RepaintBoundary(child: _buildStatusFooterRow(centered: false)),
+    );
+  }
+
+  /// Compact readout pill hosted inside the single unified trackpad strip
+  /// (`Reserved space` or `Overlay`).
+  Widget _buildHostedTrackpadStatusFooter() {
+    final ReaderTrackpadResolvedLayout layout = _readerTrackpadLayout;
+    final double stripHeight = layout.stripHeightDp;
+    final double pillHeight = _readerIsLandscape
+        ? math.min(22.0, math.max(16.0, stripHeight - 8.0))
+        : (stripHeight <= 48.0 ? 16.0 : 18.0);
+    return ListenableBuilder(
+      listenable: _progress,
+      builder: (BuildContext context, _) => ReaderStatusFooter(
+        key: const ValueKey<String>('fushi_status_footer'),
+        bottomInset: 0,
+        height: pillHeight,
+        compactStrip: true,
+        overlaySurface: !layout.isReservedSpace,
+        sessionTotals: _readingSessionTotals,
+        currentChars: _progressCurrentChars,
+        totalChars: _progressTotalChars,
+        showTimer: ReaderFushiSource.instance.showReadingTimer,
+        showProgress: ReaderFushiSource.instance.showTopProgressBar,
+        showChars: ReaderFushiSource.instance.showSessionChars,
+        showSpeed: ReaderFushiSource.instance.showCharsPerHour,
+        textColor: _themeTextColor(),
+        backgroundColor: _floatingToolbars
+            ? _floatingToolbarColors().container!
+            : _chromeSurfaceColor(),
+        resting: readerStatusFooterResting(
+          floating: _bottomBarFloating,
+          persistent: _statusFooterPersistent,
+          transientVisible: _chromeTransientVisible,
+        ),
+        onTap: _anyChromeFloating
+            ? () => _handleFloatingChromeReveal()
+            : _toggleChrome,
+        onTapTracker: _toggleStudyClockManualPause,
+        onTapProgress: _openReadingStatistics,
+      ),
     );
   }
 
@@ -3917,7 +4031,9 @@ extension _ReaderChrome on _ReaderFushiPageState {
   /// 贴 `bottom: 0`，不占预留、不吃指针；状态行唤出时它让位（同一真相源
   /// [readerProgressEdgeLineVisible]）。
   Widget _buildProgressEdgeLine() {
-    if (!_progressEdgeLineShouldPaint) return const SizedBox.shrink();
+    if (!_progressEdgeLineShouldPaint || _readerTouchAreaEditorOpen) {
+      return const SizedBox.shrink();
+    }
     final Widget progressLine = ListenableBuilder(
       listenable: _progress,
       builder: (BuildContext context, _) {
@@ -3938,7 +4054,9 @@ extension _ReaderChrome on _ReaderFushiPageState {
       return Positioned(
         left: 0,
         right: 0,
-        bottom: _stableBottomInset > 6 ? _stableBottomInset : 6,
+        bottom: _reservedTrackpadBand > 0
+            ? (_stableTrackpadBottomInset > 6 ? _stableTrackpadBottomInset : 6)
+            : (_stableBottomInset > 6 ? _stableBottomInset : 6),
         child: IgnorePointer(
           child: RepaintBoundary(
             child: Center(
@@ -4007,7 +4125,7 @@ extension _ReaderChrome on _ReaderFushiPageState {
   Widget _buildTopProgressBar() {
     // TODO-975：悬浮模式额外受 _chromeTransientVisible 门控（_topProgressShouldPaint）；
     // 挤压模式恒随 _showTopProgress（旧行为）。
-    if (_lyricsMode || !_topProgressShouldPaint) {
+    if (_lyricsMode || !_topProgressShouldPaint || _readerTouchAreaEditorOpen) {
       return const SizedBox.shrink();
     }
 
@@ -5142,6 +5260,7 @@ const String _kReaderPanelNavigation = 'navigation';
 const String _kReaderPanelAudiobook = 'audiobook';
 const String _kReaderPanelSettings = 'settings';
 const String _kReaderPanelStatistics = 'statistics';
+const String _kReaderPanelTouchGestures = 'touch_gestures';
 
 /// [_showAppearanceSheet] 的 initialSubPage：打开导航面板并直达「收藏」页的书签段
 /// （工具栏「书签」按钮，[ReaderControlItem.bookmarks]）。

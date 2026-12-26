@@ -553,6 +553,8 @@ class ReaderStatusFooter extends StatefulWidget {
     this.onTapProgress,
     this.floating = false,
     this.resting = false,
+    this.compactStrip = false,
+    this.overlaySurface = false,
   });
 
   /// 悬浮工具栏样式（M3E，默认）：读数是一枚浮在正文上的小胶囊（底色
@@ -563,6 +565,16 @@ class ReaderStatusFooter extends StatefulWidget {
   /// 常驻静息态（[readerStatusFooterResting]）：控制栏收起、读数胶囊仍留在原位。
   /// 胶囊底色更透明、去掉阴影。只在 [floating] 时有意义。
   final bool resting;
+
+  /// Tight pill rendered inside the unified Trackpad strip (`Reserved space` or
+  /// `Overlay`) so footer readouts and thumb controls share a single strip
+  /// without absorbing taps outside the readout bounds.
+  final bool compactStrip;
+
+  /// Whether [compactStrip] is floating over live reading text (`Overlay`
+  /// trackpad mode), raising pill opacity and adding a subtle hairline border
+  /// for legibility across Light, Dark, Pure Black OLED, and Glass themes.
+  final bool overlaySurface;
 
   /// 会话累计的**读口**（每个 [tick] 采样一次）。账本在 `StudyClock`，页面不持有
   /// 任何会话累计副本（v92 统计纪律），所以这里拿的是函数而不是快照。
@@ -685,6 +697,50 @@ class _ReaderStatusFooterState extends State<ReaderStatusFooter>
   Widget build(BuildContext context) {
     final StudySessionTotals totals = widget.sessionTotals();
     final Color muted = widget.textColor.withValues(alpha: 0.55);
+    if (widget.compactStrip) {
+      final double bgAlpha = widget.overlaySurface
+          ? (widget.resting ? 0.82 : 0.92)
+          : (widget.resting ? 0.55 : 0.72);
+      return ReaderTouchChromeRegion(
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onTap,
+          child: Container(
+            key: const ValueKey<String>('fushi_status_footer_pill'),
+            height: widget.height,
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            decoration: ShapeDecoration(
+              color: widget.backgroundColor.withValues(alpha: bgAlpha),
+              shape: StadiumBorder(
+                side: widget.overlaySurface
+                    ? BorderSide(
+                        color: widget.textColor.withValues(alpha: 0.14),
+                        width: 0.5,
+                      )
+                    : BorderSide.none,
+              ),
+            ),
+            child: ReaderStatusReadouts(
+              keyPrefix: 'fushi_status',
+              totals: totals,
+              currentChars: widget.currentChars,
+              totalChars: widget.totalChars,
+              showTimer: widget.showTimer,
+              showChars: widget.showChars,
+              showSpeed: widget.showSpeed,
+              showProgress: widget.showProgress,
+              color: muted,
+              clockSize: widget.height,
+              rowHeight: widget.height,
+              maxWidth: 180,
+              allowLabeled: false,
+              onTapTracker: widget.onTapTracker,
+              onTapStats: widget.onTapProgress,
+            ),
+          ),
+        ),
+      );
+    }
     final double bandHeight = readerStatusFooterBandHeight(
       footerReserve: readerStatusFooterPaintedHeight(
         floating: widget.floating,

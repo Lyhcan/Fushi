@@ -1,4 +1,4 @@
-import 'package:flutter_test/flutter_test.dart';
+import 'package:test/test.dart';
 import 'package:fushi/src/reader/touch_gestures/reader_touch_gestures.dart';
 
 class _FakeTimer implements ReaderTouchTimer {
@@ -100,7 +100,8 @@ class _TestHost implements ReaderTouchEngineHost {
   final List<_RecordingSession> sessions = <_RecordingSession>[];
   final List<(int pointer, ReaderTouchArenaDecision decision)> arenaDecisions =
       <(int, ReaderTouchArenaDecision)>[];
-  int haptics = 0;
+  final List<ReaderTouchHapticEvent> hapticEvents = <ReaderTouchHapticEvent>[];
+  int get haptics => hapticEvents.length;
   TouchContinuousSession<ReaderTouchAction>? Function(
     TouchContinuousStart<ReaderTouchAction> start,
   )?
@@ -148,7 +149,8 @@ class _TestHost implements ReaderTouchEngineHost {
   }
 
   @override
-  void onHapticFeedback() => haptics++;
+  void onHapticFeedback(ReaderTouchHapticEvent event) =>
+      hapticEvents.add(event);
 
   @override
   void onArenaDecision(int pointer, ReaderTouchArenaDecision decision) =>
@@ -446,7 +448,8 @@ void main() {
           ),
           isTrue,
         );
-        // Inside 16 dp left system edge is rejected for drag gestures.
+        // Inside 16 dp left system edge, vertical drag (brightness) stays free
+        // because directional protection only blocks horizontal inward motion.
         expect(
           engine.hasArenaCandidateAt(
             nx: 0.02,
@@ -455,7 +458,7 @@ void main() {
             viewportSize: const TouchSize(400, 860),
             systemGestureInsets: ReaderTouchEdgeInsets.zero,
           ),
-          isFalse,
+          isTrue,
         );
       },
     );
@@ -610,6 +613,596 @@ void main() {
         ]);
         expect(brightnessEvents, contains('auto'));
         expect(brightnessEvents.last, 'rev:0.10');
+      },
+    );
+  });
+
+  group('Phase R3a typed haptics', () {
+    test(
+      'trackpad tap emits discreteAction only under trackpadAndGestures scope',
+      () {
+        final _FakeScheduler scheduler = _FakeScheduler();
+        final ReaderTouchGestureConfig allHaptics =
+            ReaderTouchGesturePresets.fushiDefault();
+        final _TestHost host = _TestHost(
+          config: allHaptics,
+          mode: _kAudiobookMobileMode,
+        );
+        final ReaderTouchGestureEngine engine = ReaderTouchGestureEngine(
+          host: host,
+          surfaceKind: ReaderTouchSurfaceKind.trackpad,
+          scheduleTimer: scheduler.schedule,
+        );
+
+        engine.handlePointerDown(
+          pointer: 1,
+          localPos: const TouchPoint(200, 30),
+          globalPos: const TouchPoint(200, 810),
+          surfaceSize: const TouchSize(400, 56),
+          viewportSize: const TouchSize(400, 860),
+          systemGestureInsets: ReaderTouchEdgeInsets.zero,
+          timestamp: Duration.zero,
+          normalizedX: 0.5,
+          normalizedY: 0.96,
+        );
+        engine.handlePointerUp(
+          pointer: 1,
+          localPos: const TouchPoint(200, 30),
+          globalPos: const TouchPoint(200, 810),
+          surfaceSize: const TouchSize(400, 56),
+          timestamp: const Duration(milliseconds: 50),
+        );
+        expect(host.hapticEvents, <ReaderTouchHapticEvent>[
+          ReaderTouchHapticEvent.discreteAction,
+        ]);
+
+        // Under holdAndBoundariesOnly, discrete taps are silent while holds fire.
+        host.hapticEvents.clear();
+        host.config = allHaptics.withTrackpadSettings(
+          allHaptics.trackpadSettings.copyWith(
+            hapticScope: ReaderTouchHapticScope.holdAndBoundariesOnly,
+          ),
+        );
+        engine.handlePointerDown(
+          pointer: 2,
+          localPos: const TouchPoint(200, 30),
+          globalPos: const TouchPoint(200, 810),
+          surfaceSize: const TouchSize(400, 56),
+          viewportSize: const TouchSize(400, 860),
+          systemGestureInsets: ReaderTouchEdgeInsets.zero,
+          timestamp: const Duration(milliseconds: 100),
+          normalizedX: 0.5,
+          normalizedY: 0.96,
+        );
+        engine.handlePointerUp(
+          pointer: 2,
+          localPos: const TouchPoint(200, 30),
+          globalPos: const TouchPoint(200, 810),
+          surfaceSize: const TouchSize(400, 56),
+          timestamp: const Duration(milliseconds: 150),
+        );
+        expect(host.hapticEvents, isEmpty);
+
+        engine.handlePointerDown(
+          pointer: 3,
+          localPos: const TouchPoint(200, 30),
+          globalPos: const TouchPoint(200, 810),
+          surfaceSize: const TouchSize(400, 56),
+          viewportSize: const TouchSize(400, 860),
+          systemGestureInsets: ReaderTouchEdgeInsets.zero,
+          timestamp: const Duration(milliseconds: 200),
+          normalizedX: 0.5,
+          normalizedY: 0.96,
+        );
+        scheduler.fireAll(matchingDelay: const Duration(milliseconds: 450));
+        expect(host.hapticEvents, <ReaderTouchHapticEvent>[
+          ReaderTouchHapticEvent.holdStart,
+        ]);
+        engine.cancelActiveSession();
+
+        // Master switch off silences both.
+        host.hapticEvents.clear();
+        host.config = allHaptics.copyWith(
+          settings: allHaptics.settings.copyWith(hapticFeedbackEnabled: false),
+        );
+        engine.handlePointerDown(
+          pointer: 4,
+          localPos: const TouchPoint(200, 30),
+          globalPos: const TouchPoint(200, 810),
+          surfaceSize: const TouchSize(400, 56),
+          viewportSize: const TouchSize(400, 860),
+          systemGestureInsets: ReaderTouchEdgeInsets.zero,
+          timestamp: const Duration(milliseconds: 800),
+          normalizedX: 0.5,
+          normalizedY: 0.96,
+        );
+        engine.handlePointerUp(
+          pointer: 4,
+          localPos: const TouchPoint(200, 30),
+          globalPos: const TouchPoint(200, 810),
+          surfaceSize: const TouchSize(400, 56),
+          timestamp: const Duration(milliseconds: 840),
+        );
+        expect(host.hapticEvents, isEmpty);
+      },
+    );
+
+    test(
+      'directional system-edge protection filters strictly by inward direction',
+      () {
+        final ReaderSystemEdgeMask leftEdge = ReaderSystemEdgeMask.fromPoint(
+          globalPos: const TouchPoint(8, 400),
+          viewportSize: const TouchSize(400, 860),
+          safeEdges: const ReaderTouchEdgeInsets(
+            left: 20,
+            top: 24,
+            right: 20,
+            bottom: 24,
+          ),
+        );
+        expect(leftEdge.inLeft, isTrue);
+        expect(leftEdge.inRight, isFalse);
+        expect(leftEdge.inTop, isFalse);
+        expect(leftEdge.inBottom, isFalse);
+
+        // Left edge: horizontal inward (dx > 0) blocked; vertical & outward free.
+        expect(
+          isReaderMotionBlockedBySystemEdges(
+            avoidSystemEdges: true,
+            edges: leftEdge,
+            axis: TouchAxis.horizontal,
+            primaryDelta: 12,
+          ),
+          isTrue,
+        );
+        expect(
+          isReaderMotionBlockedBySystemEdges(
+            avoidSystemEdges: true,
+            edges: leftEdge,
+            axis: TouchAxis.horizontal,
+            primaryDelta: -12,
+          ),
+          isFalse,
+        );
+        expect(
+          isReaderMotionBlockedBySystemEdges(
+            avoidSystemEdges: true,
+            edges: leftEdge,
+            axis: TouchAxis.vertical,
+            primaryDelta: -20,
+          ),
+          isFalse,
+        );
+        expect(
+          isReaderMotionBlockedBySystemEdges(
+            avoidSystemEdges: true,
+            edges: leftEdge,
+            axis: TouchAxis.vertical,
+            primaryDelta: 20,
+          ),
+          isFalse,
+        );
+
+        // Right edge: dx < 0 blocked; vertical free.
+        const ReaderSystemEdgeMask rightEdge = ReaderSystemEdgeMask(
+          inRight: true,
+        );
+        expect(
+          isReaderMotionBlockedBySystemEdges(
+            avoidSystemEdges: true,
+            edges: rightEdge,
+            axis: TouchAxis.horizontal,
+            primaryDelta: -10,
+          ),
+          isTrue,
+        );
+        expect(
+          isReaderMotionBlockedBySystemEdges(
+            avoidSystemEdges: true,
+            edges: rightEdge,
+            axis: TouchAxis.horizontal,
+            primaryDelta: 10,
+          ),
+          isFalse,
+        );
+        expect(
+          isReaderMotionBlockedBySystemEdges(
+            avoidSystemEdges: true,
+            edges: rightEdge,
+            axis: TouchAxis.vertical,
+            primaryDelta: -15,
+          ),
+          isFalse,
+        );
+
+        // Top edge: dy > 0 blocked; horizontal free.
+        const ReaderSystemEdgeMask topEdge = ReaderSystemEdgeMask(inTop: true);
+        expect(
+          isReaderMotionBlockedBySystemEdges(
+            avoidSystemEdges: true,
+            edges: topEdge,
+            axis: TouchAxis.vertical,
+            primaryDelta: 10,
+          ),
+          isTrue,
+        );
+        expect(
+          isReaderMotionBlockedBySystemEdges(
+            avoidSystemEdges: true,
+            edges: topEdge,
+            axis: TouchAxis.vertical,
+            primaryDelta: -10,
+          ),
+          isFalse,
+        );
+        expect(
+          isReaderMotionBlockedBySystemEdges(
+            avoidSystemEdges: true,
+            edges: topEdge,
+            axis: TouchAxis.horizontal,
+            primaryDelta: 10,
+          ),
+          isFalse,
+        );
+
+        // Bottom edge: dy < 0 blocked; horizontal free.
+        const ReaderSystemEdgeMask bottomEdge = ReaderSystemEdgeMask(
+          inBottom: true,
+        );
+        expect(
+          isReaderMotionBlockedBySystemEdges(
+            avoidSystemEdges: true,
+            edges: bottomEdge,
+            axis: TouchAxis.vertical,
+            primaryDelta: -10,
+          ),
+          isTrue,
+        );
+        expect(
+          isReaderMotionBlockedBySystemEdges(
+            avoidSystemEdges: true,
+            edges: bottomEdge,
+            axis: TouchAxis.vertical,
+            primaryDelta: 10,
+          ),
+          isFalse,
+        );
+        expect(
+          isReaderMotionBlockedBySystemEdges(
+            avoidSystemEdges: true,
+            edges: bottomEdge,
+            axis: TouchAxis.horizontal,
+            primaryDelta: -10,
+          ),
+          isFalse,
+        );
+
+        // Toggle OFF unlocks every direction.
+        expect(
+          isReaderMotionBlockedBySystemEdges(
+            avoidSystemEdges: false,
+            edges: const ReaderSystemEdgeMask(
+              inLeft: true,
+              inRight: true,
+              inTop: true,
+              inBottom: true,
+            ),
+            axis: TouchAxis.horizontal,
+            primaryDelta: 20,
+          ),
+          isFalse,
+        );
+
+        // Taps and holds always allowed in system edges.
+        const ReaderSystemEdgeMask corner = ReaderSystemEdgeMask(
+          inLeft: true,
+          inTop: true,
+        );
+        expect(
+          canReaderTriggerStartInSystemEdges(
+            trigger: TouchTrigger.singleTap,
+            edges: corner,
+            avoidSystemEdges: true,
+          ),
+          isTrue,
+        );
+        expect(
+          canReaderTriggerStartInSystemEdges(
+            trigger: TouchTrigger.longPress,
+            edges: corner,
+            avoidSystemEdges: true,
+          ),
+          isTrue,
+        );
+        expect(
+          canReaderTriggerStartInSystemEdges(
+            trigger: TouchTrigger.swipeRight,
+            edges: corner,
+            avoidSystemEdges: true,
+          ),
+          isFalse,
+        );
+        expect(
+          canReaderTriggerStartInSystemEdges(
+            trigger: TouchTrigger.swipeDown,
+            edges: corner,
+            avoidSystemEdges: true,
+          ),
+          isFalse,
+        );
+        expect(
+          canReaderTriggerStartInSystemEdges(
+            trigger: TouchTrigger.swipeUp,
+            edges: corner,
+            avoidSystemEdges: true,
+          ),
+          isTrue,
+        );
+        expect(
+          canReaderTriggerStartInSystemEdges(
+            trigger: TouchTrigger.swipeLeft,
+            edges: corner,
+            avoidSystemEdges: true,
+          ),
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'vertical drag along left edge claims & runs while horizontal swipe right yields',
+      () {
+        final _FakeScheduler scheduler = _FakeScheduler();
+        final ReaderTouchGestureConfig cfg = ReaderTouchGesturePresets.empty()
+            .addGesture(
+              profileId: 'default',
+              orientation: TouchOrientation.portrait,
+              gesture: ReaderTouchGesture(
+                id: 'left_edge_brightness',
+                trigger: TouchTrigger.dragVertical,
+                action: ReaderTouchAction.adjustBrightness,
+                area: TouchGestureArea.freeRect(
+                  NormalizedRect.clamped(
+                    left: 0.0,
+                    top: 0.15,
+                    right: 0.15,
+                    bottom: 0.85,
+                    minSpan: kReaderTouchMinFreeRectSpan,
+                  ),
+                  minSpan: kReaderTouchMinFreeRectSpan,
+                ),
+              ),
+            )
+            .addGesture(
+              profileId: 'default',
+              orientation: TouchOrientation.portrait,
+              gesture: ReaderTouchGesture(
+                id: 'left_edge_swipe_right',
+                trigger: TouchTrigger.swipeRight,
+                action: ReaderTouchAction.previousPage,
+                area: TouchGestureArea.freeRect(
+                  NormalizedRect.clamped(
+                    left: 0.0,
+                    top: 0.15,
+                    right: 0.15,
+                    bottom: 0.85,
+                    minSpan: kReaderTouchMinFreeRectSpan,
+                  ),
+                  minSpan: kReaderTouchMinFreeRectSpan,
+                ),
+              ),
+            );
+        final _TestHost host = _TestHost(
+          config: cfg,
+          mode: _kAudiobookMobileMode,
+        );
+        final ReaderTouchGestureEngine engine = ReaderTouchGestureEngine(
+          host: host,
+          surfaceKind: ReaderTouchSurfaceKind.page,
+          scheduleTimer: scheduler.schedule,
+        );
+
+        // Arena candidate MUST remain true on left edge for vertical drag.
+        expect(
+          engine.hasArenaCandidateAt(
+            nx: 0.02,
+            ny: 0.5,
+            globalPos: const TouchPoint(8, 430),
+            viewportSize: const TouchSize(400, 860),
+            systemGestureInsets: const ReaderTouchEdgeInsets(left: 24),
+          ),
+          isTrue,
+        );
+
+        // Vertical drag inside left edge MUST be accepted.
+        engine.handlePointerDown(
+          pointer: 10,
+          localPos: const TouchPoint(8, 430),
+          globalPos: const TouchPoint(8, 430),
+          surfaceSize: const TouchSize(400, 860),
+          viewportSize: const TouchSize(400, 860),
+          systemGestureInsets: const ReaderTouchEdgeInsets(left: 24),
+          timestamp: Duration.zero,
+          normalizedX: 0.02,
+          normalizedY: 0.5,
+        );
+        engine.handlePointerMove(
+          pointer: 10,
+          localPos: const TouchPoint(8, 390),
+          globalPos: const TouchPoint(8, 390),
+          surfaceSize: const TouchSize(400, 860),
+          timestamp: const Duration(milliseconds: 24),
+        );
+        expect(host.arenaDecisions, <(int, ReaderTouchArenaDecision)>[
+          (10, ReaderTouchArenaDecision.accept),
+        ]);
+        expect(host.sessions.length, 1);
+        expect(host.sessions.first.starts, 1);
+        engine.cancelActiveSession();
+
+        // Horizontal swipe right from left edge MUST be rejected.
+        host.arenaDecisions.clear();
+        engine.handlePointerDown(
+          pointer: 11,
+          localPos: const TouchPoint(8, 430),
+          globalPos: const TouchPoint(8, 430),
+          surfaceSize: const TouchSize(400, 860),
+          viewportSize: const TouchSize(400, 860),
+          systemGestureInsets: const ReaderTouchEdgeInsets(left: 24),
+          timestamp: const Duration(milliseconds: 200),
+          normalizedX: 0.02,
+          normalizedY: 0.5,
+        );
+        engine.handlePointerMove(
+          pointer: 11,
+          localPos: const TouchPoint(50, 430),
+          globalPos: const TouchPoint(50, 430),
+          surfaceSize: const TouchSize(400, 860),
+          timestamp: const Duration(milliseconds: 224),
+        );
+        expect(host.arenaDecisions, <(int, ReaderTouchArenaDecision)>[
+          (11, ReaderTouchArenaDecision.reject),
+        ]);
+
+        // Diagnostic helper produces zero false alarms for vertical side drags.
+        final TouchGestureArea leftStrip = TouchGestureArea.freeRect(
+          NormalizedRect.clamped(
+            left: 0.0,
+            top: 0.2,
+            right: 0.15,
+            bottom: 0.8,
+            minSpan: kReaderTouchMinFreeRectSpan,
+          ),
+          minSpan: kReaderTouchMinFreeRectSpan,
+        );
+        expect(
+          readerSystemEdgeCompetingSides(
+            area: leftStrip,
+            trigger: TouchTrigger.dragVertical,
+            avoidSystemEdges: true,
+            leftFrac: 0.05,
+            rightFrac: 0.05,
+            topFrac: 0.03,
+            bottomFrac: 0.03,
+          ),
+          isEmpty,
+        );
+        expect(
+          readerSystemEdgeCompetingSides(
+            area: leftStrip,
+            trigger: TouchTrigger.swipeRight,
+            avoidSystemEdges: true,
+            leftFrac: 0.05,
+            rightFrac: 0.05,
+            topFrac: 0.03,
+            bottomFrac: 0.03,
+          ),
+          <ReaderSystemEdgeSide>{ReaderSystemEdgeSide.left},
+        );
+        expect(
+          readerSystemEdgeCompetingSides(
+            area: leftStrip,
+            trigger: TouchTrigger.swipeRight,
+            avoidSystemEdges: false,
+            leftFrac: 0.05,
+            rightFrac: 0.05,
+            topFrac: 0.03,
+            bottomFrac: 0.03,
+          ),
+          isEmpty,
+        );
+      },
+    );
+
+    test(
+      'Avoid system edges blocks discrete swipe that nudges outward then reverses inward',
+      () {
+        final ReaderTouchGestureConfig cfg = ReaderTouchGesturePresets.empty()
+            .withAvoidSystemEdges(true)
+            .addGesture(
+              profileId: kDefaultReaderTouchProfileId,
+              orientation: TouchOrientation.portrait,
+              gesture: ReaderTouchGesture(
+                id: 'edge_swipe_right',
+                trigger: TouchTrigger.swipeRight,
+                action: ReaderTouchAction.previousPage,
+                area: TouchGestureArea.freeRect(
+                  NormalizedRect.clamped(
+                    left: 0.0,
+                    top: 0.0,
+                    right: 1.0,
+                    bottom: 0.9,
+                    minSpan: kReaderTouchMinFreeRectSpan,
+                  ),
+                  minSpan: kReaderTouchMinFreeRectSpan,
+                ),
+              ),
+            )
+            .addGesture(
+              profileId: kDefaultReaderTouchProfileId,
+              orientation: TouchOrientation.portrait,
+              gesture: ReaderTouchGesture(
+                id: 'edge_swipe_left',
+                trigger: TouchTrigger.swipeLeft,
+                action: ReaderTouchAction.nextPage,
+                area: TouchGestureArea.freeRect(
+                  NormalizedRect.clamped(
+                    left: 0.0,
+                    top: 0.0,
+                    right: 1.0,
+                    bottom: 0.9,
+                    minSpan: kReaderTouchMinFreeRectSpan,
+                  ),
+                  minSpan: kReaderTouchMinFreeRectSpan,
+                ),
+              ),
+            );
+        final _TestHost host = _TestHost(
+          config: cfg,
+          mode: _kAudiobookMobileMode,
+        );
+        final _FakeScheduler scheduler = _FakeScheduler();
+        final ReaderTouchGestureEngine engine = ReaderTouchGestureEngine(
+          host: host,
+          surfaceKind: ReaderTouchSurfaceKind.page,
+          scheduleTimer: scheduler.schedule,
+        );
+
+        // Start inside left protected edge (x = 8 dp), nudge outward (dx = -16),
+        // then reverse inward (dx = +72) and lift. Must NOT fire swipeRight.
+        engine.handlePointerDown(
+          pointer: 1,
+          localPos: const TouchPoint(8, 300),
+          globalPos: const TouchPoint(8, 300),
+          surfaceSize: const TouchSize(400, 844),
+          viewportSize: const TouchSize(400, 844),
+          systemGestureInsets: const ReaderTouchEdgeInsets(left: 24, right: 24),
+          timestamp: Duration.zero,
+          normalizedX: 0.02,
+          normalizedY: 0.35,
+        );
+        engine.handlePointerMove(
+          pointer: 1,
+          localPos: const TouchPoint(-8, 300),
+          globalPos: const TouchPoint(-8, 300),
+          surfaceSize: const TouchSize(400, 844),
+          timestamp: const Duration(milliseconds: 20),
+        );
+        engine.handlePointerMove(
+          pointer: 1,
+          localPos: const TouchPoint(80, 300),
+          globalPos: const TouchPoint(80, 300),
+          surfaceSize: const TouchSize(400, 844),
+          timestamp: const Duration(milliseconds: 60),
+        );
+        engine.handlePointerUp(
+          pointer: 1,
+          localPos: const TouchPoint(80, 300),
+          globalPos: const TouchPoint(80, 300),
+          surfaceSize: const TouchSize(400, 844),
+          timestamp: const Duration(milliseconds: 80),
+        );
+        expect(host.discreteActions, isEmpty);
       },
     );
   });

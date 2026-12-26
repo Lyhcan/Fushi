@@ -110,6 +110,9 @@ enum ReaderControlItem implements ControlItemSpec<ReaderControlSlot> {
     recoverySlot: ReaderControlSlot.topRight,
   ),
 
+  /// 触控手势编辑器（可选：出厂留在托盘，可拖上顶栏 / 底栏或悬浮球）。
+  touchGestures('touchGestures', recoverySlot: ReaderControlSlot.topRight),
+
   // ── 有声书传输键（只在挂了有声书控制器时渲染）。出厂都在托盘（悬浮球出厂放
   // 上一句 / 播放暂停 / 下一句，见 设置 → 悬浮球）；都可以拖去顶栏 / 底栏。上一句 /
   // 下一句跟随「跳转方式」偏好（按句或按 N 秒），与底栏播放条同一语义。

@@ -863,7 +863,7 @@ extension _ReaderWebView on _ReaderFushiPageState {
     // exclusive with continuous (it is a page-flip stage, not native scroll),
     // so continuousMode stays false here.
     final bool vnMode = s.isVnMode;
-    final Size screenSize = MediaQuery.of(context).size;
+    final Size screenSize = _readerWebViewViewportSize;
     // BUG-111: 这就是 JS 分页用的权威宽高（dartPageWidth/Height）。记下来作为
     // content-ready 后的「已分页基线」，供 _syncPageSize 与 settle 后的真实视口比对。
     _paginatedWidth = screenSize.width;
@@ -903,7 +903,7 @@ extension _ReaderWebView on _ReaderFushiPageState {
       caretColor: _caretRingColorCss(),
       caretInsetTop: _readerTopOffset,
       // TODO-975：与 chromeBottomInset 同源 _readerBottomReserve（悬浮 0 / 挤压含底栏）。
-      caretInsetBottom: _readerBottomReserve,
+      caretInsetBottom: _readerWebViewBottomInset,
       initialProgress: _initialProgress,
       initialCharOffset: _initialCharOffset,
       // BUG-461: 收藏句跳转的句尾锚（连续模式横排整句对齐进可见区）；非跳转/无句长 = -1。
@@ -912,7 +912,7 @@ extension _ReaderWebView on _ReaderFushiPageState {
       chromeTopInset: _readerTopOffset,
       // TODO-975：单一真相源 _readerBottomReserve（悬浮态 0 / 挤压态含底栏高 + 系统
       // inset），取代旧 `_showChrome ? height+inset : inset` 三元式。
-      chromeBottomInset: _readerBottomReserve,
+      chromeBottomInset: _readerWebViewBottomInset,
       dartPageWidth: screenSize.width,
       dartPageHeight: screenSize.height,
       marginTop: s.marginTop,

@@ -1,66 +1,31 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'package:fushi/i18n/strings.g.dart';
+import 'package:fushi/src/media/touch_gestures_ui/touch_gesture_labels_shared.dart';
 import 'package:fushi/src/media/video/touch_gestures/video_touch_gestures.dart';
 import 'package:fushi/src/media/video/video_horizontal_seek_gesture.dart';
 import 'package:fushi/src/shortcuts/shortcut_labels.dart';
-import 'package:fushi/src/utils/fushi_icons.dart';
 
 /// Maps Flutter's [TargetPlatform] to the pure-Dart [VideoTouchPlatform]
 /// without importing `dart:io` or checking `Platform.isIOS`.
 VideoTouchPlatform videoTouchPlatformFromTarget(TargetPlatform target) =>
-    switch (target) {
-      TargetPlatform.android => VideoTouchPlatform.android,
-      TargetPlatform.iOS => VideoTouchPlatform.ios,
-      TargetPlatform.windows => VideoTouchPlatform.windows,
-      TargetPlatform.macOS => VideoTouchPlatform.macos,
-      TargetPlatform.linux => VideoTouchPlatform.linux,
-      TargetPlatform.fuchsia => VideoTouchPlatform.android,
-    };
+    touchPlatformFromTarget(target);
 
 /// Localized label for a [VideoTouchOrientation].
 String videoTouchOrientationLabel(VideoTouchOrientation orientation) =>
-    switch (orientation) {
-      VideoTouchOrientation.landscape => t.video_touch_orientation_landscape,
-      VideoTouchOrientation.portrait => t.video_touch_orientation_portrait,
-    };
+    touchOrientationLabel(orientation);
 
 /// Localized label for a [VideoTouchTriggerKind] group.
-String videoTouchTriggerKindLabel(VideoTouchTriggerKind kind) => switch (kind) {
-  VideoTouchTriggerKind.discrete => t.video_touch_trigger_group_discrete,
-  VideoTouchTriggerKind.continuous => t.video_touch_trigger_group_continuous,
-  VideoTouchTriggerKind.holdAndRelease => t.video_touch_trigger_group_hold,
-};
+String videoTouchTriggerKindLabel(VideoTouchTriggerKind kind) =>
+    touchTriggerKindLabel(kind);
 
 /// Localized label for a [VideoTouchTrigger].
-String videoTouchTriggerLabel(VideoTouchTrigger trigger) => switch (trigger) {
-  VideoTouchTrigger.singleTap => t.video_touch_trigger_single_tap,
-  VideoTouchTrigger.doubleTap => t.video_touch_trigger_double_tap,
-  VideoTouchTrigger.tripleTap => t.video_touch_trigger_triple_tap,
-  VideoTouchTrigger.longPress => t.video_touch_trigger_long_press,
-  VideoTouchTrigger.holdAndRelease => t.video_touch_trigger_hold_and_release,
-  VideoTouchTrigger.swipeLeft => t.video_touch_trigger_swipe_left,
-  VideoTouchTrigger.swipeRight => t.video_touch_trigger_swipe_right,
-  VideoTouchTrigger.swipeUp => t.video_touch_trigger_swipe_up,
-  VideoTouchTrigger.swipeDown => t.video_touch_trigger_swipe_down,
-  VideoTouchTrigger.dragHorizontal => t.video_touch_trigger_drag_horizontal,
-  VideoTouchTrigger.dragVertical => t.video_touch_trigger_drag_vertical,
-};
+String videoTouchTriggerLabel(VideoTouchTrigger trigger) =>
+    touchTriggerLabel(trigger);
 
 /// Semantic [FushiIcons] icon for a [VideoTouchTrigger].
-IconData videoTouchTriggerIcon(VideoTouchTrigger trigger) => switch (trigger) {
-  VideoTouchTrigger.singleTap ||
-  VideoTouchTrigger.doubleTap ||
-  VideoTouchTrigger.tripleTap ||
-  VideoTouchTrigger.longPress ||
-  VideoTouchTrigger.holdAndRelease => FushiIcons.touch,
-  VideoTouchTrigger.swipeLeft ||
-  VideoTouchTrigger.swipeRight ||
-  VideoTouchTrigger.swipeUp ||
-  VideoTouchTrigger.swipeDown => FushiIcons.swipe,
-  VideoTouchTrigger.dragHorizontal => FushiIcons.swap,
-  VideoTouchTrigger.dragVertical => FushiIcons.swapVert,
-};
+IconData videoTouchTriggerIcon(VideoTouchTrigger trigger) =>
+    touchTriggerIcon(trigger);
 
 /// Localized label for a [VideoTouchActionCategory].
 String videoTouchActionCategoryLabel(VideoTouchActionCategory category) =>
@@ -172,8 +137,6 @@ String videoSwipeLookupHighlightColorLabel(
 };
 
 /// Returns all user-selectable actions compatible with [trigger].
-///
-/// Reserved future actions (if any) stay hidden from pickers.
 List<VideoTouchAction> videoTouchSelectableActionsFor(
   VideoTouchTrigger trigger,
 ) => <VideoTouchAction>[
@@ -194,8 +157,7 @@ VideoTouchAction defaultVideoTouchActionFor(VideoTouchTrigger trigger) =>
       VideoTouchTriggerKind.holdAndRelease => VideoTouchAction.temporarySpeed,
     };
 
-/// Concise action summary appending active contextual parameters (`5s`, `2x`,
-/// profile name, sensitivity tier, etc.).
+/// Concise action summary appending active contextual parameters.
 String videoTouchGestureActionSummary(
   VideoTouchGesture gesture,
   VideoTouchGestureConfig config,
@@ -208,7 +170,7 @@ String videoTouchGestureActionSummary(
       return sec != null ? '$base · ${sec}s' : base;
     case VideoTouchAction.temporarySpeed:
     case VideoTouchAction.setSpeedPreset:
-      return '$base · ${_formatSpeed(gesture.holdSpeedParam)}';
+      return '$base · ${touchFormatSpeed(gesture.holdSpeedParam)}';
     case VideoTouchAction.switchGestureProfile:
       if (gesture.switchProfileModeParam ==
           VideoTouchSwitchProfileMode.specific) {
@@ -237,7 +199,7 @@ String videoTouchGestureActionSummary(
   }
 }
 
-/// Short readable label for a gesture (`Trigger → Action`).
+/// Short readable label for a gesture (`Trigger · Action`).
 String videoTouchGestureDisplayTitle(
   VideoTouchGesture gesture,
   VideoTouchGestureConfig config,
@@ -252,55 +214,16 @@ VideoTouchGesture? findVideoTouchGestureById(
   required VideoTouchOrientation orientation,
   required String gestureId,
   VideoTouchGestureScope? preferredScope,
-}) {
-  if (preferredScope == VideoTouchGestureScope.global) {
-    for (final VideoTouchGesture g in config.globalGestures.gesturesFor(
-      orientation,
-    )) {
-      if (g.id == gestureId) return g;
-    }
-  }
-  final VideoTouchGestureProfile? profile = config.profileById(profileId);
-  if (profile != null) {
-    for (final VideoTouchGesture g in profile.gesturesFor(orientation)) {
-      if (g.id == gestureId) return g;
-    }
-  }
-  for (final VideoTouchGesture g in config.globalGestures.gesturesFor(
-    orientation,
-  )) {
-    if (g.id == gestureId) return g;
-  }
-  return null;
-}
-
-/// Returns the opposing gesture referenced by [diagnostic] relative to
-/// [focusGestureId], or `null` when the diagnostic has no opposing gesture.
-VideoTouchGesture? _resolveOtherDiagnosticGesture(
-  VideoTouchGestureDiagnostic diagnostic,
-  VideoTouchGestureConfig config, {
-  required String focusGestureId,
-}) {
-  final String otherId = diagnostic.primaryGestureId == focusGestureId
-      ? (diagnostic.secondaryGestureId ?? '')
-      : diagnostic.primaryGestureId;
-  if (otherId.isEmpty) return null;
-  final VideoTouchGestureScope? otherScope =
-      diagnostic.primaryGestureId == focusGestureId
-      ? diagnostic.secondaryScope
-      : diagnostic.primaryScope;
-  final String profileId = diagnostic.profileId ?? config.activeProfileId;
-  return findVideoTouchGestureById(
-    config,
-    profileId: profileId,
-    orientation: diagnostic.orientation,
-    gestureId: otherId,
-    preferredScope: otherScope,
-  );
-}
+}) => findTouchGestureById<VideoTouchAction>(
+  config.core,
+  profileId: profileId,
+  orientation: orientation,
+  gestureId: gestureId,
+  preferredScope: preferredScope,
+);
 
 /// Concise opposing action label for compact status pills inside the Visual
-/// Area Editor (falls back to the opposing gesture ID when missing).
+/// Area Editor.
 String videoTouchDiagnosticOtherLabel(
   VideoTouchGestureDiagnostic diagnostic,
   VideoTouchGestureConfig config, {
@@ -309,11 +232,20 @@ String videoTouchDiagnosticOtherLabel(
   final String otherId = diagnostic.primaryGestureId == focusGestureId
       ? (diagnostic.secondaryGestureId ?? '')
       : diagnostic.primaryGestureId;
-  final VideoTouchGesture? other = _resolveOtherDiagnosticGesture(
-    diagnostic,
-    config,
-    focusGestureId: focusGestureId,
-  );
+  final VideoTouchGestureScope? otherScope =
+      diagnostic.primaryGestureId == focusGestureId
+      ? diagnostic.secondaryScope
+      : diagnostic.primaryScope;
+  final String profileId = diagnostic.profileId ?? config.activeProfileId;
+  final VideoTouchGesture? other = otherId.isEmpty
+      ? null
+      : findVideoTouchGestureById(
+          config,
+          profileId: profileId,
+          orientation: diagnostic.orientation,
+          gestureId: otherId,
+          preferredScope: otherScope,
+        );
   return other != null ? videoTouchActionLabel(other.action) : otherId;
 }
 
@@ -323,58 +255,11 @@ String videoTouchDiagnosticMessage(
   VideoTouchGestureConfig config, {
   required String focusGestureId,
   bool includeProfileName = false,
-}) {
-  final String otherId = diagnostic.primaryGestureId == focusGestureId
-      ? (diagnostic.secondaryGestureId ?? '')
-      : diagnostic.primaryGestureId;
-  final VideoTouchGesture? other = _resolveOtherDiagnosticGesture(
-    diagnostic,
-    config,
-    focusGestureId: focusGestureId,
-  );
-  final String otherLabel = other != null
-      ? videoTouchGestureDisplayTitle(other, config)
-      : otherId;
-
-  final String body = switch (diagnostic.kind) {
-    VideoTouchDiagnosticKind.sameTriggerOverlap =>
-      t.video_touch_conflict_same_trigger(other: otherLabel),
-    VideoTouchDiagnosticKind.continuousVsSwipeSameAxisOverlap =>
-      t.video_touch_conflict_drag_swipe(other: otherLabel),
-    VideoTouchDiagnosticKind.longPressVsHoldAndReleaseOverlap =>
-      t.video_touch_conflict_hold_longpress(other: otherLabel),
-    VideoTouchDiagnosticKind.incompatibleTriggerAction =>
-      t.video_touch_conflict_incompatible,
-    VideoTouchDiagnosticKind.multiTapLatency =>
-      t.video_touch_warning_multitap_latency(
-        ms: (diagnostic.latencyWindowMs ?? config.settings.multiTapWindowMs)
-            .toString(),
-        other: otherLabel,
-      ),
-    VideoTouchDiagnosticKind.danglingProfileTarget =>
-      t.video_touch_warning_dangling_profile,
-    VideoTouchDiagnosticKind.platformUnavailableAction =>
-      t.video_touch_warning_platform_unavailable,
-  };
-
-  if (includeProfileName &&
-      diagnostic.profileId != null &&
-      diagnostic.isError) {
-    final String profileName =
-        config.profileById(diagnostic.profileId!)?.name ??
-        diagnostic.profileId!;
-    return t.video_touch_global_conflict_in_profile(
-      profile: profileName,
-      other: otherLabel,
-    );
-  }
-  return body;
-}
-
-/// Formats a playback speed concisely (`2x`, `1.5x`, `1.25x`).
-String _formatSpeed(double speed) {
-  final String fixed = speed.toStringAsFixed(2);
-  if (fixed.endsWith('00')) return '${fixed.substring(0, fixed.length - 3)}x';
-  if (fixed.endsWith('0')) return '${fixed.substring(0, fixed.length - 1)}x';
-  return '${fixed}x';
-}
+}) => formatTouchDiagnosticMessage<VideoTouchAction>(
+  diagnostic,
+  config.core,
+  focusGestureId: focusGestureId,
+  formatOther: (VideoTouchGesture other) =>
+      videoTouchGestureDisplayTitle(other, config),
+  includeProfileName: includeProfileName,
+);

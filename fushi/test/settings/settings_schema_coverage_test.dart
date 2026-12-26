@@ -1094,6 +1094,7 @@ const Map<String, String> kCoveredElsewhere = <String, String>{
   'floatingBall/Toggle fullscreen': _kFloatingBallSceneButtons,
   'floatingBall/Hide top and bottom bars': _kFloatingBallSceneButtons,
   'floatingBall/Reader settings': _kFloatingBallSceneButtons,
+  'floatingBall/Touch gestures': _kFloatingBallSceneButtons,
   'floatingBall/Previous sentence': _kFloatingBallSceneButtons,
   'floatingBall/Play / Pause': _kFloatingBallSceneButtons,
   'floatingBall/Next sentence': _kFloatingBallSceneButtons,

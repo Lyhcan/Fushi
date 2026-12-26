@@ -59,6 +59,8 @@ IconData readerControlItemIcon(ReaderControlItem item) {
       return FushiIcons.webAssetOff;
     case ReaderControlItem.settings:
       return FushiIcons.settings;
+    case ReaderControlItem.touchGestures:
+      return FushiIcons.touch;
     case ReaderControlItem.audiobookPrev:
       return FushiIcons.skipPrevious;
     case ReaderControlItem.audiobookPlayPause:
@@ -102,6 +104,8 @@ String readerControlItemLabel(ReaderControlItem item) {
       return t.reader_toolbars_hide;
     case ReaderControlItem.settings:
       return t.reader_settings_section;
+    case ReaderControlItem.touchGestures:
+      return t.reader_touch_gestures_title;
     case ReaderControlItem.audiobookPrev:
       return t.prev_sentence;
     case ReaderControlItem.audiobookPlayPause:
