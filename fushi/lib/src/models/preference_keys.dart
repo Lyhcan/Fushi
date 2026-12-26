@@ -114,6 +114,12 @@ const String kVideoOrientationPrefKeyPrefix = 'video_orientation::';
 /// migration from `video_asbplayer_config`.
 const String kVideoTouchGesturesPrefKey = 'video_touch_gestures';
 
+/// Unified customizable EPUB Reader & Audiobook touch gesture configuration
+/// (`v1` JSON string). Portable across devices (`PortableSettingsPolicy`) and
+/// included in profile snapshots (`ProfileKeys`). Empty string triggers
+/// deterministic first-read migration from `src:reader_fushi:tap_zone_layout`.
+const String kReaderTouchGesturesPrefKey = 'reader_touch_gestures';
+
 /// 「联网搜索抓前几页网页交给 AI」的一次性确认（String：`''` 没问过 /
 /// [kAiWebSearchPageFetchAllow] / [kAiWebSearchPageFetchDeny]）。跟着 `ai_web_search`
 /// 设备本地：同意的是这台设备上配的那个后端。
@@ -1047,6 +1053,8 @@ const Set<String> kKnownPreferenceKeys = <String>{
   'reader_toolbar_style',
   // bool：「工具栏样式强制悬浮」一次性迁移已跑（2026-10-06，非 Profile 键）。
   'reader_toolbar_style_floating_migrated',
+  // String (v1 JSON)：EPUB 阅读器与有声书自定义触摸手势配置（首次空值从 tap_zone_layout 迁移）。
+  'reader_touch_gestures',
   'reading_goal_daily_chars',
   // String BCP-47（分支期，未发布）：旧「学习目标只算这种语言」。2026-11 起语言跟着
   // 每条目标记录走（`study_goals`），本键只在迁移旧目标时读一次、不再写。

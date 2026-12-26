@@ -46,6 +46,7 @@ import 'package:fushi/src/models/preference_keys.dart'
         kDefaultSubtabPrefKeyPrefix,
         kLastSubtabPrefKeyPrefix,
         kLibraryManualOrderPrefKeyPrefix,
+        kReaderTouchGesturesPrefKey,
         kVideoOrientationPrefKeyPrefix,
         kWhatsNewCardDismissedVersionPrefKey,
         kWhatsNewSeenSeqPrefKey,
@@ -126,6 +127,10 @@ import 'package:fushi/src/media/video/video_hdr_output.dart'
 import 'package:fushi/src/media/video/video_control_customization.dart';
 import 'package:fushi/src/media/video/video_asbplayer_config.dart';
 import 'package:fushi/src/media/video/touch_gestures/video_touch_gestures.dart';
+import 'package:fushi/src/reader/reader_settings.dart';
+import 'package:fushi/src/reader/touch_gestures/reader_touch_gestures.dart';
+import 'package:fushi_engine/media/media_pref_keys.dart'
+    show dbSourcePrefKey, kReaderSourcePersistedKey;
 import 'package:fushi/src/reader/eink_full_refresh.dart';
 import 'package:fushi/src/reader/reader_control_layout.dart';
 import 'package:fushi/src/media/manga/reader/manga_control_layout.dart';
@@ -3647,6 +3652,33 @@ class PreferencesRepository extends ChangeNotifier
 
   Future<void> setVideoTouchGestures(VideoTouchGestureConfig config) async {
     await setPref('video_touch_gestures', config.encode());
+    notifyListeners();
+  }
+
+  /// Pref key for legacy reader blank-area tap zones (`src:reader_fushi:tap_zone_layout`).
+  static final String _legacyReaderTapZonePrefKey = dbSourcePrefKey(
+    kReaderSourcePersistedKey,
+    ReaderSettings.tapZoneLayoutKey,
+  );
+
+  /// Raw JSON string for unified customizable EPUB Reader & Audiobook touch
+  /// gestures (`v1`). Empty string triggers deterministic first-read migration
+  /// from legacy `src:reader_fushi:tap_zone_layout`.
+  String get readerTouchGesturesRaw =>
+      getPref(kReaderTouchGesturesPrefKey, defaultValue: '') as String;
+
+  /// Resolved customizable EPUB Reader & Audiobook touch gesture configuration
+  /// (auto-migrates from legacy `tap_zone_layout` on first read when unset).
+  ReaderTouchGestureConfig get readerTouchGestures =>
+      resolveReaderTouchGestureConfig(
+        rawJson: readerTouchGesturesRaw,
+        legacyTapZoneLayoutKey: getPref(
+          _legacyReaderTapZonePrefKey,
+        )?.toString(),
+      );
+
+  Future<void> setReaderTouchGestures(ReaderTouchGestureConfig config) async {
+    await setPref(kReaderTouchGesturesPrefKey, config.encode());
     notifyListeners();
   }
 

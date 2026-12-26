@@ -23,7 +23,7 @@ abstract final class VideoTouchGesturePresets {
   }) => VideoTouchGestureConfig(
     activeProfileId: kDefaultVideoTouchProfileId,
     settings: VideoTouchGestureGlobalSettings.defaults,
-    globalGestures: VideoTouchGestureOrientationSet.empty,
+    globalGestures: VideoTouchGestureOrientationSet.emptyOf<VideoTouchAction>(),
     profiles: <VideoTouchGestureProfile>[
       VideoTouchGestureProfile(
         id: kDefaultVideoTouchProfileId,
@@ -69,7 +69,8 @@ abstract final class VideoTouchGesturePresets {
     return VideoTouchGestureConfig(
       activeProfileId: kDefaultVideoTouchProfileId,
       settings: VideoTouchGestureGlobalSettings.defaults,
-      globalGestures: VideoTouchGestureOrientationSet.empty,
+      globalGestures:
+          VideoTouchGestureOrientationSet.emptyOf<VideoTouchAction>(),
       profiles: <VideoTouchGestureProfile>[
         VideoTouchGestureProfile(
           id: kDefaultVideoTouchProfileId,
