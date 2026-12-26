@@ -667,6 +667,7 @@ extension _ReaderNavigation on _ReaderFushiPageState {
     if (_controller == null) {
       return false;
     }
+    _cancelReaderTouchGestures();
     // TODO-1128：目标是被吸收的单图片章时，重定向到其宿主文本章的章首——被吸收图片只在
     // 宿主正文顶部内联注入那一份，绝不再加载独立单图页（消除重复）。charOffset 归零锚
     // （宿主顶部即那张图），progress 强制 0.0（内联图在最开头）。宿主本身不会被吸收，故幂等。

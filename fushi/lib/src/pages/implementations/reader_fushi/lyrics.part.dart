@@ -213,6 +213,7 @@ extension _ReaderLyrics on _ReaderFushiPageState {
         // 起停在原地、不再跟随音频，位置与统计改由歌词模式按句自己记。进入前收掉
         // 正文上的焦点环（键盘 / 手柄此后作用在歌词层）与正文查词弹窗。
         _exitCaret();
+        _cancelReaderTouchGestures();
         if (isDictionaryShown) clearDictionaryResult();
         await _resolveAndApplyProfile(
           appModelNoUpdate.database,

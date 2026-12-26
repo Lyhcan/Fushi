@@ -8,6 +8,8 @@ import 'package:fushi_audio/fushi_audio.dart' show StudySessionTotals;
 
 import 'package:fushi/src/reader/reader_chrome_floating.dart'
     show kTopProgressFontSize;
+import 'package:fushi/src/reader/reader_chrome_hit_test.dart'
+    show ReaderTouchChromeRegion;
 import 'package:fushi/i18n/strings.g.dart';
 import 'package:fushi/src/utils/components/glass/fushi_glass_buttons.dart';
 import 'package:fushi/src/utils/components/fushi_motion_tokens.dart';
@@ -486,6 +488,7 @@ class ReaderStatusProgressTrack extends StatelessWidget {
           alignment: AlignmentDirectional.centerStart,
           child: FractionallySizedBox(
             widthFactor: ratio.clamp(0.0, 1.0),
+            heightFactor: 1,
             child: DecoratedBox(
               decoration: BoxDecoration(
                 color: color,
@@ -520,6 +523,7 @@ class ReaderProgressEdgeLine extends StatelessWidget {
           alignment: AlignmentDirectional.centerStart,
           child: FractionallySizedBox(
             widthFactor: ratio.clamp(0.0, 1.0),
+            heightFactor: 1,
             child: ColoredBox(color: color.withValues(alpha: 0.55)),
           ),
         ),
@@ -688,52 +692,51 @@ class _ReaderStatusFooterState extends State<ReaderStatusFooter>
       ),
       bottomInset: widget.bottomInset,
     );
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: widget.onTap,
-      child: ColoredBox(
-        color: widget.floating ? Colors.transparent : widget.backgroundColor,
-        child: SizedBox(
-          height: bandHeight,
-          child: Padding(
-            // 读数行贴带顶，多出的安全区在读数之下（BUG-2470）。
-            padding: EdgeInsets.fromLTRB(16, 0, 16, bandHeight - widget.height),
-            child: LayoutBuilder(
-              builder: (BuildContext context, BoxConstraints constraints) {
-                final Widget readouts = ReaderStatusReadouts(
-                  keyPrefix: 'fushi_status',
-                  totals: totals,
-                  currentChars: widget.currentChars,
-                  totalChars: widget.totalChars,
-                  showTimer: widget.showTimer,
-                  showChars: widget.showChars,
-                  showSpeed: widget.showSpeed,
-                  showProgress: widget.showProgress,
-                  color: muted,
-                  clockSize: widget.height,
-                  rowHeight: widget.height,
-                  maxWidth:
-                      constraints.maxWidth -
-                      (widget.floating ? 2 * _pillPadding : 0),
-                  onTapTracker: widget.onTapTracker,
-                  onTapStats: widget.onTapProgress,
-                );
-                // 读数整串贴右（或居中），只有一处落点。
-                final Widget row = Row(
-                  mainAxisSize: widget.floating
-                      ? MainAxisSize.min
-                      : MainAxisSize.max,
-                  mainAxisAlignment: widget.centered
-                      ? MainAxisAlignment.center
-                      : MainAxisAlignment.end,
-                  children: <Widget>[Flexible(child: readouts)],
-                );
-                if (!widget.floating) return row;
-                final bool resting = widget.resting;
-                return Align(
-                  alignment: widget.centered
-                      ? Alignment.center
-                      : AlignmentDirectional.centerEnd,
+    final Widget content = SizedBox(
+      height: bandHeight,
+      child: Padding(
+        // 读数行贴带顶，多出的安全区在读数之下（BUG-2470）。
+        padding: EdgeInsets.fromLTRB(16, 0, 16, bandHeight - widget.height),
+        child: LayoutBuilder(
+          builder: (BuildContext context, BoxConstraints constraints) {
+            final Widget readouts = ReaderStatusReadouts(
+              keyPrefix: 'fushi_status',
+              totals: totals,
+              currentChars: widget.currentChars,
+              totalChars: widget.totalChars,
+              showTimer: widget.showTimer,
+              showChars: widget.showChars,
+              showSpeed: widget.showSpeed,
+              showProgress: widget.showProgress,
+              color: muted,
+              clockSize: widget.height,
+              rowHeight: widget.height,
+              maxWidth:
+                  constraints.maxWidth -
+                  (widget.floating ? 2 * _pillPadding : 0),
+              onTapTracker: widget.onTapTracker,
+              onTapStats: widget.onTapProgress,
+            );
+            // 读数整串贴右（或居中），只有一处落点。
+            final Widget row = Row(
+              mainAxisSize: widget.floating
+                  ? MainAxisSize.min
+                  : MainAxisSize.max,
+              mainAxisAlignment: widget.centered
+                  ? MainAxisAlignment.center
+                  : MainAxisAlignment.end,
+              children: <Widget>[Flexible(child: readouts)],
+            );
+            if (!widget.floating) return row;
+            final bool resting = widget.resting;
+            return Align(
+              alignment: widget.centered
+                  ? Alignment.center
+                  : AlignmentDirectional.centerEnd,
+              child: ReaderTouchChromeRegion(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: widget.onTap,
                   child: AnimatedContainer(
                     key: const ValueKey<String>('fushi_status_footer_pill'),
                     duration: fushiMotionDuration(context, FushiMotion.short),
@@ -760,11 +763,19 @@ class _ReaderStatusFooterState extends State<ReaderStatusFooter>
                     ),
                     child: row,
                   ),
-                );
-              },
-            ),
-          ),
+                ),
+              ),
+            );
+          },
         ),
+      ),
+    );
+    if (widget.floating) return content;
+    return ReaderTouchChromeRegion(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: ColoredBox(color: widget.backgroundColor, child: content),
       ),
     );
   }

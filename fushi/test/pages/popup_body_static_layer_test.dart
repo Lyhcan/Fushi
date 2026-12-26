@@ -245,5 +245,35 @@ void main() {
         expect(reset.isPending, isFalse);
       },
     );
+
+    test(
+      'gestureOsdChanged holds layer independently, deduplicates, and releases on dispose',
+      () {
+        final _Recorder r = _Recorder();
+        final PopupBodyStaticLayerGate gate = PopupBodyStaticLayerGate(
+          setter: r.set,
+        )..resolveBody = () => 12;
+
+        gate.gestureOsdChanged(true);
+        gate.gestureOsdChanged(true);
+        expect(gate.gestureOsdActive, isTrue);
+        expect(r.calls, <String>['12:on']);
+
+        gate.popupOpenChanged(true);
+        gate.cursorOverlayChanged(true);
+        gate.gestureOsdChanged(false);
+        expect(gate.gestureOsdActive, isFalse);
+        expect(r.calls, <String>['12:on']);
+
+        gate.popupOpenChanged(false);
+        gate.cursorOverlayChanged(false);
+        expect(r.calls, <String>['12:on', '12:off']);
+
+        gate.gestureOsdChanged(true);
+        gate.dispose();
+        expect(gate.gestureOsdActive, isFalse);
+        expect(r.calls, <String>['12:on', '12:off', '12:on', '12:off']);
+      },
+    );
   });
 }

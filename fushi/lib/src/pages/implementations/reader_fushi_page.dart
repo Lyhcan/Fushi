@@ -108,6 +108,14 @@ import 'package:fushi_engine/tts/tts_types.dart';
 import 'package:fushi_engine/tts/tts_voice_preset.dart';
 import 'package:fushi/src/media/audiobook/audiobook_speed_slider.dart'
     show AudiobookSpeedSlider;
+import 'package:fushi/src/media/audiobook/audiobook_volume_slider.dart'
+    show AudiobookVolumeSlider;
+import 'package:fushi/src/platform/screen_brightness_controller.dart';
+import 'package:fushi/src/reader/reader_chrome_hit_test.dart';
+import 'package:fushi/src/reader/reader_touch_gesture_surface.dart';
+import 'package:fushi/src/reader/touch_gestures/reader_touch_gestures.dart';
+import 'package:fushi/src/reader/reader_touch_osd_overlay.dart';
+import 'package:fushi/src/shortcuts/gamepad_cursor_controller.dart';
 import 'package:fushi/src/media/audiobook/lyrics_cue_window_slide.dart';
 import 'package:fushi/src/media/audiobook/lyrics_mode_html.dart';
 import 'package:fushi/src/media/audiobook/lookup_resume_hold.dart';
@@ -329,6 +337,7 @@ part 'reader_fushi/jump_history.part.dart';
 part 'reader_fushi/kavita.part.dart';
 part 'reader_fushi/page_curl.part.dart';
 part 'reader_fushi/seamless.part.dart';
+part 'reader_fushi/touch_gestures.part.dart';
 
 /// TODO-904: native WebView2 实例创建失败时，fork 经 onReceivedError 合成的
 /// [WebResourceError] 描述里携带的 sentinel 前缀（须与
@@ -2226,7 +2235,10 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
   /// 偏好仓库任一键变了：只关心应用内悬浮球开关（见 [_syncToolbarsHidden]，
   /// 状态没变时它立即返回）。放在 State 本体而不是 part 的 extension 里：
   /// extension 方法每次取址都是新闭包，removeListener 对不上号。
-  void _onPrefsRepoChanged() => _syncToolbarsHidden();
+  void _onPrefsRepoChanged() {
+    _syncToolbarsHidden();
+    _onReaderTouchPrefsChanged();
+  }
 
   /// 同 [_rebuild] 的理由：part 扩展不被视作 State 子类实例成员，直接读写
   /// `BaseSourcePageState` 的 @protected 弹窗栈成员会报 invalid_use_of_protected_member。
@@ -2253,6 +2265,33 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
   // which flips the bare Left/Right arrow page-turn direction.
   bool get _isRtlReading =>
       (_settings?.writingMode ?? 'vertical-rl') == 'vertical-rl';
+
+  // ── Phase R2: unified 120 Hz touch gesture state ──────────────────────────
+  late final ValueNotifier<ReaderTouchGestureConfig> _readerTouchConfig =
+      ValueNotifier<ReaderTouchGestureConfig>(
+        appModelNoUpdate.readerTouchGestures,
+      );
+  final ValueNotifier<ReaderTouchOsdState?> _readerTouchOsd =
+      ValueNotifier<ReaderTouchOsdState?>(null);
+  final _ReaderTouchCancelNotifier _readerTouchCancelSignal =
+      _ReaderTouchCancelNotifier();
+  Timer? _readerTouchOsdTimer;
+  Timer? _readerTouchPersistDebounce;
+  ReaderTouchGestureConfig? _pendingReaderTouchConfigPersist;
+
+  final ScreenBrightnessController _readerBrightness =
+      ScreenBrightnessController.instance;
+  double? _readerEnterBrightness;
+  double? _readerAutoSystemBrightness;
+  double? _readerCurrentBrightness;
+  bool _readerBrightnessIsAuto = true;
+  bool _readerBrightnessTouched = false;
+
+  double? _readerHoldPreviousSpeed;
+  double? _readerHoldBaseSpeed;
+  bool _readerHoldModulatesSpeed = true;
+  bool _readerHoldAppliedPause = false;
+  double? _readerHoldPreviousVolume;
 
   int _currentChapter = 0;
 
@@ -3453,6 +3492,7 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
     // 应用内悬浮球开关变了（设置 → 悬浮球、备份恢复、同步）：栏关掉只在球开着时
     // 生效，球一关栏就要回来。
     appModelNoUpdate.prefsRepo.addListener(_onPrefsRepoChanged);
+    unawaited(_ensureReaderEnterBrightness());
     assert(() {
       ReaderFushiPage.debugOpenQuickSettings = () async {
         unawaited(_showAppearanceSheet());
@@ -4426,6 +4466,15 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
     }
     _resizeRepaginateDebounce?.cancel();
     _chromeAutoHideTimer?.cancel();
+    _cancelReaderTouchGestures();
+    setPopupBodyGestureOsdStaticLayer(false);
+    _restoreReaderBrightnessOnExit();
+    unawaited(_flushPersistedReaderTouchGestures());
+    _readerTouchPersistDebounce?.cancel();
+    _readerTouchOsdTimer?.cancel();
+    _readerTouchConfig.dispose();
+    _readerTouchOsd.dispose();
+    _readerTouchCancelSignal.dispose();
     _chrome.removeListener(_onChromeControllerChanged);
     appModelNoUpdate.prefsRepo.removeListener(_onPrefsRepoChanged);
     _chrome.dispose();
@@ -4501,6 +4550,9 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
   /// 保留作兜底（硬 kill / 系统回收时 onWillPop 不一定跑到）。
   @override
   Future<void> onSourcePagePop() async {
+    _cancelReaderTouchGestures();
+    _restoreReaderBrightnessOnExit();
+    await _flushPersistedReaderTouchGestures();
     _setEpubAnalogScrollVelocity(0.0, 0.0);
     await _syncAndFlushPosition();
     // 关书不是翻走：站着的那页不结算（`ReadUnitLedger` 类文档），只把时钟写穿。
@@ -4620,6 +4672,7 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
     );
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive) {
+      _cancelReaderTouchGestures();
       // HBK-AUDIT-122: sync lyrics cue position before flushing so backgrounding
       // in lyrics mode persists the current playback position, not a stale scroll.
       _syncAndFlushPosition();
@@ -4641,6 +4694,9 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
       // 重建对象，只有重启 app 才靠 autofocus 抢回。对齐视频页 [_reclaimVideoFocusIfOwned]
       // 的 resumed 回收范式，把焦点收回正文（门控见 helper，绝不抢对话框 / 查词焦点）。
       _focusOwnership.reclaim(FocusReclaimCause.appResumed);
+      if (_readerBrightnessIsAuto) {
+        unawaited(_refreshReaderAutoSystemBrightness());
+      }
       // BUG-892 / BUG-1052: 后台那段间隔靠「时钟停着」丢弃，而不是靠回前台重锚一个
       // 墙钟基准——后者会连同重锚前那段**真实前台阅读时长**一起抹掉。start() 只重锚
       // tick 起点并开新段；不存在第二个可被重置的时钟。用户手动暂停 / 面板仍开着时
@@ -4973,7 +5029,11 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
                           // [_coveredByLyricsOverlay] 统一停 Ticker（判据只在那里写一次）。
                           _coveredByLyricsOverlay(
                             'body',
-                            Positioned.fill(child: _buildBody()),
+                            Positioned.fill(
+                              child: _buildReaderPageSelectiveGestureHost(
+                                _buildBody(),
+                              ),
+                            ),
                           ),
                           if (_pageCurlEnabled)
                             _coveredByLyricsOverlay(
@@ -5035,6 +5095,10 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
                           // 底部状态行 / 悬浮态收起后的屏底细进度线：排在词典弹层 /
                           // 底栏之前，让它们盖在其上。
                           _coveredByLyricsOverlay(
+                            'touch_trackpad',
+                            _buildReaderBottomTrackpadStrip(),
+                          ),
+                          _coveredByLyricsOverlay(
                             'progress_edge',
                             _buildProgressEdgeLine(),
                           ),
@@ -5082,6 +5146,10 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
                           _coveredByLyricsOverlay(
                             'bottom_chrome',
                             _buildBottomChrome(),
+                          ),
+                          _coveredByLyricsOverlay(
+                            'touch_osd',
+                            _buildReaderTouchOsdOverlay(),
                           ),
                           // 在线书缺图提示（悬浮胶囊，不占正文位置）。
                           if (_onlineMissingImages
@@ -5984,7 +6052,10 @@ $liveConfigJs
   /// remains: keep the cursor on the popup surface, follow it to the new top, and
   /// re-measure its ring.
   @override
-  void onDictionaryStackChanged() => _caret.onDictionaryStackChanged();
+  void onDictionaryStackChanged() {
+    if (isDictionaryShown) _cancelReaderTouchGestures();
+    _caret.onDictionaryStackChanged();
+  }
 
   /// Hand the char-level cursor to the freshly rendered top popup when in cursor
   /// mode. Pure-touch users (surface == none) are unaffected. The controller

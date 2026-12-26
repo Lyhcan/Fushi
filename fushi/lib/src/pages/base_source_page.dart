@@ -109,6 +109,12 @@ abstract class BaseSourcePageState<T extends BaseSourcePage>
   void setPopupBodyCursorStaticLayer(bool active) =>
       _popup.bodyStaticLayer.cursorOverlayChanged(active);
 
+  /// Holds/releases the body WebView static hardware layer while a reader touch
+  /// gesture OSD is visible over an idle body (part extensions call this too,
+  /// so it stays non-`@protected`, matching [notifyPopupBodyWebViewChanged]).
+  void setPopupBodyGestureOsdStaticLayer(bool active) =>
+      _popup.bodyStaticLayer.gestureOsdChanged(active);
+
   @override
   void initState() {
     super.initState();

@@ -2830,6 +2830,7 @@ updateLive: function(patch) {
             // 挤压态栏收起：这一击只管唤栏（不查词）。点击翻页区域模板（indZkg2A0I）
             // 先认领两侧，中间照旧唤栏。
             if (!shiftKey && !_tapGateChrome) {
+              if (_handleReaderTouchCollapsedTap(args)) return;
               if (_turnPageByTapZone(args, 0)) return;
               _toggleChrome();
               // Tap handed OS focus to the WebView; reclaim it so ESC still

@@ -830,15 +830,20 @@ class AudiobookPlayerController extends ChangeNotifier {
   // ── 音量 ─────────────────────────────────────────────────────────────────
   double get volume => _player.volume;
 
-  Future<void> setVolume(double v) async {
+  Future<void> setVolume(
+    double v, {
+    bool persist = true,
+    bool forcePersist = false,
+  }) async {
     final double clamped = v.clamp(0.0, 2.0);
     final double prev = _player.volume;
     await _player.setVolume(clamped);
     notifyListeners();
-    if ((clamped - prev).abs() < 0.001) return;
-    final Future<void> Function(double)? persist = onVolumePersist;
-    if (persist != null) {
-      unawaited(persist(clamped));
+    if (!persist) return;
+    if (!forcePersist && (clamped - prev).abs() < 0.001) return;
+    final Future<void> Function(double)? persistCb = onVolumePersist;
+    if (persistCb != null) {
+      unawaited(persistCb(clamped));
     }
   }
 
@@ -2541,12 +2546,17 @@ class AudiobookPlayerController extends ChangeNotifier {
   /// 设置播放速度（例如 0.75 / 1.0 / 1.25 / 1.5）。
   /// 新值落 [onSpeedPersist]；相同值（容差 0.001）跳过写库但仍 setSpeed
   /// 一次以处理 just_audio 内部偶发丢速场景。
-  Future<void> setSpeed(double speed) async {
+  Future<void> setSpeed(
+    double speed, {
+    bool persist = true,
+    bool forcePersist = false,
+  }) async {
     final double prev = _player.speed;
     _cancelPageStopTimer();
     await _player.setSpeed(speed);
     notifyListeners();
-    if ((speed - prev).abs() < 0.001) return;
+    if (!persist) return;
+    if (!forcePersist && (speed - prev).abs() < 0.001) return;
     _queueSpeedPersist(speed);
   }
 

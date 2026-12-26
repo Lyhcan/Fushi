@@ -1523,6 +1523,9 @@ extension _ReaderChrome on _ReaderFushiPageState {
     // indZkg2A0I：点击翻页区域模板认领两侧（或上下）三分之一；中间三分之一与
     // 关闭模板时落到下面原来的工具栏分支。查词弹窗在场时上面已经 return，
     // 所以「点空白关弹窗」永远先于翻页。
+    if (_handleReaderTouchBlankTap(args, sizeIndex: sizeIndex)) {
+      return;
+    }
     if (args.length >= sizeIndex + 2 &&
         _turnPageByTapZone(args, 0, sizeIndex: sizeIndex)) {
       return;
@@ -1777,28 +1780,32 @@ extension _ReaderChrome on _ReaderFushiPageState {
         child: ExcludeFocus(
           child: FocusScope(
             node: _chromeFocusScope,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                ReaderChromeScaler(
-                  scale: _readerChromeScale,
-                  baseHeight: _ReaderFushiPageState._readerChromeBaseHeight,
-                  child: bar,
-                ),
-                // 竖屏读数行并进这块遮罩的最底部（居中），底栏的背景因此一路盖到
-                // 屏底——它自带背景与系统底 inset 带，故与下面那条 inset 垫片
-                // 二选一，不会叠两层。
-                if (_statusFooterInBottomBar)
-                  _buildStatusFooterRow(centered: true)
-                else
-                  ColoredBox(
-                    color: _chromeSurfaceColor(),
-                    child: SizedBox(
-                      height: _separatePlaybackStatus ? 0 : _stableBottomInset,
-                      width: double.infinity,
-                    ),
+            child: ReaderTouchChromeRegion(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  ReaderChromeScaler(
+                    scale: _readerChromeScale,
+                    baseHeight: _ReaderFushiPageState._readerChromeBaseHeight,
+                    child: bar,
                   ),
-              ],
+                  // 竖屏读数行并进这块遮罩的最底部（居中），底栏的背景因此一路盖到
+                  // 屏底——它自带背景与系统底 inset 带，故与下面那条 inset 垫片
+                  // 二选一，不会叠两层。
+                  if (_statusFooterInBottomBar)
+                    _buildStatusFooterRow(centered: true)
+                  else
+                    ColoredBox(
+                      color: _chromeSurfaceColor(),
+                      child: SizedBox(
+                        height: _separatePlaybackStatus
+                            ? 0
+                            : _stableBottomInset,
+                        width: double.infinity,
+                      ),
+                    ),
+                ],
+              ),
             ),
           ),
         ),
@@ -3483,31 +3490,33 @@ extension _ReaderChrome on _ReaderFushiPageState {
       // 焦点排除在 ReaderDesktopHeader 内部（纯指针面，TODO-700 不变式）；底栏的
       // ExcludeFocus 外壳仍唯一在 _wrapBottomChromeBar（守卫 reader_focus_chrome_excluded）。
       child: RepaintBoundary(
-        child: ReaderDesktopHeader(
-          key: const ValueKey<String>('fushi_desktop_header'),
-          title: layout.showsTitle ? (_book?.title ?? '') : '',
-          // 章名跟着书名这颗槽位开关一起开合（同一个标题槽），歌词模式下没有「当前
-          // 章」可言（文档换成了歌词）——那时只留书名。
-          chapter: layout.showsTitle && !_lyricsMode
-              ? _currentChapterLabel()
-              : '',
-          textColor: fg,
-          backgroundColor: _chromeSurfaceColor(),
-          // 左 / 右两组按钮来自布局的 topLeft / topRight 槽（用户可在设置里拖动）；
-          // pinned = 窄窗紧凑形态仍保留的按钮，其余收进 ⋮ 溢出菜单。
-          leading: <ReaderHeaderAction>[
-            ..._readerControlActionsIn(ReaderControlSlot.topLeft),
-            if (_modeTogglePromoted)
-              _readerControlAction(ReaderControlItem.modeToggle),
-          ],
-          // 跳转记录的 ↶ / ↷ 排在右侧动作区最前（钉住，窄窗不收进 ⋮）。
-          trailing: <ReaderHeaderAction>[
-            ..._jumpHistoryHeaderActions(),
-            ..._readerControlActionsIn(ReaderControlSlot.topRight),
-          ],
-          // 布局的「更多」槽（2026-10 精简：中频按钮）恒在 ⋮ 菜单；「跳转记录」是
-          // 布局里的一颗按钮（[ReaderControlItem.jumpHistory]），不再另外追加。
-          overflowActions: _overflowControlActions(),
+        child: ReaderTouchChromeRegion(
+          child: ReaderDesktopHeader(
+            key: const ValueKey<String>('fushi_desktop_header'),
+            title: layout.showsTitle ? (_book?.title ?? '') : '',
+            // 章名跟着书名这颗槽位开关一起开合（同一个标题槽），歌词模式下没有「当前
+            // 章」可言（文档换成了歌词）——那时只留书名。
+            chapter: layout.showsTitle && !_lyricsMode
+                ? _currentChapterLabel()
+                : '',
+            textColor: fg,
+            backgroundColor: _chromeSurfaceColor(),
+            // 左 / 右两组按钮来自布局的 topLeft / topRight 槽（用户可在设置里拖动）；
+            // pinned = 窄窗紧凑形态仍保留的按钮，其余收进 ⋮ 溢出菜单。
+            leading: <ReaderHeaderAction>[
+              ..._readerControlActionsIn(ReaderControlSlot.topLeft),
+              if (_modeTogglePromoted)
+                _readerControlAction(ReaderControlItem.modeToggle),
+            ],
+            // 跳转记录的 ↶ / ↷ 排在右侧动作区最前（钉住，窄窗不收进 ⋮）。
+            trailing: <ReaderHeaderAction>[
+              ..._jumpHistoryHeaderActions(),
+              ..._readerControlActionsIn(ReaderControlSlot.topRight),
+            ],
+            // 布局的「更多」槽（2026-10 精简：中频按钮）恒在 ⋮ 菜单；「跳转记录」是
+            // 布局里的一颗按钮（[ReaderControlItem.jumpHistory]），不再另外追加。
+            overflowActions: _overflowControlActions(),
+          ),
         ),
       ),
     );
@@ -3544,33 +3553,35 @@ extension _ReaderChrome on _ReaderFushiPageState {
         child: FushiChromeReveal(
           visible: _bottomBarShouldPaint,
           from: AxisDirection.up,
-          child: FushiFloatingTopBar(
-            excludeFocus: true,
-            // 标题压在正文上：Apple 也垫底（反馈 -JpWlEuH5N）。
-            titleBacking: true,
-            leading: leading,
-            title: layout.showsTitle ? (_book?.title ?? '') : '',
-            // 章名跟着书名这颗槽位开关一起开合；歌词模式下没有「当前章」可言。
-            subtitle: layout.showsTitle && !_lyricsMode
-                ? _currentChapterLabel()
-                : '',
-            titleTooltip: t.section_navigation,
-            onTitleTap: () =>
-                unawaited(_showAppearanceSheet(initialSubPage: 'location')),
-            // 跳转记录的 ↶ / ↷ 单独成组排在最前（优先级最高，最后才收进 ⋯）。
-            actions: <List<FushiToolbarItem>>[
-              if (_jumpHistoryToolbarItems()
-                  case final List<FushiToolbarItem> jump when jump.isNotEmpty)
-                jump,
-              ..._groupedToolbarItems(
-                _renderableControlsIn(ReaderControlSlot.topRight),
-              ),
-            ],
-            overflow: <FushiToolbarItem>[
-              for (final ReaderHeaderAction a in _overflowControlActions())
-                _toolbarItem(a),
-            ],
-            colors: _floatingToolbarColors(),
+          child: ReaderTouchChromeRegion(
+            child: FushiFloatingTopBar(
+              excludeFocus: true,
+              // 标题压在正文上：Apple 也垫底（反馈 -JpWlEuH5N）。
+              titleBacking: true,
+              leading: leading,
+              title: layout.showsTitle ? (_book?.title ?? '') : '',
+              // 章名跟着书名这颗槽位开关一起开合；歌词模式下没有「当前章」可言。
+              subtitle: layout.showsTitle && !_lyricsMode
+                  ? _currentChapterLabel()
+                  : '',
+              titleTooltip: t.section_navigation,
+              onTitleTap: () =>
+                  unawaited(_showAppearanceSheet(initialSubPage: 'location')),
+              // 跳转记录的 ↶ / ↷ 单独成组排在最前（优先级最高，最后才收进 ⋯）。
+              actions: <List<FushiToolbarItem>>[
+                if (_jumpHistoryToolbarItems()
+                    case final List<FushiToolbarItem> jump when jump.isNotEmpty)
+                  jump,
+                ..._groupedToolbarItems(
+                  _renderableControlsIn(ReaderControlSlot.topRight),
+                ),
+              ],
+              overflow: <FushiToolbarItem>[
+                for (final ReaderHeaderAction a in _overflowControlActions())
+                  _toolbarItem(a),
+              ],
+              colors: _floatingToolbarColors(),
+            ),
           ),
         ),
       ),
@@ -3669,7 +3680,7 @@ extension _ReaderChrome on _ReaderFushiPageState {
                   constraints: const BoxConstraints(
                     maxWidth: kReaderFloatingBottomMaxWidth,
                   ),
-                  child: body,
+                  child: ReaderTouchChromeRegion(child: body),
                 ),
               ),
             ),
@@ -4105,7 +4116,7 @@ extension _ReaderChrome on _ReaderFushiPageState {
           // macOS engine 把整窗写进 FlutterMutatorView 的 _hitTestIgnoreRegion，
           // 于是整块 WebView 收不到任何鼠标事件（点击/划词/翻页全死）。包一层让
           // 它自成一张紧致 bounds 的图层，忽略区只剩 pill 自己那一小块。
-          child: RepaintBoundary(child: pill),
+          child: RepaintBoundary(child: ReaderTouchChromeRegion(child: pill)),
         ),
       ),
     );

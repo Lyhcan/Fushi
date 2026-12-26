@@ -171,6 +171,7 @@ extension _ReaderPageCurl on _ReaderFushiPageState {
     final Offset position = Offset(arg(1) * size.width, arg(2) * size.height);
     switch (phase) {
       case 'start':
+        _cancelReaderTouchGestures();
         _focusOwnership.reclaim(FocusReclaimCause.gesture);
         // 上一次手势的 end / cancel 丢了：不让它继续占着会话。
         _pageCurlDrag?.cancel();

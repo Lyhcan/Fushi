@@ -48,6 +48,7 @@ class PopupBodyStaticLayerGate {
 
   bool _popupOpen = false;
   bool _cursorOverlayActive = false;
+  bool _gestureOsdActive = false;
   Object? _layeredViewId;
 
   /// 弹窗（含搜索期占位）此刻是否在屏上。
@@ -55,6 +56,9 @@ class PopupBodyStaticLayerGate {
 
   /// Whether the virtual cursor overlay is currently visible over a static body.
   bool get cursorOverlayActive => _cursorOverlayActive;
+
+  /// Whether a continuous reader touch gesture OSD is currently visible over a static body.
+  bool get gestureOsdActive => _gestureOsdActive;
 
   /// 当前被开了层的正文 viewId（null = 没有开层的正文）。
   Object? get layeredViewId => _layeredViewId;
@@ -74,6 +78,15 @@ class PopupBodyStaticLayerGate {
     _sync();
   }
 
+  /// Toggles the static hardware layer lease held while a reader touch gesture
+  /// OSD is visible over an idle body WebView. Always released when the OSD
+  /// hides, on cancel, chapter change, lyrics entry, app background, or dispose.
+  void gestureOsdChanged(bool active) {
+    if (active == _gestureOsdActive) return;
+    _gestureOsdActive = active;
+    _sync();
+  }
+
   /// 正文 WebView 新建 / 重建 / 换了一个：弹窗开着时把层挪到新的正文上。
   void bodyChanged() => _sync();
 
@@ -81,6 +94,7 @@ class PopupBodyStaticLayerGate {
   void dispose() {
     _popupOpen = false;
     _cursorOverlayActive = false;
+    _gestureOsdActive = false;
     _sync();
     resolveBody = null;
   }
@@ -88,7 +102,8 @@ class PopupBodyStaticLayerGate {
   void _sync() {
     final WebViewStaticLayerSetter? setter = _setter;
     if (setter == null) return;
-    final Object? target = (_popupOpen || _cursorOverlayActive)
+    final Object? target =
+        (_popupOpen || _cursorOverlayActive || _gestureOsdActive)
         ? resolveBody?.call()
         : null;
     final Object? previous = _layeredViewId;

@@ -1364,6 +1364,115 @@ void main() {
       );
     });
   });
+
+  group('Phase R2 progress geometry & floating hit-test', () {
+    testWidgets(
+      'ReaderStatusProgressTrack and ReaderProgressEdgeLine fills have height > 0',
+      (WidgetTester tester) async {
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: Scaffold(
+              body: Column(
+                children: <Widget>[
+                  ReaderStatusProgressTrack(
+                    ratio: 0.5,
+                    color: Colors.blue,
+                    width: 60,
+                    height: 4,
+                  ),
+                  ReaderProgressEdgeLine(ratio: 0.5, color: Colors.blue),
+                ],
+              ),
+            ),
+          ),
+        );
+
+        final Finder trackFill = find.descendant(
+          of: find.descendant(
+            of: find.byType(ReaderStatusProgressTrack),
+            matching: find.byType(FractionallySizedBox),
+          ),
+          matching: find.byType(DecoratedBox),
+        );
+        expect(tester.getSize(trackFill).height, greaterThan(0));
+        expect(tester.getSize(trackFill).height, closeTo(4, 0.1));
+
+        final Finder edgeFill = find.descendant(
+          of: find.descendant(
+            of: find.byType(ReaderProgressEdgeLine),
+            matching: find.byType(FractionallySizedBox),
+          ),
+          matching: find.byType(ColoredBox),
+        );
+        expect(tester.getSize(edgeFill).height, greaterThan(0));
+        expect(
+          tester.getSize(edgeFill).height,
+          closeTo(kReaderProgressEdgeLineHeight, 0.1),
+        );
+      },
+    );
+
+    testWidgets(
+      'floating footer only absorbs taps on the pill, leaving space left of pill open',
+      (WidgetTester tester) async {
+        int pillTaps = 0;
+        int underTaps = 0;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Stack(
+                children: <Widget>[
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    height: kReaderStatusFooterHeight,
+                    child: GestureDetector(
+                      key: const ValueKey<String>('under_trackpad'),
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => underTaps++,
+                      child: const SizedBox.expand(),
+                    ),
+                  ),
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    child: ReaderStatusFooter(
+                      sessionTotals: () =>
+                          (durationMs: 3000, chars: 120, active: true),
+                      currentChars: 61,
+                      totalChars: 1000,
+                      showTimer: true,
+                      showProgress: true,
+                      showChars: false,
+                      showSpeed: false,
+                      textColor: Colors.black,
+                      backgroundColor: Colors.white,
+                      floating: true,
+                      onTap: () => pillTaps++,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+
+        final Finder pill = find.byKey(
+          const ValueKey<String>('fushi_status_footer_pill'),
+        );
+        final Rect pillRect = tester.getRect(pill);
+        await tester.tapAt(pillRect.center);
+        expect(pillTaps, 1);
+        expect(underTaps, 0);
+
+        await tester.tapAt(Offset(24, pillRect.center.dy));
+        expect(pillTaps, 1);
+        expect(underTaps, 1);
+      },
+    );
+  });
 }
 
 String _slice(String src, String start, String end) {
