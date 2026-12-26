@@ -219,6 +219,68 @@ enum GamepadCursorColorPreset {
   }
 }
 
+/// Wire selection for the virtual cursor color: either one of the 8 curated
+/// [GamepadCursorColorPreset] values (including dynamic `theme`) or a custom
+/// opaque `#RRGGBB` color persisted in the same `gamepad_cursor_color` key.
+class GamepadCursorColorSelection {
+  const GamepadCursorColorSelection.preset(GamepadCursorColorPreset this.preset)
+    : customColor = null;
+
+  const GamepadCursorColorSelection._custom(Color this.customColor)
+    : preset = null;
+
+  factory GamepadCursorColorSelection.custom(Color color) =>
+      GamepadCursorColorSelection._custom(
+        Color(0xFF000000 | (color.toARGB32() & 0x00FFFFFF)),
+      );
+
+  static const GamepadCursorColorSelection defaultSelection =
+      GamepadCursorColorSelection.preset(GamepadCursorDefaults.color);
+
+  static final RegExp _strictHexPattern = RegExp(r'^#([0-9a-fA-F]{6})$');
+
+  final GamepadCursorColorPreset? preset;
+  final Color? customColor;
+
+  bool get isCustom => customColor != null;
+
+  String get wireValue {
+    final GamepadCursorColorPreset? p = preset;
+    if (p != null) return p.wireValue;
+    final int rgb = customColor!.toARGB32() & 0x00FFFFFF;
+    return '#${rgb.toRadixString(16).padLeft(6, '0').toUpperCase()}';
+  }
+
+  static GamepadCursorColorSelection resolve(Object? raw) {
+    if (raw is String) {
+      final String trimmed = raw.trim();
+      final String lower = trimmed.toLowerCase();
+      for (final GamepadCursorColorPreset preset
+          in GamepadCursorColorPreset.values) {
+        if (preset.wireValue == lower || preset.name == lower) {
+          return GamepadCursorColorSelection.preset(preset);
+        }
+      }
+      final RegExpMatch? match = _strictHexPattern.firstMatch(trimmed);
+      if (match != null) {
+        final int rgb = int.parse(match.group(1)!, radix: 16);
+        return GamepadCursorColorSelection._custom(Color(0xFF000000 | rgb));
+      }
+    }
+    return defaultSelection;
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GamepadCursorColorSelection &&
+          preset == other.preset &&
+          customColor == other.customColor;
+
+  @override
+  int get hashCode => Object.hash(preset, customColor);
+}
+
 /// Contrast outline thickness multiplier for the virtual cursor.
 enum GamepadCursorOutline {
   thin('thin', 0.65),
@@ -317,6 +379,7 @@ ResolvedGamepadCursorVisuals resolveGamepadCursorVisuals({
   required GamepadCursorOutline outline,
   required bool clickAnimation,
   Color? themePrimary,
+  Color? customColor,
 }) {
   final double scale = clampGamepadCursorSizeScale(sizeScale);
   final double baseDp = style == GamepadCursorStyleKind.pointer
@@ -328,7 +391,7 @@ ResolvedGamepadCursorVisuals resolveGamepadCursorVisuals({
   );
   final double resolvedOpacity = clampGamepadCursorOpacity(opacity);
 
-  if (colorPreset == GamepadCursorColorPreset.white) {
+  if (customColor == null && colorPreset == GamepadCursorColorPreset.white) {
     return ResolvedGamepadCursorVisuals(
       style: style,
       boxSizeDp: boxSizeDp,
@@ -345,16 +408,28 @@ ResolvedGamepadCursorVisuals resolveGamepadCursorVisuals({
     );
   }
 
-  final Color fg = colorPreset == GamepadCursorColorPreset.theme
-      ? (themePrimary ?? const Color(0xFF38BDF8))
-      : colorPreset.fixedColor!;
-  final bool darkForeground = fg.computeLuminance() < 0.35;
-  final Color pressedColor =
-      Color.lerp(fg, const Color(0xFFFFFFFF), darkForeground ? 0.38 : 0.35) ??
-      fg;
+  final Color fg = customColor != null
+      ? Color(0xFF000000 | (customColor.toARGB32() & 0x00FFFFFF))
+      : (colorPreset == GamepadCursorColorPreset.theme
+            ? (themePrimary ?? const Color(0xFF38BDF8))
+            : colorPreset.fixedColor!);
+  final double lum = fg.computeLuminance();
+  final bool darkForeground = lum < 0.35;
+  final bool veryLightForeground = lum > 0.85;
+  final Color pressedColor = veryLightForeground
+      ? (Color.lerp(fg, const Color(0xFFBAE6FD), 0.55) ??
+            const Color(0xFFE0F2FE))
+      : (Color.lerp(
+              fg,
+              const Color(0xFFFFFFFF),
+              darkForeground ? 0.38 : 0.35,
+            ) ??
+            fg);
   final Color pressedFill = darkForeground
       ? const Color(0x52FFFFFF)
-      : fg.withValues(alpha: 0.30);
+      : (veryLightForeground
+            ? const Color(0x4438BDF8)
+            : fg.withValues(alpha: 0.30));
 
   return ResolvedGamepadCursorVisuals(
     style: style,

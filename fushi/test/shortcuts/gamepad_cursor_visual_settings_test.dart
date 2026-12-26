@@ -91,10 +91,88 @@ void main() {
     expect(darkTheme.outlineColor.computeLuminance(), greaterThan(0.8));
   });
 
+  test(
+    'GamepadCursorColorSelection resolves presets, hex, and rejects invalid',
+    () {
+      expect(
+        GamepadCursorColorSelection.resolve('cyan'),
+        const GamepadCursorColorSelection.preset(GamepadCursorColorPreset.cyan),
+      );
+      expect(
+        GamepadCursorColorSelection.resolve('THEME'),
+        const GamepadCursorColorSelection.preset(
+          GamepadCursorColorPreset.theme,
+        ),
+      );
+      final GamepadCursorColorSelection custom =
+          GamepadCursorColorSelection.resolve('  #ff6b00  ');
+      expect(custom.isCustom, isTrue);
+      expect(custom.preset, isNull);
+      expect(custom.customColor, const Color(0xFFFF6B00));
+      expect(custom.wireValue, '#FF6B00');
+
+      expect(
+        GamepadCursorColorSelection.resolve('#12'),
+        GamepadCursorColorSelection.defaultSelection,
+      );
+      expect(
+        GamepadCursorColorSelection.resolve('not-a-color'),
+        GamepadCursorColorSelection.defaultSelection,
+      );
+      expect(
+        GamepadCursorColorSelection.resolve(null),
+        GamepadCursorColorSelection.defaultSelection,
+      );
+    },
+  );
+
+  test(
+    'auto-contrast handles extreme dark, mid, and near-white custom colors',
+    () {
+      final ResolvedGamepadCursorVisuals veryDark = resolveGamepadCursorVisuals(
+        style: GamepadCursorStyleKind.ring,
+        sizeScale: 1.0,
+        colorPreset: GamepadCursorColorPreset.white,
+        customColor: const Color(0xFF0A0A0A),
+        opacity: 1.0,
+        outline: GamepadCursorOutline.normal,
+        clickAnimation: true,
+      );
+      expect(veryDark.color, const Color(0xFF0A0A0A));
+      expect(veryDark.outlineColor.computeLuminance(), greaterThan(0.8));
+
+      final ResolvedGamepadCursorVisuals orange = resolveGamepadCursorVisuals(
+        style: GamepadCursorStyleKind.dot,
+        sizeScale: 1.0,
+        colorPreset: GamepadCursorColorPreset.white,
+        customColor: const Color(0xFFFF6B00),
+        opacity: 1.0,
+        outline: GamepadCursorOutline.normal,
+        clickAnimation: true,
+      );
+      expect(orange.color, const Color(0xFFFF6B00));
+      expect(orange.outlineColor.computeLuminance(), greaterThan(0.0));
+
+      final ResolvedGamepadCursorVisuals nearWhite =
+          resolveGamepadCursorVisuals(
+            style: GamepadCursorStyleKind.ring,
+            sizeScale: 1.0,
+            colorPreset: GamepadCursorColorPreset.white,
+            customColor: const Color(0xFFFAFAFA),
+            opacity: 1.0,
+            outline: GamepadCursorOutline.normal,
+            clickAnimation: true,
+          );
+      expect(nearWhite.color, const Color(0xFFFAFAFA));
+      expect(nearWhite.pressedColor, isNot(equals(const Color(0xFFFFFFFF))));
+      expect(nearWhite.pressedFill, const Color(0x4438BDF8));
+    },
+  );
+
   testWidgets('live preview and color swatch row render and handle selection', (
     WidgetTester tester,
   ) async {
-    GamepadCursorColorPreset? picked;
+    GamepadCursorColorSelection? picked;
     await tester.pumpWidget(
       TranslationProvider(
         child: MaterialApp(
@@ -115,8 +193,8 @@ void main() {
                   GamepadCursorColorRow(
                     title: 'Cursor color',
                     subtitle: 'Outline adjusts automatically.',
-                    selected: GamepadCursorColorPreset.white,
-                    onSelected: (GamepadCursorColorPreset p) => picked = p,
+                    selected: GamepadCursorColorSelection.defaultSelection,
+                    onSelected: (GamepadCursorColorSelection p) => picked = p,
                   ),
                 ],
               ),
@@ -135,6 +213,21 @@ void main() {
     await tester.tap(
       find.byKey(const ValueKey<String>('gamepad-cursor-color-cyan')),
     );
-    expect(picked, GamepadCursorColorPreset.cyan);
+    expect(
+      picked,
+      const GamepadCursorColorSelection.preset(GamepadCursorColorPreset.cyan),
+    );
+
+    await tester.tap(
+      find.byKey(const ValueKey<String>('gamepad-cursor-color-custom')),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '#FF4081');
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey<String>('fushi-color-picker-done')),
+    );
+    await tester.pumpAndSettle();
+    expect(picked, GamepadCursorColorSelection.custom(const Color(0xFFFF4081)));
   });
 }

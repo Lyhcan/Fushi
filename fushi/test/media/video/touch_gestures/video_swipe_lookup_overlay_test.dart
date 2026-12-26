@@ -765,6 +765,25 @@ void main() {
       expect(peekFinder, findsNothing);
     },
   );
+
+  test('resolveVideoSwipeLookupHighlightColor honors customColorArgb', () {
+    const ColorScheme scheme = ColorScheme.dark(primary: Color(0xFF38BDF8));
+    expect(
+      resolveVideoSwipeLookupHighlightColor(
+        VideoSwipeLookupHighlightColor.amber,
+        scheme,
+        customColorArgb: 0x12FF6B00,
+      ),
+      const Color(0xFFFF6B00),
+    );
+    expect(
+      resolveVideoSwipeLookupHighlightColor(
+        VideoSwipeLookupHighlightColor.accent,
+        scheme,
+      ),
+      const Color(0xFF38BDF8),
+    );
+  });
 }
 
 class _NoOpSession implements VideoTouchContinuousSession {

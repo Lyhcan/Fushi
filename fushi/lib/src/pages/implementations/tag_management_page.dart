@@ -16,6 +16,7 @@ import 'package:fushi/src/shortcuts/input_binding.dart' show GamepadButton;
 import 'package:fushi/i18n/strings.g.dart';
 import 'package:fushi/src/utils/adaptive/adaptive_platform.dart';
 import 'package:fushi/src/utils/adaptive/adaptive_widgets.dart';
+import 'package:fushi/src/utils/components/fushi_color_preset_picker.dart';
 import 'package:fushi/src/utils/components/fushi_design_tokens.dart';
 import 'package:fushi/src/utils/components/fushi_destructive_confirm_dialog.dart';
 import 'package:fushi/src/utils/components/fushi_material_components.dart';
@@ -916,19 +917,44 @@ class TagEditDialogState extends State<TagEditDialog> {
             SizedBox(height: tokens.spacing.gap + 4),
             Text(t.tag_color, style: tokens.type.sectionLabel),
             SizedBox(height: tokens.spacing.gap),
-            Wrap(
+            FushiColorPresetPicker(
+              presets: <FushiColorPresetOption>[
+                for (final int color in kTagPresetColors)
+                  FushiColorPresetOption(
+                    id: color.toRadixString(16),
+                    label: formatFushiHexRgb(Color(color)),
+                    color: Color(color),
+                  ),
+              ],
+              selectedPresetId: kTagPresetColors.contains(_selectedColor)
+                  ? _selectedColor.toRadixString(16)
+                  : null,
+              activeColor: Color(_selectedColor),
+              customButtonKey: const ValueKey<String>('tag-edit-color-custom'),
+              swatchSize: 40,
               spacing: tokens.spacing.gap,
               runSpacing: tokens.spacing.gap,
-              children: kTagPresetColors.map((color) {
-                final isSelected = _selectedColor == color;
-                return FushiColorSwatch(
-                  color: Color(color),
-                  size: 40,
-                  shape: FushiColorSwatchShape.dot,
-                  selected: isSelected,
-                  onTap: () => setState(() => _selectedColor = color),
-                );
-              }).toList(),
+              dialogTitle: t.tag_color,
+              dialogPreviewBuilder: (BuildContext _, Color draftColor) =>
+                  Center(
+                    child: ValueListenableBuilder<TextEditingValue>(
+                      valueListenable: _nameController,
+                      builder: (BuildContext _, TextEditingValue value, _) =>
+                          FushiTagToggleChip(
+                            label: value.text.trim().isEmpty
+                                ? t.tag_name_hint
+                                : value.text.trim(),
+                            color: draftColor,
+                            state: TagCheckState.all,
+                          ),
+                    ),
+                  ),
+              onPresetSelected: (String id) =>
+                  setState(() => _selectedColor = int.parse(id, radix: 16)),
+              onCustomColorSelected: (Color color) => setState(
+                () => _selectedColor =
+                    0xFF000000 | (color.toARGB32() & 0x00FFFFFF),
+              ),
             ),
           ],
         ),

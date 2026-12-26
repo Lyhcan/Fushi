@@ -229,6 +229,7 @@ class VideoPortraitCurrentCue extends StatelessWidget {
           accentColor = resolveVideoSwipeLookupHighlightColor(
             swipeState.color,
             theme.colorScheme,
+            customColorArgb: swipeState.customColorArgb,
           );
           swipeSpec = VideoSwipeLookupHighlightSpec(
             start: start,

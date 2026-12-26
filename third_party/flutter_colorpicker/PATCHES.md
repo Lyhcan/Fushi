@@ -22,3 +22,20 @@ the actual video color dialog. Upstream `test/utils_test.dart` covers conversion
 
 Remove this fork and the workspace path override when an upstream release uses
 the same design packages as Fushi and passes these regression tests.
+
+## ColorPickerSlider continuous drag inside scrollables
+
+`ColorPickerArea` and `ColorPickerHueRing` use `RawGestureDetector` with
+`_AlwaysWinPanGestureRecognizer` so dragging wins the gesture arena immediately
+over ancestor `SingleChildScrollView`s. `ColorPickerSlider` still used a plain
+`GestureDetector(onPanDown, onPanUpdate)`, causing taps (`onPanDown`) to jump
+to the touched hue while continuous drags stalled behind `kPanSlop` or lost the
+arena to parent scrollables (observed on Galaxy S25+ in landscape/portrait
+dialogs).
+
+- Guard `trackWidth <= 0` in `ColorPickerSlider.slideEvent` and reuse
+  `progress` for `TrackType.alpha`.
+- Replace `ColorPickerSlider`'s `GestureDetector` with `RawGestureDetector`
+  using `HitTestBehavior.opaque` and `_AlwaysWinPanGestureRecognizer`
+  (`onDown`, `onStart`, `onUpdate`), matching `ColorPickerArea` and
+  `ColorPickerHueRing`.

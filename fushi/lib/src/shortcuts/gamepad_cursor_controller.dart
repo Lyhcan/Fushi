@@ -66,6 +66,7 @@ class GamepadCursorConfig {
     this.style = GamepadCursorDefaults.style,
     this.sizeScale = GamepadCursorDefaults.sizeScale,
     this.colorPreset = GamepadCursorDefaults.color,
+    this.customColor,
     this.opacity = GamepadCursorDefaults.opacity,
     this.outline = GamepadCursorDefaults.outline,
     this.clickAnimation = GamepadCursorDefaults.clickAnimation,
@@ -83,7 +84,15 @@ class GamepadCursorConfig {
   final GamepadCursorStyleKind style;
   final double sizeScale;
   final GamepadCursorColorPreset colorPreset;
+  final Color? customColor;
   final double opacity;
+
+  GamepadCursorColorSelection get colorSelection {
+    final Color? custom = customColor;
+    if (custom != null) return GamepadCursorColorSelection.custom(custom);
+    return GamepadCursorColorSelection.preset(colorPreset);
+  }
+
   final GamepadCursorOutline outline;
   final bool clickAnimation;
 
@@ -103,6 +112,7 @@ class GamepadCursorConfig {
           style == other.style &&
           sizeScale == other.sizeScale &&
           colorPreset == other.colorPreset &&
+          customColor == other.customColor &&
           opacity == other.opacity &&
           outline == other.outline &&
           clickAnimation == other.clickAnimation;
@@ -121,6 +131,7 @@ class GamepadCursorConfig {
     style,
     sizeScale,
     colorPreset,
+    customColor,
     opacity,
     outline,
     clickAnimation,
@@ -368,6 +379,7 @@ class GamepadCursorController extends ChangeNotifier
       style: _config.style,
       sizeScale: _config.sizeScale,
       colorPreset: _config.colorPreset,
+      customColor: _config.customColor,
       opacity: _config.opacity,
       outline: _config.outline,
       clickAnimation: _config.clickAnimation,

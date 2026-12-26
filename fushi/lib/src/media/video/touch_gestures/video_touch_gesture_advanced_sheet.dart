@@ -8,6 +8,7 @@ import 'package:fushi/src/media/video/touch_gestures/video_touch_gestures.dart';
 import 'package:fushi/src/media/video/video_horizontal_seek_gesture.dart';
 import 'package:fushi/src/media/video/video_swipe_lookup_overlay_state.dart';
 import 'package:fushi/src/utils/adaptive/adaptive_widgets.dart';
+import 'package:fushi/src/utils/components/fushi_color_preset_picker.dart';
 import 'package:fushi/src/utils/components/fushi_inline_notice.dart';
 import 'package:fushi/src/utils/components/fushi_m3e_overlays.dart';
 import 'package:fushi/src/utils/components/glass/fushi_glass_buttons.dart';
@@ -921,8 +922,8 @@ class _VideoTouchGestureAdvancedDialogState
     final double cancelThreshold = _draft.swipeLookupCancelThresholdDpParam;
     final VideoSwipeLookupHighlightStyle style =
         _draft.swipeLookupHighlightStyleParam;
-    final VideoSwipeLookupHighlightColor colorToken =
-        _draft.swipeLookupHighlightColorParam;
+    final VideoSwipeLookupHighlightColorSpec colorSpec =
+        _draft.swipeLookupHighlightColorSpecParam;
     final bool showPeekBadge = _draft.swipeLookupShowPeekOffsetBadgeParam;
     final bool showEdgeIndicator = _draft.swipeLookupShowEdgeIndicatorParam;
     final bool showCancelPill = _draft.swipeLookupShowCancelPillParam;
@@ -930,13 +931,17 @@ class _VideoTouchGestureAdvancedDialogState
     final bool hapticEdge = _draft.swipeLookupHapticOnEdgeAndCancelParam;
 
     final Color resolvedColor = resolveVideoSwipeLookupHighlightColor(
-      colorToken,
+      colorSpec.preset ?? VideoSwipeLookupHighlightColor.amber,
       cs,
+      customColorArgb: colorSpec.customArgb,
     );
+    final String colorLabel = colorSpec.isCustom
+        ? '${t.video_touch_param_swipe_highlight_color} · ${t.color_picker_custom} (${colorSpec.wire})'
+        : t.video_touch_param_swipe_highlight_color;
 
     return <Widget>[
       const SizedBox(height: 14),
-      _SwipeLookupHighlightPreview(style: style, color: resolvedColor),
+      VideoSwipeLookupHighlightPreview(style: style, color: resolvedColor),
       const SizedBox(height: 14),
       Text(t.video_touch_param_swipe_highlight_style, style: sectionLabel),
       const SizedBox(height: 6),
@@ -958,23 +963,34 @@ class _VideoTouchGestureAdvancedDialogState
         },
       ),
       const SizedBox(height: 12),
-      Text(t.video_touch_param_swipe_highlight_color, style: sectionLabel),
+      Text(colorLabel, style: sectionLabel),
       const SizedBox(height: 8),
-      Wrap(
-        spacing: 10,
-        runSpacing: 8,
-        children: <Widget>[
+      FushiColorPresetPicker(
+        presets: <FushiColorPresetOption>[
           for (final VideoSwipeLookupHighlightColor c
               in VideoSwipeLookupHighlightColor.values)
-            _SwipeLookupColorSwatch(
+            FushiColorPresetOption(
               key: ValueKey<String>('touch-swipe-color-${c.wire}'),
-              color: resolveVideoSwipeLookupHighlightColor(c, cs),
+              id: c.wire,
               label: videoSwipeLookupHighlightColorLabel(c),
-              selected: c == colorToken,
-              onTap: () =>
-                  _updateParam(VideoTouchParamKeys.highlightColor, c.wire),
+              color: resolveVideoSwipeLookupHighlightColor(c, cs),
             ),
         ],
+        selectedPresetId: colorSpec.preset?.wire,
+        activeColor: resolvedColor,
+        customButtonKey: const ValueKey<String>('touch-swipe-color-custom'),
+        dialogTitle: t.video_touch_param_swipe_highlight_color,
+        dialogPreviewBuilder: (BuildContext _, Color draftColor) =>
+            VideoSwipeLookupHighlightPreview(style: style, color: draftColor),
+        swatchSize: 36,
+        spacing: 10,
+        runSpacing: 8,
+        onPresetSelected: (String id) =>
+            _updateParam(VideoTouchParamKeys.highlightColor, id),
+        onCustomColorSelected: (Color color) => _updateParam(
+          VideoTouchParamKeys.highlightColor,
+          formatFushiHexRgb(color),
+        ),
       ),
       const SizedBox(height: 14),
       Row(
@@ -1255,66 +1271,11 @@ class _VideoTouchGestureAdvancedDialogState
   }
 }
 
-class _SwipeLookupColorSwatch extends StatelessWidget {
-  const _SwipeLookupColorSwatch({
+/// Live preview box showing how a swipe-to-lookup highlight style/color renders
+/// around a word with descenders (`g`, `p`) so clipping regressions are visible.
+class VideoSwipeLookupHighlightPreview extends StatelessWidget {
+  const VideoSwipeLookupHighlightPreview({
     super.key,
-    required this.color,
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final Color color;
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final ColorScheme cs = Theme.of(context).colorScheme;
-    final Color checkColor = color.computeLuminance() > 0.5
-        ? const Color(0xFF121212)
-        : const Color(0xFFFFFFFF);
-    return Semantics(
-      button: true,
-      selected: selected,
-      label: label,
-      child: Tooltip(
-        message: label,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: onTap,
-          child: SizedBox(
-            width: 36,
-            height: 36,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: color,
-                border: Border.all(
-                  color: selected ? cs.onSurface : cs.outlineVariant,
-                  width: selected ? 2.5 : 1.0,
-                ),
-              ),
-              child: selected
-                  ? Center(
-                      child: FushiIcon(
-                        FushiIcons.check,
-                        size: 18,
-                        color: checkColor,
-                      ),
-                    )
-                  : null,
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _SwipeLookupHighlightPreview extends StatelessWidget {
-  const _SwipeLookupHighlightPreview({
     required this.style,
     required this.color,
   });
@@ -1326,56 +1287,56 @@ class _SwipeLookupHighlightPreview extends StatelessWidget {
   Widget build(BuildContext context) {
     final ColorScheme cs = Theme.of(context).colorScheme;
     final bool isTextColor = style == VideoSwipeLookupHighlightStyle.textColor;
-    return DecoratedBox(
-      key: const ValueKey<String>('touch-swipe-highlight-preview'),
-      decoration: BoxDecoration(
-        color: const Color(0xFF181A20),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.6)),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
-        child: Center(
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              const Text(
-                "Don't ",
-                style: TextStyle(
-                  color: Color(0xFFFFFFFF),
-                  fontSize: 18,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-              CustomPaint(
-                painter: _SwipePreviewWordPainter(
-                  style: style,
-                  color: color,
-                  layer: VideoSwipeLookupPaintLayer.backdrop,
-                ),
-                foregroundPainter: _SwipePreviewWordPainter(
-                  style: style,
-                  color: color,
-                  layer: VideoSwipeLookupPaintLayer.foreground,
-                ),
-                child: Text(
-                  'stop',
-                  style: TextStyle(
-                    color: isTextColor ? color : const Color(0xFFFFFFFF),
-                    fontSize: 18,
-                    fontWeight: isTextColor ? FontWeight.w700 : FontWeight.w500,
+    const TextStyle baseTextStyle = TextStyle(
+      color: Color(0xFFFFFFFF),
+      fontSize: 18,
+      height: 1.35,
+      fontWeight: FontWeight.w500,
+    );
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 60),
+      child: DecoratedBox(
+        key: const ValueKey<String>('touch-swipe-highlight-preview'),
+        decoration: BoxDecoration(
+          color: const Color(0xFF181A20),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.6)),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
+          child: Center(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.center,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  const Text("Don't ", style: baseTextStyle),
+                  CustomPaint(
+                    painter: _SwipePreviewWordPainter(
+                      style: style,
+                      color: color,
+                      layer: VideoSwipeLookupPaintLayer.backdrop,
+                    ),
+                    foregroundPainter: _SwipePreviewWordPainter(
+                      style: style,
+                      color: color,
+                      layer: VideoSwipeLookupPaintLayer.foreground,
+                    ),
+                    child: Text(
+                      'stop',
+                      style: baseTextStyle.copyWith(
+                        color: isTextColor ? color : const Color(0xFFFFFFFF),
+                        fontWeight: isTextColor
+                            ? FontWeight.w700
+                            : FontWeight.w500,
+                      ),
+                    ),
                   ),
-                ),
+                  const Text(' learning', style: baseTextStyle),
+                ],
               ),
-              const Text(
-                ' learning',
-                style: TextStyle(
-                  color: Color(0xFFFFFFFF),
-                  fontSize: 18,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ],
+            ),
           ),
         ),
       ),

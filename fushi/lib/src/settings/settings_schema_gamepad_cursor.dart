@@ -259,23 +259,27 @@ List<SettingsItem> buildGamepadVirtualCursorItems() {
       visible: isEnabled,
       reset: SettingsCustomReset(
         isModified: (SettingsContext c) =>
-            c.appModel.gamepadCursorColor != GamepadCursorDefaults.color,
+            c.appModel.gamepadCursorColor !=
+            GamepadCursorColorSelection.defaultSelection,
         reset: (SettingsContext c) async {
-          await c.appModel.setGamepadCursorColor(GamepadCursorDefaults.color);
+          await c.appModel.setGamepadCursorColor(
+            GamepadCursorColorSelection.defaultSelection,
+          );
           c.refresh();
         },
         currentLabel: (SettingsContext c) =>
-            gamepadCursorColorLabel(c.appModel.gamepadCursorColor),
-        defaultLabel: (SettingsContext c) =>
-            gamepadCursorColorLabel(GamepadCursorDefaults.color),
+            gamepadCursorColorSelectionLabel(c.appModel.gamepadCursorColor),
+        defaultLabel: (SettingsContext c) => gamepadCursorColorSelectionLabel(
+          GamepadCursorColorSelection.defaultSelection,
+        ),
       ),
       cliValue: SettingsCliValue(
         help:
-            'white | theme | cyan | yellow | green | coral | purple | obsidian',
+            'white | theme | cyan | yellow | green | coral | purple | obsidian | #RRGGBB',
         read: (SettingsContext c) => c.appModel.gamepadCursorColor.wireValue,
         write: (SettingsContext c, String raw) async {
           await c.appModel.setGamepadCursorColor(
-            GamepadCursorColorPreset.resolve(raw.trim().toLowerCase()),
+            GamepadCursorColorSelection.resolve(raw),
           );
           c.refresh();
         },
@@ -284,8 +288,9 @@ List<SettingsItem> buildGamepadVirtualCursorItems() {
         title: t.settings_gamepad_cursor_color,
         subtitle: t.settings_gamepad_cursor_color_hint,
         selected: c.appModel.gamepadCursorColor,
-        onSelected: (GamepadCursorColorPreset preset) {
-          c.appModel.setGamepadCursorColor(preset).then((_) => c.refresh());
+        previewConfig: c.appModel.buildGamepadCursorConfig(),
+        onSelected: (GamepadCursorColorSelection selection) {
+          c.appModel.setGamepadCursorColor(selection).then((_) => c.refresh());
         },
       ),
     ),

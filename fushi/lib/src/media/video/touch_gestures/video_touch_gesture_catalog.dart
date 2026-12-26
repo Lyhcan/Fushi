@@ -215,6 +215,69 @@ enum VideoSwipeLookupHighlightColor {
       };
 }
 
+/// Pure-Dart wire representation for Swipe-to-Lookup highlight color: either
+/// one of the 6 curated [VideoSwipeLookupHighlightColor] presets or a custom
+/// opaque `#RRGGBB` color stored in the same `highlightColor` parameter key.
+class VideoSwipeLookupHighlightColorSpec {
+  const VideoSwipeLookupHighlightColorSpec.preset(
+    VideoSwipeLookupHighlightColor this.preset,
+  ) : customArgb = null;
+
+  const VideoSwipeLookupHighlightColorSpec._custom(int this.customArgb)
+    : preset = null;
+
+  factory VideoSwipeLookupHighlightColorSpec.custom(int argb) =>
+      VideoSwipeLookupHighlightColorSpec._custom(
+        0xFF000000 | (argb & 0x00FFFFFF),
+      );
+
+  static const VideoSwipeLookupHighlightColorSpec defaultSpec =
+      VideoSwipeLookupHighlightColorSpec.preset(
+        VideoSwipeLookupHighlightColor.amber,
+      );
+
+  static final RegExp _strictHexPattern = RegExp(r'^#([0-9a-fA-F]{6})$');
+
+  final VideoSwipeLookupHighlightColor? preset;
+  final int? customArgb;
+
+  bool get isCustom => customArgb != null;
+
+  String get wire {
+    final VideoSwipeLookupHighlightColor? p = preset;
+    if (p != null) return p.wire;
+    final int rgb = customArgb! & 0x00FFFFFF;
+    return '#${rgb.toRadixString(16).padLeft(6, '0').toUpperCase()}';
+  }
+
+  static VideoSwipeLookupHighlightColorSpec fromWire(String? wire) {
+    if (wire == null) return defaultSpec;
+    final String trimmed = wire.trim();
+    for (final VideoSwipeLookupHighlightColor p
+        in VideoSwipeLookupHighlightColor.values) {
+      if (trimmed == p.wire) {
+        return VideoSwipeLookupHighlightColorSpec.preset(p);
+      }
+    }
+    final RegExpMatch? match = _strictHexPattern.firstMatch(trimmed);
+    if (match != null) {
+      final int rgb = int.parse(match.group(1)!, radix: 16);
+      return VideoSwipeLookupHighlightColorSpec._custom(0xFF000000 | rgb);
+    }
+    return defaultSpec;
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is VideoSwipeLookupHighlightColorSpec &&
+          preset == other.preset &&
+          customArgb == other.customArgb;
+
+  @override
+  int get hashCode => Object.hash(preset, customArgb);
+}
+
 /// Behavior when pushing past the first/last word of a subtitle cue.
 enum VideoSwipeLookupEdgeNavigationMode {
   peek('peek'),

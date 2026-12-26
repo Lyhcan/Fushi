@@ -1033,8 +1033,10 @@ class ColorPickerSlider extends StatelessWidget {
   final bool fullThumbColor;
 
   void slideEvent(RenderBox getBox, BoxConstraints box, Offset globalPosition) {
+    final double trackWidth = box.maxWidth - 30.0;
+    if (trackWidth <= 0) return;
     double localDx = getBox.globalToLocal(globalPosition).dx - 15.0;
-    double progress = localDx.clamp(0.0, box.maxWidth - 30.0) / (box.maxWidth - 30.0);
+    double progress = localDx.clamp(0.0, trackWidth) / trackWidth;
     switch (trackType) {
       case TrackType.hue:
         // 360 is the same as zero
@@ -1063,7 +1065,7 @@ class ColorPickerSlider extends StatelessWidget {
         onColorChanged(HSVColor.fromColor(hsvColor.toColor().withBlue((progress * 0xff).round())));
         break;
       case TrackType.alpha:
-        onColorChanged(hsvColor.withAlpha(localDx.clamp(0.0, box.maxWidth - 30.0) / (box.maxWidth - 30.0)));
+        onColorChanged(hsvColor.withAlpha(progress));
         break;
     }
   }
@@ -1142,12 +1144,35 @@ class ColorPickerSlider extends StatelessWidget {
             id: _SliderLayout.gestureContainer,
             child: LayoutBuilder(
               builder: (BuildContext context, BoxConstraints box) {
-                RenderBox? getBox = context.findRenderObject() as RenderBox?;
-                return GestureDetector(
-                  onPanDown: (DragDownDetails details) =>
-                      getBox != null ? slideEvent(getBox, box, details.globalPosition) : null,
-                  onPanUpdate: (DragUpdateDetails details) =>
-                      getBox != null ? slideEvent(getBox, box, details.globalPosition) : null,
+                void handle(Offset globalPosition) {
+                  final RenderBox? getBox =
+                      context.findRenderObject() as RenderBox?;
+                  if (getBox != null) {
+                    slideEvent(getBox, box, globalPosition);
+                  }
+                }
+
+                return RawGestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  gestures: <Type, GestureRecognizerFactory>{
+                    _AlwaysWinPanGestureRecognizer:
+                        GestureRecognizerFactoryWithHandlers<
+                            _AlwaysWinPanGestureRecognizer>(
+                          () => _AlwaysWinPanGestureRecognizer(),
+                          (_AlwaysWinPanGestureRecognizer instance) {
+                            instance
+                              ..onDown = (DragDownDetails details) {
+                                handle(details.globalPosition);
+                              }
+                              ..onStart = (DragStartDetails details) {
+                                handle(details.globalPosition);
+                              }
+                              ..onUpdate = (DragUpdateDetails details) {
+                                handle(details.globalPosition);
+                              };
+                          },
+                        ),
+                  },
                 );
               },
             ),

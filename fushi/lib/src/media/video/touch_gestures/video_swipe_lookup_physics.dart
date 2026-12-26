@@ -19,6 +19,7 @@ class VideoSwipeLookupSettings {
     this.cancelThresholdDp = 56.0,
     this.highlightStyle = VideoSwipeLookupHighlightStyle.pill,
     this.highlightColor = VideoSwipeLookupHighlightColor.amber,
+    this.highlightCustomColorArgb,
     this.showPeekOffsetBadge = true,
     this.showEdgeIndicator = true,
     this.showCancelPill = true,
@@ -45,6 +46,10 @@ class VideoSwipeLookupSettings {
     final Object? hapticEdgeRaw =
         params[VideoTouchParamKeys.hapticOnEdgeAndCancel];
 
+    final VideoSwipeLookupHighlightColorSpec colorSpec =
+        VideoSwipeLookupHighlightColorSpec.fromWire(
+          colorRaw is String ? colorRaw : null,
+        );
     return VideoSwipeLookupSettings(
       autoPauseOnStart: autoPauseRaw is bool ? autoPauseRaw : true,
       startMode: VideoSwipeLookupStartMode.fromWire(
@@ -70,9 +75,8 @@ class VideoSwipeLookupSettings {
       highlightStyle: VideoSwipeLookupHighlightStyle.fromWire(
         styleRaw is String ? styleRaw : null,
       ),
-      highlightColor: VideoSwipeLookupHighlightColor.fromWire(
-        colorRaw is String ? colorRaw : null,
-      ),
+      highlightColor: colorSpec.preset ?? VideoSwipeLookupHighlightColor.amber,
+      highlightCustomColorArgb: colorSpec.customArgb,
       showPeekOffsetBadge: showPeekRaw is bool ? showPeekRaw : true,
       showEdgeIndicator: showEdgeRaw is bool ? showEdgeRaw : true,
       showCancelPill: showCancelRaw is bool ? showCancelRaw : true,
@@ -92,6 +96,7 @@ class VideoSwipeLookupSettings {
   final double cancelThresholdDp;
   final VideoSwipeLookupHighlightStyle highlightStyle;
   final VideoSwipeLookupHighlightColor highlightColor;
+  final int? highlightCustomColorArgb;
   final bool showPeekOffsetBadge;
   final bool showEdgeIndicator;
   final bool showCancelPill;

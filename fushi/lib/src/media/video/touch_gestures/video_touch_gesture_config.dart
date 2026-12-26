@@ -409,6 +409,14 @@ class VideoTouchGesture {
     return VideoSwipeLookupHighlightColor.fromWire(raw is String ? raw : null);
   }
 
+  /// Visual highlight color spec (curated preset or custom `#RRGGBB`).
+  VideoSwipeLookupHighlightColorSpec get swipeLookupHighlightColorSpecParam {
+    final Object? raw = params[VideoTouchParamKeys.highlightColor];
+    return VideoSwipeLookupHighlightColorSpec.fromWire(
+      raw is String ? raw : null,
+    );
+  }
+
   /// Whether the peek offset badge (`-1` / `+1`) is shown during edge peek.
   bool get swipeLookupShowPeekOffsetBadgeParam {
     final Object? raw = params[VideoTouchParamKeys.showPeekOffsetBadge];

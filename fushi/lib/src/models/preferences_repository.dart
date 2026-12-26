@@ -1474,15 +1474,15 @@ class PreferencesRepository extends ChangeNotifier
     notifyListeners();
   }
 
-  GamepadCursorColorPreset get gamepadCursorColor =>
-      GamepadCursorColorPreset.resolve(
+  GamepadCursorColorSelection get gamepadCursorColor =>
+      GamepadCursorColorSelection.resolve(
         getPref(
           kGamepadCursorColorPrefKey,
           defaultValue: GamepadCursorDefaults.color.wireValue,
         ),
       );
 
-  Future<void> setGamepadCursorColor(GamepadCursorColorPreset value) async {
+  Future<void> setGamepadCursorColor(GamepadCursorColorSelection value) async {
     await setPref(kGamepadCursorColorPrefKey, value.wireValue);
     notifyListeners();
   }

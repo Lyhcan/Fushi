@@ -8,7 +8,10 @@ import 'package:fushi/src/shortcuts/gamepad_cursor_overlay.dart';
 import 'package:fushi/src/shortcuts/gamepad_cursor_settings.dart';
 import 'package:fushi/src/utils/adaptive/adaptive_platform.dart'
     show isCupertinoPlatform;
-import 'package:fushi/src/utils/components/fushi_material_components.dart';
+import 'package:fushi/src/utils/components/fushi_color_preset_picker.dart';
+import 'package:fushi/src/utils/components/glass/fushi_expressive_controls.dart'
+    show FushiButtonSize;
+import 'package:fushi/src/utils/components/glass/fushi_glass_buttons.dart';
 import 'package:fushi/src/utils/components/glass/fushi_glass_scope.dart'
     show fushiGlassFill;
 import 'package:fushi/src/utils/components/glass/fushi_icon.dart';
@@ -68,6 +71,7 @@ class _GamepadCursorLivePreviewCardState
       style: widget.config.style,
       sizeScale: widget.config.sizeScale,
       colorPreset: widget.config.colorPreset,
+      customColor: widget.config.customColor,
       opacity: widget.config.opacity,
       outline: widget.config.outline,
       clickAnimation: widget.config.clickAnimation,
@@ -154,41 +158,11 @@ class _GamepadCursorLivePreviewCardState
             _releaseTimer?.cancel();
             _pressed.value = false;
           },
-          child: Semantics(
-            button: true,
-            label: widget.testClickLabel,
-            child: cupertino
-                ? CupertinoButton(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 6,
-                    ),
-                    minimumSize: const Size(0, 32),
-                    onPressed: _triggerTapPreview,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        FushiIcon(FushiIcons.touch, size: 15),
-                        const SizedBox(width: 4),
-                        Text(
-                          widget.testClickLabel,
-                          style: const TextStyle(fontSize: 13),
-                        ),
-                      ],
-                    ),
-                  )
-                : OutlinedButton.icon(
-                    onPressed: _triggerTapPreview,
-                    icon: FushiIcon(FushiIcons.touch, size: 15),
-                    label: Text(widget.testClickLabel),
-                    style: OutlinedButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 6,
-                      ),
-                    ),
-                  ),
+          child: FushiOutlinedButton.icon(
+            onPressed: _triggerTapPreview,
+            icon: const FushiIcon(FushiIcons.touch, size: 15),
+            label: Text(widget.testClickLabel),
+            size: FushiButtonSize.s,
           ),
         ),
       ],
@@ -332,7 +306,15 @@ String gamepadCursorColorLabel(GamepadCursorColorPreset preset) =>
         t.settings_gamepad_cursor_color_obsidian,
     };
 
-/// Adaptive color swatch row for the 8 high-contrast cursor color presets.
+/// Returns the localized display label for a [GamepadCursorColorSelection].
+String gamepadCursorColorSelectionLabel(
+  GamepadCursorColorSelection selection,
+) => selection.isCustom
+    ? '${t.color_picker_custom} (${selection.wireValue})'
+    : gamepadCursorColorLabel(selection.preset!);
+
+/// Adaptive color swatch row for the 8 high-contrast cursor color presets plus
+/// a free HSV/Hex custom color picker.
 class GamepadCursorColorRow extends StatelessWidget {
   const GamepadCursorColorRow({
     super.key,
@@ -340,94 +322,114 @@ class GamepadCursorColorRow extends StatelessWidget {
     required this.subtitle,
     required this.selected,
     required this.onSelected,
+    this.previewConfig,
   });
 
   final String title;
   final String subtitle;
-  final GamepadCursorColorPreset selected;
-  final ValueChanged<GamepadCursorColorPreset> onSelected;
+  final GamepadCursorColorSelection selected;
+  final ValueChanged<GamepadCursorColorSelection> onSelected;
+  final GamepadCursorConfig? previewConfig;
+
+  static final ValueNotifier<bool> _staticUnpressed = ValueNotifier<bool>(
+    false,
+  );
 
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final ColorScheme cs = theme.colorScheme;
+    final Color activeColor =
+        selected.customColor ??
+        (selected.preset == GamepadCursorColorPreset.theme
+            ? cs.primary
+            : selected.preset!.fixedColor!);
+    final GamepadCursorConfig baseConfig =
+        previewConfig ?? const GamepadCursorConfig();
+
     return AdaptiveSettingsRow(
       title: title,
-      subtitle: '$subtitle · ${gamepadCursorColorLabel(selected)}',
+      subtitle: '$subtitle · ${gamepadCursorColorSelectionLabel(selected)}',
       icon: FushiIcons.outlineColor,
       showIcon: true,
       controlBelow: true,
       trailing: Padding(
         padding: const EdgeInsets.only(top: 10),
-        child: Wrap(
-          spacing: 10,
-          runSpacing: 10,
-          children: <Widget>[
+        child: FushiColorPresetPicker(
+          presets: <FushiColorPresetOption>[
             for (final GamepadCursorColorPreset preset
                 in GamepadCursorColorPreset.values)
-              _ColorPresetSwatchButton(
-                preset: preset,
-                displayColor: preset == GamepadCursorColorPreset.theme
+              FushiColorPresetOption(
+                key: ValueKey<String>(
+                  'gamepad-cursor-color-${preset.wireValue}',
+                ),
+                id: preset.wireValue,
+                label: gamepadCursorColorLabel(preset),
+                color: preset == GamepadCursorColorPreset.theme
                     ? cs.primary
                     : preset.fixedColor!,
-                selected: preset == selected,
-                onTap: () => onSelected(preset),
               ),
           ],
-        ),
-      ),
-    );
-  }
-}
-
-class _ColorPresetSwatchButton extends StatelessWidget {
-  const _ColorPresetSwatchButton({
-    required this.preset,
-    required this.displayColor,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final GamepadCursorColorPreset preset;
-  final Color displayColor;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final ColorScheme cs = Theme.of(context).colorScheme;
-    final String label = gamepadCursorColorLabel(preset);
-    return Tooltip(
-      message: label,
-      child: Semantics(
-        button: true,
-        selected: selected,
-        label: label,
-        child: Material(
-          type: MaterialType.transparency,
-          child: InkWell(
-            key: ValueKey<String>('gamepad-cursor-color-${preset.wireValue}'),
-            onTap: onTap,
-            customBorder: const CircleBorder(),
-            child: Container(
-              width: 34,
-              height: 34,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: selected ? cs.primary : Colors.transparent,
-                  width: 2.2,
+          selectedPresetId: selected.preset?.wireValue,
+          activeColor: activeColor,
+          customButtonKey: const ValueKey<String>(
+            'gamepad-cursor-color-custom',
+          ),
+          dialogTitle: title,
+          swatchSize: 28,
+          spacing: 10,
+          runSpacing: 10,
+          dialogPreviewBuilder: (BuildContext _, Color draftColor) {
+            final ResolvedGamepadCursorVisuals draftVisuals =
+                resolveGamepadCursorVisuals(
+                  style: baseConfig.style,
+                  sizeScale: baseConfig.sizeScale.clamp(0.60, 1.35),
+                  colorPreset: baseConfig.colorPreset,
+                  customColor: draftColor,
+                  opacity: baseConfig.opacity,
+                  outline: baseConfig.outline,
+                  clickAnimation: baseConfig.clickAnimation,
+                  themePrimary: cs.primary,
+                );
+            return ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: SizedBox(
+                height: 80,
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    Expanded(
+                      child: _PreviewHalfSurface(
+                        label: t.color_picker_preview_light,
+                        background: const Color(0xFFFAF8F3),
+                        lineColor: const Color(0x221F2937),
+                        labelColor: const Color(0xAA1F2937),
+                        visuals: draftVisuals,
+                        pressedListenable: _staticUnpressed,
+                      ),
+                    ),
+                    Expanded(
+                      child: _PreviewHalfSurface(
+                        label: t.color_picker_preview_dark,
+                        background: const Color(0xFF0A0A0D),
+                        lineColor: const Color(0x22FFFFFF),
+                        labelColor: const Color(0xAAFFFFFF),
+                        visuals: draftVisuals,
+                        pressedListenable: _staticUnpressed,
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              child: FushiColorSwatch(
-                color: displayColor,
-                size: 26,
-                shape: FushiColorSwatchShape.dot,
-                borderColor: cs.outlineVariant,
-              ),
+            );
+          },
+          onPresetSelected: (String id) => onSelected(
+            GamepadCursorColorSelection.preset(
+              GamepadCursorColorPreset.resolve(id),
             ),
           ),
+          onCustomColorSelected: (Color color) =>
+              onSelected(GamepadCursorColorSelection.custom(color)),
         ),
       ),
     );

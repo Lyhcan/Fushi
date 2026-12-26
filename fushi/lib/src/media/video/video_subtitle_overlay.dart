@@ -5381,6 +5381,7 @@ extension _VideoSubtitleSwipeLookup on _VideoSubtitleOverlayState {
     final Color accentColor = resolveVideoSwipeLookupHighlightColor(
       state.color,
       Theme.of(context).colorScheme,
+      customColorArgb: state.customColorArgb,
     );
     final List<Widget> children = <Widget>[];
 
@@ -5517,6 +5518,7 @@ class _SwipeLookupCuePainter extends CustomPainter {
     final Color color = resolveVideoSwipeLookupHighlightColor(
       state.color,
       scheme,
+      customColorArgb: state.customColorArgb,
     );
     final List<Rect> lineRects = groupSwipeLookupRectsByLine(<Rect>[
       for (final ({Rect rect, String char, TextStyle style}) g in glyphs)

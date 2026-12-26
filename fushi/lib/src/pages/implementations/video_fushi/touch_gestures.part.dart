@@ -1108,6 +1108,7 @@ class _SwipeToLookupContinuousSession implements VideoTouchContinuousSession {
       tokenCount: _tokens.length,
       style: settings.highlightStyle,
       color: settings.highlightColor,
+      customColorArgb: settings.highlightCustomColorArgb,
       isCancelling: isCancelling,
       cancelProgress: cancelProgress,
       edgeDirection: edgeDirection,

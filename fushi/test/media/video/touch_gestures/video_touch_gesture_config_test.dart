@@ -671,5 +671,76 @@ void main() {
         expect(decoded.swipeLookupShowCancelPillParam, isFalse);
       },
     );
+
+    test(
+      'Swipe-to-Lookup custom #RRGGBB highlightColor survives JSON round-trip, mirroring, and rejects invalid values',
+      () {
+        expect(
+          VideoSwipeLookupHighlightColorSpec.fromWire('cyan'),
+          const VideoSwipeLookupHighlightColorSpec.preset(
+            VideoSwipeLookupHighlightColor.cyan,
+          ),
+        );
+        final VideoSwipeLookupHighlightColorSpec custom =
+            VideoSwipeLookupHighlightColorSpec.fromWire('  #ff6b00  ');
+        expect(custom.isCustom, isTrue);
+        expect(custom.preset, isNull);
+        expect(custom.customArgb, 0xFFFF6B00);
+        expect(custom.wire, '#FF6B00');
+        expect(
+          VideoSwipeLookupHighlightColorSpec.fromWire('#12'),
+          VideoSwipeLookupHighlightColorSpec.defaultSpec,
+        );
+        expect(
+          VideoSwipeLookupHighlightColorSpec.fromWire('unknown'),
+          VideoSwipeLookupHighlightColorSpec.defaultSpec,
+        );
+
+        final VideoTouchGestureConfig config = VideoTouchGestureConfig(
+          activeProfileId: 'p1',
+          profiles: <VideoTouchGestureProfile>[
+            VideoTouchGestureProfile(
+              id: 'p1',
+              name: 'P1',
+              landscape: <VideoTouchGesture>[
+                VideoTouchGesture(
+                  id: 'swipe_custom_hex',
+                  trigger: VideoTouchTrigger.swipeRight,
+                  action: VideoTouchAction.swipeToLookup,
+                  area: VideoTouchGestureArea.freeRect(
+                    NormalizedRect.clamped(
+                      left: 0.1,
+                      top: 0.6,
+                      right: 0.9,
+                      bottom: 0.95,
+                    ),
+                  ),
+                  params: const <String, Object?>{
+                    VideoTouchParamKeys.highlightColor: '#FF6B00',
+                  },
+                ),
+              ],
+            ),
+          ],
+        );
+
+        final VideoTouchGesture decoded = VideoTouchGestureConfig.decode(
+          config.encode(),
+        ).profiles.single.landscape.single;
+        expect(decoded.swipeLookupHighlightColorSpecParam, custom);
+        expect(decoded.swipeLookupHighlightColorSpecParam.wire, '#FF6B00');
+
+        final VideoTouchGesture mirrored = config
+            .duplicateProfileMirroredHorizontally(
+              'p1',
+              newId: 'p1_mirror',
+              newName: 'P1 Mirror',
+            )
+            .profileById('p1_mirror')!
+            .landscape
+            .single;
+        expect(mirrored.swipeLookupHighlightColorSpecParam.wire, '#FF6B00');
+      },
+    );
   });
 }

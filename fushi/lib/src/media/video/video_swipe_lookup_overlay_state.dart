@@ -33,6 +33,7 @@ class VideoSwipeLookupOverlayState {
     required this.tokenCount,
     required this.style,
     required this.color,
+    this.customColorArgb,
     this.isCancelling = false,
     this.cancelProgress = 0.0,
     this.edgeDirection = 0,
@@ -52,6 +53,7 @@ class VideoSwipeLookupOverlayState {
   final int tokenCount;
   final VideoSwipeLookupHighlightStyle style;
   final VideoSwipeLookupHighlightColor color;
+  final int? customColorArgb;
   final bool isCancelling;
   final double cancelProgress;
 
@@ -87,6 +89,7 @@ class VideoSwipeLookupOverlayState {
       other.tokenCount == tokenCount &&
       other.style == style &&
       other.color == color &&
+      other.customColorArgb == customColorArgb &&
       other.isCancelling == isCancelling &&
       other.cancelProgress == cancelProgress &&
       other.edgeDirection == edgeDirection &&
@@ -107,6 +110,7 @@ class VideoSwipeLookupOverlayState {
     tokenCount,
     style,
     color,
+    customColorArgb,
     isCancelling,
     cancelProgress,
     edgeDirection,
@@ -149,18 +153,25 @@ class VideoSwipeLookupHighlightSpec {
   int get hashCode => Object.hash(start, count, style, color, dimmed);
 }
 
-/// Maps a curated [VideoSwipeLookupHighlightColor] token to a high-contrast color.
+/// Maps a curated [VideoSwipeLookupHighlightColor] token (or optional custom
+/// opaque RGB [customColorArgb]) to a high-contrast color.
 Color resolveVideoSwipeLookupHighlightColor(
   VideoSwipeLookupHighlightColor token,
-  ColorScheme scheme,
-) => switch (token) {
-  VideoSwipeLookupHighlightColor.amber => const Color(0xFFFFB300),
-  VideoSwipeLookupHighlightColor.accent => scheme.primary,
-  VideoSwipeLookupHighlightColor.cyan => const Color(0xFF00D4FF),
-  VideoSwipeLookupHighlightColor.lime => const Color(0xFF7CFF5B),
-  VideoSwipeLookupHighlightColor.magenta => const Color(0xFFFF4D9D),
-  VideoSwipeLookupHighlightColor.white => const Color(0xFFFFFFFF),
-};
+  ColorScheme scheme, {
+  int? customColorArgb,
+}) {
+  if (customColorArgb != null) {
+    return Color(0xFF000000 | (customColorArgb & 0xFFFFFF));
+  }
+  return switch (token) {
+    VideoSwipeLookupHighlightColor.amber => const Color(0xFFFFB300),
+    VideoSwipeLookupHighlightColor.accent => scheme.primary,
+    VideoSwipeLookupHighlightColor.cyan => const Color(0xFF00D4FF),
+    VideoSwipeLookupHighlightColor.lime => const Color(0xFF7CFF5B),
+    VideoSwipeLookupHighlightColor.magenta => const Color(0xFFFF4D9D),
+    VideoSwipeLookupHighlightColor.white => const Color(0xFFFFFFFF),
+  };
+}
 
 /// Groups per-character rectangles into contiguous visual line bands so
 /// multi-line wrapped words render cleanly without internal seams.

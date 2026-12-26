@@ -14562,9 +14562,9 @@ class AppModel
     syncGamepadCursorConfig();
   }
 
-  GamepadCursorColorPreset get gamepadCursorColor =>
+  GamepadCursorColorSelection get gamepadCursorColor =>
       prefsRepo.gamepadCursorColor;
-  Future<void> setGamepadCursorColor(GamepadCursorColorPreset value) async {
+  Future<void> setGamepadCursorColor(GamepadCursorColorSelection value) async {
     await prefsRepo.setGamepadCursorColor(value);
     syncGamepadCursorConfig();
   }
@@ -14600,7 +14600,8 @@ class AppModel
     hoverLookup: gamepadCursorHoverLookup,
     style: gamepadCursorStyle,
     sizeScale: gamepadCursorSize,
-    colorPreset: gamepadCursorColor,
+    colorPreset: gamepadCursorColor.preset ?? GamepadCursorDefaults.color,
+    customColor: gamepadCursorColor.customColor,
     opacity: gamepadCursorOpacity,
     outline: gamepadCursorOutline,
     clickAnimation: gamepadCursorClickAnimation,

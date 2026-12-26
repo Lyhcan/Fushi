@@ -25,6 +25,7 @@ import 'package:fushi/src/utils/components/glass/fushi_icon.dart';
 import 'package:fushi/src/utils/fushi_icons.dart';
 import 'package:fushi/i18n/strings.g.dart';
 import 'package:fushi/src/utils/adaptive/adaptive_platform.dart';
+import 'package:fushi/src/utils/components/fushi_color_preset_picker.dart';
 import 'package:fushi/src/utils/components/fushi_design_tokens.dart';
 import 'package:fushi/src/utils/components/fushi_material_components.dart';
 import 'package:fushi/src/utils/components/fushi_motion_tokens.dart';
@@ -1008,10 +1009,31 @@ class _MangaReaderSettingsSheetState extends State<MangaReaderSettingsSheet>
                 ),
               ),
             const SizedBox(height: 12),
-            MangaPanelColorSwatches(
-              colors: d.choices,
-              selected: current,
-              onChanged: (String hex) => _submitColor(d.key, hex),
+            FushiColorPresetPicker(
+              presets: <FushiColorPresetOption>[
+                for (final String hex in d.choices)
+                  if (MangaPanelColorSwatches.parse(hex) case final Color c)
+                    FushiColorPresetOption(
+                      id: hex.toUpperCase(),
+                      label: hex.toUpperCase(),
+                      color: c,
+                    ),
+              ],
+              selectedPresetId:
+                  d.choices.any((String hex) => hex.toUpperCase() == current)
+                  ? current
+                  : null,
+              activeColor: swatch ?? const Color(0xFFFFB300),
+              customButtonKey: const ValueKey<String>(
+                'manga_filter_color_custom',
+              ),
+              swatchSize: 32,
+              spacing: 10,
+              runSpacing: 10,
+              dialogTitle: d.title,
+              onPresetSelected: (String hex) => _submitColor(d.key, hex),
+              onCustomColorSelected: (Color color) =>
+                  _submitColor(d.key, formatFushiHexRgb(color)),
             ),
             const SizedBox(height: 12),
             Focus(
