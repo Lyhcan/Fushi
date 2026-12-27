@@ -9,6 +9,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:fushi_audio/fushi_audio.dart';
+import 'package:fushi_engine/media/video/subtitle/subtitle_line_normalizer.dart';
 
 import 'package:fushi/src/media/video/url_stream_video.dart';
 import 'package:fushi/src/webview/untrusted_page_urls.dart';
@@ -425,18 +426,22 @@ WebVideoTrack? parseWebVideoTrackPayload(
     if (item is! Map) continue;
     final int? s = _asInt(item['s']);
     final int? e = _asInt(item['e']);
-    final String text = (item['t'] ?? '').toString().trim();
-    if (s == null || e == null || text.isEmpty) continue;
+    final NormalizedSubtitleLines normalized = normalizeSubtitleLines(
+      (item['t'] ?? '').toString(),
+      mode: SubtitleNewlineMode.preserveAllBreaks,
+    );
+    if (s == null || e == null || normalized.plainText.isEmpty) continue;
     cues.add(
       AudioCue()
         ..bookKey = bookUid
         ..chapterHref = key
         ..sentenceIndex = cues.length
         ..textFragmentId = ''
-        ..text = text
+        ..text = normalized.plainText
         ..startMs = s
         ..endMs = e < s ? s : e
-        ..audioFileIndex = 0,
+        ..audioFileIndex = 0
+        ..markup = subtitleMarkupForLineBreaks(normalized),
     );
   }
   return WebVideoTrack(

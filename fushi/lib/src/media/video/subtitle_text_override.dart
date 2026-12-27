@@ -8,6 +8,7 @@ library;
 
 import 'package:fushi_audio/fushi_audio.dart';
 import 'package:fushi_core/fushi_core.dart';
+import 'package:fushi_engine/media/video/subtitle/subtitle_line_normalizer.dart';
 
 export 'package:fushi_engine/media/video/subtitle_text_override_keys.dart';
 
@@ -45,8 +46,19 @@ class SubtitleTextOverrides {
       _edited[(startMs, originalText)];
 }
 
+/// Returns the raw edited text (preserving `\n`) if an override exists for
+/// [cue], otherwise falls back to [cue.text] — used to populate the edit
+/// dialog without losing intentional line breaks.
+String editableSubtitleTextForCue(
+  AudioCue cue,
+  SubtitleTextOverrides overrides,
+) => overrides.editedTextFor(cue.startMs, cue.sourceText) ?? cue.text;
+
 /// 把 [overrides] 套到一条 cue 上。幂等：已是改后副本的 cue 按它的原文重新判定，
 /// 覆盖被删（还原）时换回原 cue。没有任何变化时返回 [cue] 本身。
+///
+/// [overrides] 里保留含 `\n` 的原始编辑文本（供重开编辑框时还原换行），只在产出的
+/// [AudioCue] 上规范化为 `plainText` + `lineBreakGraphemes`。
 AudioCue applySubtitleTextOverride(
   AudioCue cue,
   SubtitleTextOverrides overrides,
@@ -57,8 +69,27 @@ AudioCue applySubtitleTextOverride(
     unedited.text,
   );
   if (edited == null || edited == unedited.text) return unedited;
-  if (!identical(unedited, cue) && cue.text == edited) return cue;
-  return _editedCopy(unedited, edited);
+  final NormalizedSubtitleLines normalized = normalizeSubtitleLines(
+    edited,
+    mode: SubtitleNewlineMode.preserveAllBreaks,
+  );
+  if (!identical(unedited, cue) &&
+      cue.text == normalized.plainText &&
+      _intListsEqual(
+        cue.markup?.lineBreakGraphemes ?? const <int>[],
+        normalized.lineBreakGraphemes,
+      )) {
+    return cue;
+  }
+  return _editedCopy(unedited, normalized);
+}
+
+bool _intListsEqual(List<int> a, List<int> b) {
+  if (a.length != b.length) return false;
+  for (int i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
 }
 
 /// 把 [overrides] 套到整份 cue 列表上；一条都没变时返回 [cues] 本身（调用方据此
@@ -77,18 +108,18 @@ List<AudioCue> applySubtitleTextOverrides(
   return out ?? cues;
 }
 
-AudioCue _editedCopy(AudioCue unedited, String edited) {
+AudioCue _editedCopy(AudioCue unedited, NormalizedSubtitleLines normalized) {
   final AudioCue copy = AudioCue()
     ..id = unedited.id
     ..bookKey = unedited.bookKey
     ..chapterHref = unedited.chapterHref
     ..sentenceIndex = unedited.sentenceIndex
     ..textFragmentId = unedited.textFragmentId
-    ..text = edited
+    ..text = normalized.plainText
     ..startMs = unedited.startMs
     ..endMs = unedited.endMs
     ..audioFileIndex = unedited.audioFileIndex
-    ..markup = _markupForEditedText(unedited.markup, edited)
+    ..markup = _markupForEditedText(unedited.markup, normalized)
     // 逐 token 时间是原文 token 的，对改后文本不成立。
     ..tokenTiming = null
     ..uneditedCue = unedited;
@@ -97,12 +128,18 @@ AudioCue _editedCopy(AudioCue unedited, String edited) {
 
 /// 改后文本的 markup：保留整句几何与 cue 级样式（位置 / 锚点 / ASS Style / 淡入淡出
 /// / 旋转 / 缩放 / 运动 / 层 / 裁剪），丢掉按原文 grapheme 下标定位的行内样式区间、
-/// 硬换行下标与矢量绘图——下标对改后文本不再成立。
-SubtitleMarkup? _markupForEditedText(SubtitleMarkup? markup, String edited) {
-  if (markup == null) return null;
+/// 原硬换行下标与矢量绘图——并写入改后文本自身规范化后的 [lineBreakGraphemes]。
+SubtitleMarkup? _markupForEditedText(
+  SubtitleMarkup? markup,
+  NormalizedSubtitleLines normalized,
+) {
+  if (markup == null) {
+    return subtitleMarkupForLineBreaks(normalized);
+  }
   return SubtitleMarkup(
-    plainText: edited,
+    plainText: normalized.plainText,
     spans: const <SubtitleSpan>[],
+    lineBreakGraphemes: normalized.lineBreakGraphemes,
     anchor: markup.anchor,
     posFraction: markup.posFraction,
     cueStyle: markup.cueStyle,

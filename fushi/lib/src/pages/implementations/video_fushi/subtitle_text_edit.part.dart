@@ -67,18 +67,22 @@ extension _VideoSubtitleTextEdit on _VideoFushiPageState {
     if (wasPlaying) await controller.pause();
     if (!context.mounted) return;
     final String original = cue.sourceText;
+    final String initialValue = editableSubtitleTextForCue(
+      cue,
+      controller.cueTextOverrides,
+    );
     final String? edited = await showFushiTextInputDialog(
       context: context,
       title: t.video_subtitle_list_edit,
       message: cue.uneditedCue == null
           ? null
           : t.video_subtitle_list_edit_original(text: original),
-      initialValue: cue.text,
+      initialValue: initialValue,
       icon: FushiIcons.edit,
       maxLines: 4,
     );
     if (!mounted) return;
-    if (edited != null && edited != cue.text) {
+    if (edited != null && edited != initialValue) {
       await _saveCueTextOverride(cue, edited, keys);
     }
     if (wasPlaying && mounted && identical(_controller, controller)) {

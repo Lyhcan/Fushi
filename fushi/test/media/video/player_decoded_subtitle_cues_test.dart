@@ -42,17 +42,48 @@ void main() {
       );
     });
 
-    test('mpv 起止时间直接成为 cue 区间，CRLF 归一', () {
+    test('mpv 起止时间直接成为 cue 区间，CRLF 归一为标准换行契约', () {
       final AudioCue cue = buildPlayerDecodedCue(
         text: 'こんにちは\r\n世界',
         startMs: 1000,
         endMs: 2500,
         positionMs: 1200,
       )!;
-      expect(cue.text, 'こんにちは\n世界');
+      expect(cue.text, 'こんにちは 世界');
+      expect(cue.markup, isNotNull);
+      expect(cue.markup!.lineBreakGraphemes, <int>[5]);
       expect(cue.startMs, 1000);
       expect(cue.endMs, 2500);
       expect(cue.isRenderOnly, isFalse);
+    });
+
+    test('英文多行与连续空行按 SrtParser 契约规范化；单行 markup 为 null', () {
+      final AudioCue en = buildPlayerDecodedCue(
+        text: 'Line 1\nLine 2',
+        startMs: 0,
+        endMs: 1000,
+        positionMs: 0,
+      )!;
+      expect(en.text, 'Line 1 Line 2');
+      expect(en.markup!.lineBreakGraphemes, <int>[6]);
+
+      final AudioCue blanks = buildPlayerDecodedCue(
+        text: 'Line 1\n\nLine 2',
+        startMs: 0,
+        endMs: 1000,
+        positionMs: 0,
+      )!;
+      expect(blanks.text, 'Line 1 Line 2');
+      expect(blanks.markup!.lineBreakGraphemes, <int>[6]);
+
+      final AudioCue single = buildPlayerDecodedCue(
+        text: '  Single line  ',
+        startMs: 0,
+        endMs: 1000,
+        positionMs: 0,
+      )!;
+      expect(single.text, 'Single line');
+      expect(single.markup, isNull);
     });
 
     test('缺 sub-start 退回事件位置；缺 sub-end 给暂定时长', () {

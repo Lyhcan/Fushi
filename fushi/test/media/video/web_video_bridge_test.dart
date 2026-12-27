@@ -179,6 +179,26 @@ void main() {
       expect(track.cues[1].startMs, 3000);
       expect(track.cues[1].endMs, 3000, reason: 'end<start 钳到 start');
       expect(track.cues[1].sentenceIndex, 1);
+      expect(track.cues[0].markup, isNull);
+    });
+
+    test('多行字幕按 SrtParser 契约记录 lineBreakGraphemes，单行 markup 为 null', () {
+      final WebVideoTrack track = parseWebVideoTrackPayload(<String, Object?>{
+        'key': '81236554|en',
+        'cues': <Object?>[
+          <String, Object?>{'s': 0, 'e': 1000, 't': 'Line 1\nLine 2'},
+          <String, Object?>{'s': 1000, 'e': 2000, 't': 'A\r\n\r\nB'},
+          <String, Object?>{'s': 2000, 'e': 3000, 't': 'Single'},
+          <String, Object?>{'s': 3000, 'e': 4000, 't': '\n\n'},
+        ],
+      }, bookUid: 'b')!;
+      expect(track.cues, hasLength(3));
+      expect(track.cues[0].text, 'Line 1 Line 2');
+      expect(track.cues[0].markup!.lineBreakGraphemes, <int>[6]);
+      expect(track.cues[1].text, 'A B');
+      expect(track.cues[1].markup!.lineBreakGraphemes, <int>[1]);
+      expect(track.cues[2].text, 'Single');
+      expect(track.cues[2].markup, isNull);
     });
 
     test('languageCode 单独上报（YouTube 语言段是显示名）；旧 glue 没有时等于 lang', () {

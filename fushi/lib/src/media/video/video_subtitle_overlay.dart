@@ -2901,21 +2901,28 @@ class _VideoSubtitleOverlayState extends State<VideoSubtitleOverlay>
       );
     }
 
-    // \N 硬换行（markup.lineBreakGraphemes）：按作者排好的断点切成多行，复现 libass
-    // 布局（plainText 里断点处是空格、查词/制卡不变，仅渲染分行；断点空格本身不渲染
-    // ——libass 的 \N 同样被消费不显示）。无 \N（含 srt/vtt）恒单行 Wrap，几何像素级不变。
+    // \N 硬换行（markup.lineBreakGraphemes）或字面换行 grapheme（\n/\r\n/\r/\u2028/\u2029）：
+    // 按断点切成多行并消费断点字符（不生成带 forceStrutHeight 的 Text('\n')，也不写入
+    // _charEntries），消除 0px 宽 + 2× 行高空隙与查词幻影命中框。连续换行或首尾换行产生的
+    // 空行一律跳过，避免渲染空 Wrap 占位。
     final List<int> breakList = markup?.lineBreakGraphemes ?? const <int>[];
     final Set<int> breakSet = breakList.isEmpty
         ? const <int>{}
         : breakList.toSet();
     final List<List<int>> rowIndices = <List<int>>[<int>[]];
     for (int i = 0; i < chars.length; i++) {
-      if (breakSet.contains(i)) {
-        rowIndices.add(<int>[]);
+      if (breakSet.contains(i) || _isLineBreakGrapheme(chars[i])) {
+        if (rowIndices.last.isNotEmpty) {
+          rowIndices.add(<int>[]);
+        }
         continue;
       }
       rowIndices.last.add(i);
     }
+    if (rowIndices.last.isEmpty) {
+      rowIndices.removeLast();
+    }
+    if (rowIndices.isEmpty) return const SizedBox.shrink();
     // 软换行单位从「单字符」提升为「断行机会组」（BUG-1730）：此前每个 grapheme 直接作
     // Wrap child，Wrap 对词边界一无所知，整行超宽 1px 就把英文单词最后一个字符甩下一行
     // （中词断行）。现按 [groupSubtitleGraphemesForWrap] 把拉丁词整组包进
@@ -5261,6 +5268,9 @@ class _RenderGlyphPriorityHitTest extends RenderProxyBox {
     return true;
   }
 }
+
+bool _isLineBreakGrapheme(String g) =>
+    g == '\n' || g == '\r' || g == '\r\n' || g == '\u2028' || g == '\u2029';
 
 /// 一行（\N 硬断行之间）grapheme 的软换行「断行机会」分组（BUG-1730）。
 ///

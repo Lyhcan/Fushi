@@ -439,4 +439,88 @@ void main() {
       expect(await resolveYoutubeCaptions(''), isEmpty);
     });
   });
+
+  group('parseYoutubeTimedTextToCues newline normalization', () {
+    test(
+      'json3 reflows wraps, preserves dialogues, and handles CJK/Korean',
+      () {
+        const String json = r'''
+{"events":[
+{"tStartMs":0,"dDurationMs":2000,"segs":[{"utf8":"just\nJapanese"}]},
+{"tStartMs":2000,"dDurationMs":2000,"segs":[{"utf8":"people \n learning"}]},
+{"tStartMs":4000,"dDurationMs":2000,"segs":[{"utf8":"a\n\nb"}]},
+{"tStartMs":6000,"dDurationMs":2000,"segs":[{"utf8":"- A\n- B"}]},
+{"tStartMs":8000,"dDurationMs":2000,"segs":[{"utf8":">> Alice: Hi\n>> Bob: Hey"}]},
+{"tStartMs":10000,"dDurationMs":2000,"segs":[{"utf8":"日本語\nテスト"}]},
+{"tStartMs":12000,"dDurationMs":2000,"segs":[{"utf8":"Hello\n日本語"}]},
+{"tStartMs":14000,"dDurationMs":2000,"segs":[{"utf8":"日本語\nworld"}]},
+{"tStartMs":16000,"dDurationMs":2000,"segs":[{"utf8":"안녕하세요\n반갑습니다"}]}
+]}''';
+        final List<AudioCue> cues = parseYoutubeTimedTextToCues(
+          content: json,
+          bookKey: 'yt:nl',
+        );
+        expect(cues.map((AudioCue c) => c.text).toList(), <String>[
+          'just Japanese',
+          'people learning',
+          'a b',
+          '- A - B',
+          '>> Alice: Hi >> Bob: Hey',
+          '日本語テスト',
+          'Hello 日本語',
+          '日本語 world',
+          '안녕하세요 반갑습니다',
+        ]);
+        expect(cues[0].markup, isNull);
+        expect(cues[3].markup!.lineBreakGraphemes, <int>[3]);
+        expect(cues[4].markup!.lineBreakGraphemes, <int>[12]);
+        expect(cues[5].markup, isNull);
+        expect(cues[8].markup, isNull);
+      },
+    );
+
+    test('srv1 XML normalizes literal newlines and double-escaped &#10;', () {
+      const String xml =
+          '<transcript>'
+          '<text start="0" dur="2">just\nJapanese</text>'
+          '<text start="2" dur="2">people &amp;#10;learning</text>'
+          '<text start="4" dur="2">- A&#10;- B</text>'
+          '<text start="6" dur="2">日本語\nテスト</text>'
+          '<text start="8" dur="2">a\n\nb</text>'
+          '</transcript>';
+      final List<AudioCue> cues = parseYoutubeTimedTextToCues(
+        content: xml,
+        bookKey: 'yt:srv1',
+      );
+      expect(cues.map((AudioCue c) => c.text).toList(), <String>[
+        'just Japanese',
+        'people learning',
+        '- A - B',
+        '日本語テスト',
+        'a b',
+      ]);
+      expect(cues[2].markup!.lineBreakGraphemes, <int>[3]);
+    });
+
+    test('format 3 XML normalizes wraps, dialogues, and CJK', () {
+      const String xml =
+          '<timedtext format="3"><body>'
+          '<p t="0" d="2000">just\nJapanese</p>'
+          '<p t="2000" d="2000">>> Alice: Hi&amp;#10;>> Bob: Hey</p>'
+          '<p t="4000" d="2000">日本語\nテスト</p>'
+          '<p t="6000" d="2000">안녕하세요\n반갑습니다</p>'
+          '</body></timedtext>';
+      final List<AudioCue> cues = parseYoutubeTimedTextToCues(
+        content: xml,
+        bookKey: 'yt:fmt3',
+      );
+      expect(cues.map((AudioCue c) => c.text).toList(), <String>[
+        'just Japanese',
+        '>> Alice: Hi >> Bob: Hey',
+        '日本語テスト',
+        '안녕하세요 반갑습니다',
+      ]);
+      expect(cues[1].markup!.lineBreakGraphemes, <int>[12]);
+    });
+  });
 }

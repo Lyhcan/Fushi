@@ -1,4 +1,5 @@
 import 'package:fushi_audio/fushi_audio.dart';
+import 'package:fushi_engine/media/video/subtitle/subtitle_line_normalizer.dart';
 
 /// 远端直出容器里服务器抽不出的内嵌**文本**字幕轨（BUG-2590 的兼容层场景）：
 /// libmpv 正在 demux 这条流，本就会把这条轨解码成文本。与其让它把字画进画面
@@ -29,8 +30,11 @@ AudioCue? buildPlayerDecodedCue({
   required int? endMs,
   required int positionMs,
 }) {
-  final String normalized = text.replaceAll('\r\n', '\n').trim();
-  if (normalized.isEmpty) return null;
+  final NormalizedSubtitleLines normalized = normalizeSubtitleLines(
+    text,
+    mode: SubtitleNewlineMode.preserveAllBreaks,
+  );
+  if (normalized.plainText.isEmpty) return null;
   final int start = startMs ?? positionMs;
   final int end = (endMs != null && endMs > start)
       ? endMs
@@ -40,10 +44,11 @@ AudioCue? buildPlayerDecodedCue({
     ..chapterHref = ''
     ..sentenceIndex = 0
     ..textFragmentId = ''
-    ..text = normalized
+    ..text = normalized.plainText
     ..startMs = start
     ..endMs = end
-    ..audioFileIndex = 0;
+    ..audioFileIndex = 0
+    ..markup = subtitleMarkupForLineBreaks(normalized);
 }
 
 /// BUG-3319：图形字幕（PGS / VobSub，libmpv 自绘、Dart 侧无 cue）当前在屏那句的

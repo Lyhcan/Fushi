@@ -94,6 +94,53 @@ void main() {
       );
       expect(AudioCue.toCompanion(edited).cueText.value, '間違った字幕');
     });
+
+    test('多行手改：override 保留原始 \\n 供重开编辑框，AudioCue 规范化并幂等', () {
+      final SubtitleTextOverrides multiline = SubtitleTextOverrides(
+        <(int, String), String>{(1000, 'orig'): 'Linha 1\nLinha 2'},
+      );
+      final AudioCue plainOrig = _cue(0, 1000, 'orig');
+      final AudioCue editedPlain = applySubtitleTextOverride(
+        plainOrig,
+        multiline,
+      );
+      expect(multiline.editedTextFor(1000, 'orig'), 'Linha 1\nLinha 2');
+      expect(
+        editableSubtitleTextForCue(editedPlain, multiline),
+        'Linha 1\nLinha 2',
+      );
+      expect(editedPlain.text, 'Linha 1 Linha 2');
+      expect(editedPlain.markup, isNotNull);
+      expect(editedPlain.markup!.lineBreakGraphemes, <int>[7]);
+
+      final AudioCue twice = applySubtitleTextOverride(editedPlain, multiline);
+      expect(identical(twice, editedPlain), isTrue);
+
+      final AudioCue restored = applySubtitleTextOverride(
+        editedPlain,
+        SubtitleTextOverrides.empty,
+      );
+      expect(identical(restored, plainOrig), isTrue);
+
+      const SubtitleMarkup assMarkup = SubtitleMarkup(
+        plainText: 'orig',
+        spans: <SubtitleSpan>[
+          SubtitleSpan(startGrapheme: 0, endGrapheme: 2, bold: true),
+        ],
+        posFraction: SubtitlePos(0.5, 0.2),
+        lineBreakGraphemes: <int>[2],
+        layer: 3,
+      );
+      final AudioCue editedAss = applySubtitleTextOverride(
+        _cue(0, 1000, 'orig', markup: assMarkup),
+        multiline,
+      );
+      expect(editedAss.text, 'Linha 1 Linha 2');
+      expect(editedAss.markup!.spans, isEmpty);
+      expect(editedAss.markup!.lineBreakGraphemes, <int>[7]);
+      expect(editedAss.markup!.posFraction, assMarkup.posFraction);
+      expect(editedAss.markup!.layer, 3);
+    });
   });
 
   group('覆盖层键', () {

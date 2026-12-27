@@ -11,7 +11,9 @@ import 'package:fushi_engine/media/video/subtitle/subtitle_language_target.dart'
 import 'package:collection/collection.dart' show mergeSort;
 import 'package:html_unescape/html_unescape.dart';
 import 'package:http/http.dart' as http;
-import 'package:fushi_audio/fushi_audio_core.dart' show AudioCue;
+import 'package:fushi_audio/fushi_audio_core.dart'
+    show AudioCue, SubtitleMarkup;
+import 'package:fushi_engine/media/video/subtitle/subtitle_line_normalizer.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart' as yt;
 // TODO-1000 根因：YouTube 已对 web 端 timedtext（字幕）URL 加 proof-of-origin
 // 门槛，公开 API（closedCaptions.getManifest → web 观看页派生的 URL）实测**所有格式
@@ -409,16 +411,23 @@ String _timedTextCueText(String inner) => _unescape
     .convert(_unescape.convert(inner.replaceAll(RegExp(r'<[^>]+>'), '')))
     .trim();
 
-AudioCue _cue(String bookKey, int index, String text, int startMs, int endMs) =>
-    AudioCue()
-      ..bookKey = bookKey
-      ..chapterHref = 'youtube://$bookKey'
-      ..sentenceIndex = index
-      ..textFragmentId = 'yt-$index'
-      ..text = text
-      ..startMs = startMs
-      ..endMs = endMs
-      ..audioFileIndex = 0;
+AudioCue _cue(
+  String bookKey,
+  int index,
+  String text,
+  int startMs,
+  int endMs, {
+  SubtitleMarkup? markup,
+}) => AudioCue()
+  ..bookKey = bookKey
+  ..chapterHref = 'youtube://$bookKey'
+  ..sentenceIndex = index
+  ..textFragmentId = 'yt-$index'
+  ..text = text
+  ..startMs = startMs
+  ..endMs = endMs
+  ..audioFileIndex = 0
+  ..markup = markup;
 
 /// 纯函数：YouTube timedtext 响应体 → List<AudioCue>。三种格式**按内容自适应**：
 /// - **json3**（[YoutubeCaptionTrack.cueDownloadUrl] 请求的格式，主路径）：
@@ -476,14 +485,26 @@ List<AudioCue> _parseJson3TimedText(String content, String bookKey) {
     final Object? segs = event['segs'];
     final Object? tStart = event['tStartMs'];
     if (segs is! List || tStart is! num) continue;
-    final String text = _json3EventText(segs);
-    if (text.isEmpty) continue;
+    final NormalizedSubtitleLines normalized = normalizeSubtitleLines(
+      _json3EventText(segs),
+      mode: SubtitleNewlineMode.reflowWithDialogueBreaks,
+    );
+    if (normalized.plainText.isEmpty) continue;
     final int start = tStart.round();
     final Object? dur = event['dDurationMs'];
     final int end = dur is num && dur > 0
         ? start + dur.round()
         : _json3FallbackEnd(events, i, start);
-    cues.add(_cue(bookKey, index, text, start, end));
+    cues.add(
+      _cue(
+        bookKey,
+        index,
+        normalized.plainText,
+        start,
+        end,
+        markup: subtitleMarkupForLineBreaks(normalized),
+      ),
+    );
     index++;
   }
   return cues;
@@ -514,15 +535,19 @@ List<AudioCue> _parseSrv1TimedText(String content, String bookKey) {
   for (final RegExpMatch m in re.allMatches(content)) {
     final double start = double.tryParse(m.group(1) ?? '') ?? 0;
     final double dur = double.tryParse(m.group(2) ?? '') ?? 0;
-    final String raw = _timedTextCueText(m.group(3) ?? '');
-    if (raw.isEmpty) continue;
+    final NormalizedSubtitleLines normalized = normalizeSubtitleLines(
+      _timedTextCueText(m.group(3) ?? ''),
+      mode: SubtitleNewlineMode.reflowWithDialogueBreaks,
+    );
+    if (normalized.plainText.isEmpty) continue;
     cues.add(
       _cue(
         bookKey,
         index,
-        raw,
+        normalized.plainText,
         (start * 1000).round(),
         ((start + dur) * 1000).round(),
+        markup: subtitleMarkupForLineBreaks(normalized),
       ),
     );
     index++;
@@ -544,9 +569,21 @@ List<AudioCue> _parseFormat3TimedText(String content, String bookKey) {
     if (tm == null) continue; // 无起始时间的 <p> 跳过
     final int start = int.tryParse(tm.group(1) ?? '') ?? 0;
     final int dur = int.tryParse(dRe.firstMatch(attrs)?.group(1) ?? '') ?? 0;
-    final String raw = _timedTextCueText(m.group(2) ?? '');
-    if (raw.isEmpty) continue; // 空白滚动占位 <p a="1"> </p> 天然跳过
-    cues.add(_cue(bookKey, index, raw, start, start + dur));
+    final NormalizedSubtitleLines normalized = normalizeSubtitleLines(
+      _timedTextCueText(m.group(2) ?? ''),
+      mode: SubtitleNewlineMode.reflowWithDialogueBreaks,
+    );
+    if (normalized.plainText.isEmpty) continue; // 空白滚动占位 <p a="1"> </p> 天然跳过
+    cues.add(
+      _cue(
+        bookKey,
+        index,
+        normalized.plainText,
+        start,
+        start + dur,
+        markup: subtitleMarkupForLineBreaks(normalized),
+      ),
+    );
     index++;
   }
   return cues;
