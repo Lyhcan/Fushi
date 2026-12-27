@@ -179,7 +179,9 @@ extension _ReaderLookup on _ReaderFushiPageState {
   Future<void> _clearSelectionJs() async {
     try {
       await _surfaceController?.evaluateJavascript(
-        source: ReaderSelectionScripts.clearInvocation(),
+        source:
+            '${ReaderSelectionScripts.clearInvocation()}'
+            '${ReaderSwipeLookupScripts.clearInvocation()}',
       );
     } catch (e, stack) {
       ErrorLogService.instance.log(
@@ -192,8 +194,9 @@ extension _ReaderLookup on _ReaderFushiPageState {
 
   Future<void> _highlightAndShowPopup(
     int highlightCount,
-    Rect fallbackRect,
-  ) async {
+    Rect fallbackRect, {
+    bool skipWebViewHighlight = false,
+  }) async {
     // BUG-717 ②：把「显示弹窗」与「正文高亮 eval」解耦。旧实现先 `await` 高亮 eval（打在
     // 正在渲染 EPUB 的大 reader WebView 上，其忙于分页/滚动/渲染时每次 JS 往返 stall 到
     // 数十 ms），`finally` 才 `showDeferredPopup` —— 弹窗显示 + 弹窗 WebView 内容注入被
@@ -207,7 +210,7 @@ extension _ReaderLookup on _ReaderFushiPageState {
     final int generation = activeLookupGeneration;
     showDeferredPopup(selectionRect: fallbackRect);
     final InAppWebViewController? surface = _surfaceController;
-    if (highlightCount <= 0 || surface == null) return;
+    if (skipWebViewHighlight || highlightCount <= 0 || surface == null) return;
     try {
       final raw = await surface.evaluateJavascript(
         source: ReaderSelectionScripts.highlightInvocation(highlightCount),
@@ -293,6 +296,8 @@ extension _ReaderLookup on _ReaderFushiPageState {
   Future<void> _handleTextSelected(
     ReaderSelectionData data, {
     Object? controllerLookup,
+    AudioCue? overrideCue,
+    bool forceCueContext = false,
   }) async {
     final ReaderControllerLookupRequest? controller = _controllerLookupTarget
         ?._claim(controllerLookup);
@@ -345,6 +350,8 @@ extension _ReaderLookup on _ReaderFushiPageState {
       }
       if (!mounted) return;
       _removeSelectionActionBar();
+      _clearReaderSwipeLookupOverlay(clearJs: false);
+      _lookupFromCueContext = forceCueContext;
       // TODO-393 / BUG-缓存串味：每次新查词（换词 / 换句）都从「只制当前句」起步，丢弃
       // 上一个词的「上 N 句 / 下 N 句」上下文选择。热槽 WebView 复用使弹窗 DOM 不重载，
       // 草稿若不在此清空，上一个词攒的上下文会带到下一个词的卡（用户报「弹窗会缓存」）。
@@ -455,7 +462,10 @@ extension _ReaderLookup on _ReaderFushiPageState {
             stack,
           );
         }
-        _lookupCue ??= _audiobookController?.currentCue;
+        _lookupCue ??= overrideCue ?? _audiobookController?.currentCue;
+        if (overrideCue != null) {
+          _cacheAudioFragmentRanges(overrideCue, data.text);
+        }
         if (_pausedForLookup) _lookupRestartCue = _lookupCue;
         _syncCueSentence();
         matched = lookupMatchedGraphemes(
@@ -487,6 +497,10 @@ extension _ReaderLookup on _ReaderFushiPageState {
       // 是「新句子 + 新 cue + 旧选区范围」，连点两个词时先点那次的尾段还会在后点那次
       // 之后落下，留下与弹窗不符的范围（收藏 / 制卡 / 导出都读它）。
       _applyLookupStateFromSelectionData(data);
+      if (overrideCue != null) {
+        _lookupCue = overrideCue;
+        _cacheAudioFragmentRanges(overrideCue, data.text);
+      }
       if (_pausedForLookup) _lookupRestartCue = _lookupCue;
       _syncCueSentence();
 

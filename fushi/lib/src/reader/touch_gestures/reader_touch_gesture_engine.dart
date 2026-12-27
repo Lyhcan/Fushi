@@ -208,6 +208,7 @@ class ReaderTouchModeContext {
     required this.isLyricsMode,
     required this.hasAudiobook,
     required this.canControlBrightness,
+    this.isLyricsVerticalWriting = false,
     this.swipeToLookupRuntimeEnabled = false,
   });
 
@@ -219,8 +220,10 @@ class ReaderTouchModeContext {
   final bool hasAudiobook;
   final bool canControlBrightness;
 
-  /// Always `false` in Phase R2 so `swipeToLookup` stays strict pass-through
-  /// until Phase R4 lands the JS highlight bridge.
+  /// Independent writing direction preference of the Lyrics overlay.
+  final bool isLyricsVerticalWriting;
+
+  /// Enabled in Phase R4a when the JS highlight bridge is wired.
   final bool swipeToLookupRuntimeEnabled;
 }
 
@@ -229,6 +232,10 @@ bool isReaderTouchActionExecutable(
   ReaderTouchAction action,
   ReaderTouchModeContext mode,
 ) {
+  if (mode.isLyricsMode) {
+    return action == ReaderTouchAction.swipeToLookup &&
+        mode.swipeToLookupRuntimeEnabled;
+  }
   switch (action) {
     case ReaderTouchAction.swipeToLookup:
       return mode.swipeToLookupRuntimeEnabled;
@@ -276,6 +283,37 @@ bool isReaderTouchActionExecutable(
     case ReaderTouchAction.openSettings:
       return true;
   }
+}
+
+/// Whether native horizontal scrolling (`scrollLeft`) owns horizontal drags on
+/// the current reading surface.
+///
+/// True for continuous `vertical-rl` EPUB books and `vertical-rl` Lyrics mode,
+/// where `dragHorizontal -> swipeToLookup` must yield so native scrolling stays
+/// intact.
+bool isReaderHorizontalScrollNative(ReaderTouchModeContext mode) =>
+    (!mode.isLyricsMode && mode.isContinuous && mode.isVerticalWriting) ||
+    (mode.isLyricsMode && mode.isLyricsVerticalWriting);
+
+/// Trigger-aware executability check that also protects native horizontal
+/// scrolling (`scrollLeft`) in continuous `vertical-rl` EPUB and `vertical-rl`
+/// Lyrics mode.
+bool isReaderGestureExecutableInMode(
+  ReaderTouchGesture gesture,
+  ReaderTouchModeContext mode,
+) {
+  if (!isReaderTriggerCompatibleWithAction(gesture.trigger, gesture.action)) {
+    return false;
+  }
+  if (!isReaderTouchActionExecutable(gesture.action, mode)) {
+    return false;
+  }
+  if (gesture.action == ReaderTouchAction.swipeToLookup &&
+      gesture.trigger == TouchTrigger.dragHorizontal &&
+      isReaderHorizontalScrollNative(mode)) {
+    return false;
+  }
+  return true;
 }
 
 /// Normalized top coordinate of the default bottom thumb trackpad strip.
@@ -482,7 +520,7 @@ class ReaderTouchGestureEngine {
     required ReaderTouchEdgeInsets systemGestureInsets,
   }) {
     if (surfaceKind != ReaderTouchSurfaceKind.page) return true;
-    if (host.suspended || host.mode.isLyricsMode) return false;
+    if (host.suspended) return false;
     final ReaderSystemEdgeMask edgeMask = ReaderSystemEdgeMask.fromPoint(
       globalPos: globalPos,
       viewportSize: viewportSize,
@@ -517,7 +555,7 @@ class ReaderTouchGestureEngine {
     bool hitsChrome = false,
   }) {
     if (hitsChrome) return;
-    if (host.suspended || host.mode.isLyricsMode || !surfaceSize.isValid) {
+    if (host.suspended || !surfaceSize.isValid) {
       if (surfaceKind == ReaderTouchSurfaceKind.page) {
         host.onArenaDecision(pointer, ReaderTouchArenaDecision.reject);
       }
@@ -584,7 +622,7 @@ class ReaderTouchGestureEngine {
   }) {
     if (pointer != _activePointerId) return;
 
-    if (host.suspended || host.mode.isLyricsMode) {
+    if (host.suspended) {
       cancelActiveSession();
       return;
     }
@@ -1256,13 +1294,7 @@ class ReaderTouchGestureEngine {
       enabledOnly: true,
     )) {
       final ReaderTouchGesture gesture = scoped.gesture;
-      if (!isReaderTriggerCompatibleWithAction(
-        gesture.trigger,
-        gesture.action,
-      )) {
-        continue;
-      }
-      if (!isReaderTouchActionExecutable(gesture.action, mode)) continue;
+      if (!isReaderGestureExecutableInMode(gesture, mode)) continue;
       yield scoped;
     }
   }

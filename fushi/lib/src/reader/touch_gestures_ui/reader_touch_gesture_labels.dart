@@ -85,8 +85,7 @@ String readerTouchActionLabel(ReaderTouchAction action) => switch (action) {
     t.shortcut_action_reader_toggle_study_clock,
   ReaderTouchAction.openGallery => t.shortcut_action_reader_open_gallery,
   ReaderTouchAction.openSettings => t.reader_settings_section,
-  ReaderTouchAction.swipeToLookup =>
-    t.reader_touch_action_swipe_to_lookup_coming_soon,
+  ReaderTouchAction.swipeToLookup => t.video_touch_action_swipe_to_lookup,
   ReaderTouchAction.adjustBrightness => t.video_touch_action_adjust_brightness,
   ReaderTouchAction.adjustAudiobookVolume =>
     t.reader_touch_action_adjust_audiobook_volume,
@@ -143,10 +142,43 @@ IconData readerTouchActionIcon(ReaderTouchAction action) => switch (action) {
   ReaderTouchAction.temporaryMute => FushiIcons.volumeOff,
 };
 
+/// Localized label for a [SwipeLookupOffscreenSource].
+String readerSwipeLookupOffscreenSourceLabel(
+  SwipeLookupOffscreenSource source,
+) => switch (source) {
+  SwipeLookupOffscreenSource.smartByAudioState =>
+    t.reader_touch_param_swipe_offscreen_smart,
+  SwipeLookupOffscreenSource.alwaysAudiobook =>
+    t.reader_touch_param_swipe_offscreen_audiobook,
+  SwipeLookupOffscreenSource.alwaysUnderFinger =>
+    t.reader_touch_param_swipe_offscreen_finger,
+};
+
+/// Localized description for a [SwipeLookupOffscreenSource].
+String readerSwipeLookupOffscreenSourceDescription(
+  SwipeLookupOffscreenSource source,
+) => switch (source) {
+  SwipeLookupOffscreenSource.smartByAudioState =>
+    t.reader_touch_param_swipe_offscreen_smart_desc,
+  SwipeLookupOffscreenSource.alwaysAudiobook =>
+    t.reader_touch_param_swipe_offscreen_audiobook_desc,
+  SwipeLookupOffscreenSource.alwaysUnderFinger =>
+    t.reader_touch_param_swipe_offscreen_finger_desc,
+};
+
+/// Localized label for a [SwipeLookupFloatingStripPosition].
+String readerSwipeLookupFloatingStripPositionLabel(
+  SwipeLookupFloatingStripPosition position,
+) => switch (position) {
+  SwipeLookupFloatingStripPosition.upperThird =>
+    t.reader_touch_param_swipe_strip_upper_third,
+  SwipeLookupFloatingStripPosition.center =>
+    t.reader_touch_param_swipe_strip_center,
+  SwipeLookupFloatingStripPosition.bottom =>
+    t.reader_touch_param_swipe_strip_bottom,
+};
+
 /// Returns all user-selectable actions compatible with [trigger].
-///
-/// Keeps [ReaderTouchAction.swipeToLookup] selectable (marked "Coming soon") so
-/// the built-in `Default` profile remains intact and editable.
 List<ReaderTouchAction> readerTouchSelectableActionsFor(TouchTrigger trigger) =>
     <ReaderTouchAction>[
       for (final ReaderTouchAction action in ReaderTouchAction.values)
@@ -216,7 +248,20 @@ String readerTouchGestureActionSummary(
           ? '$base · ${t.reader_touch_summary_rtl}'
           : base;
     case ReaderTouchAction.swipeToLookup:
-      return base;
+      final SwipeLookupSettings s = gesture.swipeLookupSettingsParam;
+      final List<String> parts = <String>[
+        base,
+        swipeLookupHighlightStyleLabel(s.highlightStyle),
+      ];
+      if (s.edgeNavigation) {
+        parts.add(
+          swipeLookupEdgeNavigationModeLabel(
+            s.edgeNavigationMode,
+            seekLabel: t.reader_touch_param_swipe_edge_mode_seek,
+          ),
+        );
+      }
+      return parts.join(' · ');
     default:
       return base;
   }

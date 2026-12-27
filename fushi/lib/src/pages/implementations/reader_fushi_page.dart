@@ -117,7 +117,12 @@ import 'package:fushi/src/media/audiobook/audiobook_volume_slider.dart'
 import 'package:fushi/src/platform/screen_brightness_controller.dart';
 import 'package:fushi/src/reader/reader_chrome_hit_test.dart';
 import 'package:fushi/src/reader/reader_touch_gesture_surface.dart';
+import 'package:fushi/src/reader/reader_swipe_lookup_scripts.dart';
+import 'package:fushi/src/media/touch_gestures/swipe_lookup_tokens.dart';
+import 'package:fushi/src/media/touch_gestures_ui/swipe_lookup_overlay_widgets.dart'
+    show resolveSwipeLookupHighlightColor;
 import 'package:fushi/src/reader/touch_gestures/reader_touch_gestures.dart';
+import 'package:fushi/src/reader/touch_gestures_ui/reader_swipe_lookup_overlay.dart';
 import 'package:fushi/src/reader/touch_gestures_ui/reader_touch_gesture_area_editor.dart';
 import 'package:fushi/src/reader/touch_gestures_ui/reader_touch_gesture_manager.dart';
 import 'package:fushi/src/reader/reader_touch_osd_overlay.dart';
@@ -344,6 +349,7 @@ part 'reader_fushi/kavita.part.dart';
 part 'reader_fushi/page_curl.part.dart';
 part 'reader_fushi/seamless.part.dart';
 part 'reader_fushi/touch_gestures.part.dart';
+part 'reader_fushi/swipe_lookup.part.dart';
 
 /// TODO-904: native WebView2 实例创建失败时，fork 经 onReceivedError 合成的
 /// [WebResourceError] 描述里携带的 sentinel 前缀（须与
@@ -1327,7 +1333,9 @@ bool readerPopupVerticalWriting({
   required bool lyricsMode,
   required bool lyricsVerticalWriting,
   required String? writingMode,
+  bool forceHorizontalAnchor = false,
 }) {
+  if (forceHorizontalAnchor) return false;
   if (lyricsMode) return lyricsVerticalWriting;
   return writingMode?.startsWith('vertical') ?? false;
 }
@@ -2279,6 +2287,13 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
       );
   final ValueNotifier<ReaderTouchOsdState?> _readerTouchOsd =
       ValueNotifier<ReaderTouchOsdState?>(null);
+  final ValueNotifier<ReaderSwipeLookupOverlayState?>
+  _readerSwipeLookupOverlay = ValueNotifier<ReaderSwipeLookupOverlayState?>(
+    null,
+  );
+  Rect? _readerSwipeLookupWordRect;
+  bool _lookupFromCueContext = false;
+  bool _popupForceHorizontalAnchor = false;
   final _ReaderTouchCancelNotifier _readerTouchCancelSignal =
       _ReaderTouchCancelNotifier();
   final _ReaderTouchCancelNotifier _readerTrackpadRevealSignal =
@@ -3554,6 +3569,7 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
     lyricsMode: _lyricsMode,
     lyricsVerticalWriting: ReaderFushiSource.instance.lyricsVerticalWriting,
     writingMode: _settings?.writingMode,
+    forceHorizontalAnchor: _popupForceHorizontalAnchor,
   );
 
   @override
@@ -4549,6 +4565,7 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
     _resizeRepaginateDebounce?.cancel();
     _chromeAutoHideTimer?.cancel();
     _cancelReaderTouchGestures();
+    _clearReaderSwipeLookupOverlay(clearJs: false);
     setPopupBodyGestureOsdStaticLayer(false);
     _restoreReaderBrightnessOnExit();
     unawaited(_flushPersistedReaderTouchGestures());
@@ -4556,6 +4573,7 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
     _readerTouchOsdTimer?.cancel();
     _readerTouchConfig.dispose();
     _readerTouchOsd.dispose();
+    _readerSwipeLookupOverlay.dispose();
     _readerTouchCancelSignal.dispose();
     _readerTrackpadRevealSignal.dispose();
     _readerSideSheetOffstage.dispose();
@@ -5226,6 +5244,9 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
                           // 歌词页（盖住正文与顶栏 / 状态行；查词弹层仍在它之上）。
                           // 正文 WebView 不卸载（实例复用），歌词模式期间停着不工作。
                           _buildLyricsOverlay(),
+                          // R4a: Swipe-to-Lookup floating mini-strip & HUD (shared across
+                          // EPUB and Lyrics, IgnorePointer, below dictionary popups).
+                          _buildReaderSwipeLookupOverlay(),
                           // BUG-4103：卡片来源回看横幅（含它自己的状态栏那一条），高度与
                           // [_topChromeInset] 同源，正文 / 顶栏 / 弹窗都排在它下沿之下。
                           if (_sourceReviewSession
@@ -5853,6 +5874,9 @@ $liveConfigJs
     if (_lyricsMode) {
       return _setLyricsSentenceContextToDraft(prevCount, nextCount);
     }
+    if (_lookupFromCueContext && _lookupCue != null) {
+      return _setAudioCueSentenceContextToDraft(prevCount, nextCount);
+    }
     final InAppWebViewController? controller = _controller;
     if (controller == null || (prevCount <= 0 && nextCount <= 0)) {
       _miningDraft.setContext();
@@ -6083,6 +6107,8 @@ $liveConfigJs
     // 草稿（避免下次查词带着上次没用掉的累积句）。制卡成功已在 onMineFromPopup
     // 清过，这里兜住「攒了几句但没制卡就关掉」的情况。
     _miningDraft.clear();
+    _lookupFromCueContext = false;
+    _clearReaderSwipeLookupOverlay(clearJs: false);
     _clearLookupState();
     final int dismissedGeneration = activeLookupGeneration;
     unawaited(_finishLookupSessionAfterPopupsDismissed(dismissedGeneration));
@@ -6124,6 +6150,7 @@ $liveConfigJs
     Rect selectionRect, {
     LookupOrigin origin = LookupOrigin.explicit,
     List<FushiRubySpan> rubySpans = const <FushiRubySpan>[],
+    bool skipWebViewHighlight = false,
   }) async {
     prunePopupStack(0);
     final int highlightCount = await searchDictionaryResult(
@@ -6133,7 +6160,11 @@ $liveConfigJs
       origin: origin,
       rubySpans: rubySpans,
     );
-    await _highlightAndShowPopup(highlightCount, selectionRect);
+    await _highlightAndShowPopup(
+      highlightCount,
+      selectionRect,
+      skipWebViewHighlight: skipWebViewHighlight,
+    );
     return highlightCount;
   }
 

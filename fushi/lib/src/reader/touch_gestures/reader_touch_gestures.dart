@@ -5,6 +5,7 @@
 library;
 
 export 'package:fushi/src/media/touch_gestures/touch_gestures.dart';
+export 'reader_swipe_lookup_policy.dart';
 export 'reader_touch_gesture_catalog.dart';
 export 'reader_touch_gesture_config.dart';
 export 'reader_touch_gesture_conflicts.dart';

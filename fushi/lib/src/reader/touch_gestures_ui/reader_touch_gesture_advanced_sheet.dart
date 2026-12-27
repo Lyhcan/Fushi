@@ -1,11 +1,14 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'package:fushi/i18n/strings.g.dart';
+import 'package:fushi/src/media/touch_gestures_ui/swipe_lookup_advanced_params.dart';
 import 'package:fushi/src/media/touch_gestures_ui/touch_gesture_advanced_sheet.dart';
 import 'package:fushi/src/media/touch_gestures_ui/touch_gesture_ui_types.dart';
 import 'package:fushi/src/reader/touch_gestures/reader_touch_gestures.dart';
 import 'package:fushi/src/reader/touch_gestures_ui/reader_touch_gesture_delegate.dart';
+import 'package:fushi/src/reader/touch_gestures_ui/reader_touch_gesture_labels.dart';
 import 'package:fushi/src/utils/adaptive/adaptive_widgets.dart';
+import 'package:fushi/src/utils/components/glass/fushi_glass_overlays.dart';
 import 'package:fushi/src/utils/components/glass/fushi_glass_toggles.dart';
 
 /// Backwards-compatible aliases for Reader touch gesture advanced dialog types.
@@ -322,12 +325,159 @@ List<Widget> buildReaderTouchContextualParams({
       ];
 
     case ReaderTouchAction.swipeToLookup:
-      // Coming soon — rendered via delegate.buildActionNotice with zero dead controls.
-      return const <Widget>[];
+      return buildSharedSwipeLookupParams(
+        context: context,
+        cs: cs,
+        params: draft.params,
+        updateParam: updateParam,
+        copy: SwipeLookupAdvancedCopy.reader(),
+        extraWidgets: _buildReaderSwipeLookupExtras(
+          context,
+          cs,
+          draft,
+          updateParam,
+        ),
+      );
 
     default:
       return const <Widget>[];
   }
+}
+
+List<Widget> _buildReaderSwipeLookupExtras(
+  BuildContext context,
+  ColorScheme cs,
+  ReaderTouchGesture draft,
+  void Function(String key, Object? value) updateParam,
+) {
+  final TextTheme tt = Theme.of(context).textTheme;
+  final TextStyle? labelStyle = tt.labelMedium?.copyWith(
+    color: cs.onSurfaceVariant,
+  );
+  final TextStyle? descStyle = tt.bodySmall?.copyWith(
+    color: cs.onSurfaceVariant,
+  );
+  final SwipeLookupSettings s = draft.swipeLookupSettingsParam;
+  final bool showAutoScrollOnPeek =
+      !s.edgeNavigation ||
+      s.edgeNavigationMode == SwipeLookupEdgeNavigationMode.peek;
+
+  return <Widget>[
+    const SizedBox(height: 14),
+    Text(t.reader_touch_param_swipe_offscreen_source, style: labelStyle),
+    const SizedBox(height: 6),
+    FushiDropdownButton<SwipeLookupOffscreenSource>(
+      key: const ValueKey<String>('reader-swipe-offscreen-source'),
+      isExpanded: true,
+      value: s.offscreenSource,
+      items: <DropdownMenuItem<SwipeLookupOffscreenSource>>[
+        for (final SwipeLookupOffscreenSource source
+            in SwipeLookupOffscreenSource.values)
+          DropdownMenuItem<SwipeLookupOffscreenSource>(
+            value: source,
+            child: Text(
+              readerSwipeLookupOffscreenSourceLabel(source),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+      ],
+      onChanged: (SwipeLookupOffscreenSource? next) {
+        if (next != null) {
+          updateParam(ReaderTouchParamKeys.offscreenSource, next.wire);
+        }
+      },
+    ),
+    const SizedBox(height: 4),
+    Text(
+      readerSwipeLookupOffscreenSourceDescription(s.offscreenSource),
+      style: descStyle,
+    ),
+    if (showAutoScrollOnPeek) ...<Widget>[
+      const SizedBox(height: 12),
+      Row(
+        children: <Widget>[
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  t.reader_touch_param_swipe_auto_scroll_peek,
+                  style: tt.bodyMedium,
+                ),
+                Text(
+                  t.reader_touch_param_swipe_auto_scroll_peek_desc,
+                  style: descStyle,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          FushiSwitch(
+            key: const ValueKey<String>('reader-swipe-auto-scroll-peek'),
+            value: s.autoScrollOnPeek,
+            onChanged: (bool v) =>
+                updateParam(ReaderTouchParamKeys.autoScrollOnPeek, v),
+          ),
+        ],
+      ),
+    ],
+    const SizedBox(height: 12),
+    Text(t.reader_touch_param_swipe_strip_position, style: labelStyle),
+    const SizedBox(height: 6),
+    KeyedSubtree(
+      key: const ValueKey<String>('reader-swipe-strip-position'),
+      child: adaptiveSegmentedButton<SwipeLookupFloatingStripPosition>(
+        context: context,
+        segments: <ButtonSegment<SwipeLookupFloatingStripPosition>>[
+          for (final SwipeLookupFloatingStripPosition pos
+              in SwipeLookupFloatingStripPosition.values)
+            ButtonSegment<SwipeLookupFloatingStripPosition>(
+              value: pos,
+              label: Text(readerSwipeLookupFloatingStripPositionLabel(pos)),
+            ),
+        ],
+        selected: <SwipeLookupFloatingStripPosition>{s.floatingStripPosition},
+        onSelectionChanged: (Set<SwipeLookupFloatingStripPosition> next) {
+          if (next.isNotEmpty) {
+            updateParam(
+              ReaderTouchParamKeys.floatingStripPosition,
+              next.first.wire,
+            );
+          }
+        },
+      ),
+    ),
+    const SizedBox(height: 4),
+    Text(t.reader_touch_param_swipe_strip_position_desc, style: descStyle),
+    const SizedBox(height: 12),
+    Row(
+      children: <Widget>[
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(
+                t.reader_touch_param_swipe_fallback_visible,
+                style: tt.bodyMedium,
+              ),
+              Text(
+                t.reader_touch_param_swipe_fallback_visible_desc,
+                style: descStyle,
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 8),
+        FushiSwitch(
+          key: const ValueKey<String>('reader-swipe-fallback-visible'),
+          value: s.fallbackToVisibleSentence,
+          onChanged: (bool v) =>
+              updateParam(ReaderTouchParamKeys.fallbackToVisibleSentence, v),
+        ),
+      ],
+    ),
+  ];
 }
 
 Widget _buildInvertDirectionRow(

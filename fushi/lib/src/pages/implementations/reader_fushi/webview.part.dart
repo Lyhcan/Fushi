@@ -75,6 +75,7 @@ extension _ReaderWebView on _ReaderFushiPageState {
         _spreadDocumentLoaded = false;
       });
     }
+    _clearReaderSwipeLookupOverlay(clearJs: false);
     _isNavigatingToChapter = true;
     try {
       await _controller!.loadUrl(urlRequest: URLRequest(url: WebUri(url)));
@@ -1049,6 +1050,7 @@ extension _ReaderWebView on _ReaderFushiPageState {
     );
 
     final String caretJs = ReaderCaretScripts.source();
+    final String swipeLookupJs = ReaderSwipeLookupScripts.source();
 
     return '''
 window.__fushiEngine = {
@@ -1091,6 +1093,7 @@ install: function(C) {
   // BUG-2779: WebKit ruby annotations snap to the base by measured font metrics.
   $kReaderRubyMetricsJs
   $caretJs
+  $swipeLookupJs
   // TODO-975：insetBottom 与 chromeBottomInset 同源 _readerBottomReserve
   // （悬浮 0 / 挤压含底栏），由 Dart 侧算好放进 C。
   window.fushiCaret.init({

@@ -8,6 +8,7 @@ import 'package:fushi/src/reader/reader_pagination_scripts.dart';
 import 'package:fushi/src/reader/reader_visual_novel_scripts.dart';
 import 'package:fushi/src/reader/reader_script_compactor.dart';
 import 'package:fushi/src/reader/reader_selection_scripts.dart';
+import 'package:fushi/src/reader/reader_swipe_lookup_scripts.dart';
 
 /// TODO-perf（跨章）：setup 脚本注入前的整行注释/空行剥离必须是**语义等价**的——
 /// 它跑在每次跨章的热路径上，一旦剥错行就是整本书白屏。
@@ -176,6 +177,7 @@ tail`;
         'selection',
         'longPressDrag',
         'caret',
+        'swipeLookup',
         'keyBridge.space',
         'pagination.paginated',
         'pagination.continuous',
@@ -259,6 +261,7 @@ tail`;
       final Map<String, String> payloads = <String, String>{
         'selection': ReaderSelectionScripts.source(),
         'caret': ReaderCaretScripts.source(),
+        'swipeLookup': ReaderSwipeLookupScripts.source(),
         'longPressDrag': ReaderSelectionScripts.longPressDragGestureScript(),
         'keyBridge': webViewKeyBridgeScript(
           handlerName: 'onSpaceKey',
@@ -298,6 +301,7 @@ tail`;
         'selection': 'window.fushiSelection',
         'pagination': 'window.fushiReader',
         'caret': 'window.fushiCaret',
+        'swipeLookup': 'window.fushiSwipeLookup',
         'longPressDrag': '__fushiTextSelectDragActive',
         'keyBridge': "'onSpaceKey'",
       };
@@ -378,6 +382,7 @@ Map<String, String> _realPayloads() {
     'selection': ReaderSelectionScripts.source(),
     'longPressDrag': ReaderSelectionScripts.longPressDragGestureScript(),
     'caret': ReaderCaretScripts.source(),
+    'swipeLookup': ReaderSwipeLookupScripts.source(),
     // PR#480 的裸 Space 键盘桥：它同样被拼进引擎后一起压缩，必须有独立的
     // scansCleanly / 幂等 / node --check 覆盖，不能只靠 engine 顺带带过。
     'keyBridge.space': webViewKeyBridgeScript(

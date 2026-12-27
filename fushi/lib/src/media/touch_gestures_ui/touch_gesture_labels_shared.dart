@@ -97,6 +97,57 @@ TouchGesture<TAction>? findTouchGestureById<TAction>(
   return null;
 }
 
+/// Localized label for a [SwipeLookupStartMode].
+String swipeLookupStartModeLabel(SwipeLookupStartMode mode) => switch (mode) {
+  SwipeLookupStartMode.directional =>
+    t.video_touch_param_swipe_start_directional,
+  SwipeLookupStartMode.firstWord => t.video_touch_param_swipe_start_first,
+};
+
+/// Localized label for a [SwipeLookupSpeedCurve].
+String swipeLookupSpeedCurveLabel(SwipeLookupSpeedCurve curve) =>
+    switch (curve) {
+      SwipeLookupSpeedCurve.linear => t.video_touch_param_swipe_curve_linear,
+      SwipeLookupSpeedCurve.balanced =>
+        t.video_touch_param_swipe_curve_balanced,
+      SwipeLookupSpeedCurve.expressive =>
+        t.video_touch_param_swipe_curve_expressive,
+    };
+
+/// Localized label for a [SwipeLookupEdgeNavigationMode].
+String swipeLookupEdgeNavigationModeLabel(
+  SwipeLookupEdgeNavigationMode mode, {
+  String? seekLabel,
+}) => switch (mode) {
+  SwipeLookupEdgeNavigationMode.peek =>
+    t.video_touch_param_swipe_edge_mode_peek,
+  SwipeLookupEdgeNavigationMode.seek =>
+    seekLabel ?? t.video_touch_param_swipe_edge_mode_seek,
+};
+
+/// Localized label for a [SwipeLookupHighlightStyle].
+String swipeLookupHighlightStyleLabel(
+  SwipeLookupHighlightStyle style,
+) => switch (style) {
+  SwipeLookupHighlightStyle.pill => t.video_touch_param_swipe_style_pill,
+  SwipeLookupHighlightStyle.underline =>
+    t.video_touch_param_swipe_style_underline,
+  SwipeLookupHighlightStyle.outline => t.video_touch_param_swipe_style_outline,
+  SwipeLookupHighlightStyle.textColor => t.video_touch_param_swipe_style_color,
+};
+
+/// Localized label for a [SwipeLookupHighlightColor].
+String swipeLookupHighlightColorLabel(
+  SwipeLookupHighlightColor color,
+) => switch (color) {
+  SwipeLookupHighlightColor.amber => t.video_touch_param_swipe_color_amber,
+  SwipeLookupHighlightColor.accent => t.video_touch_param_swipe_color_accent,
+  SwipeLookupHighlightColor.cyan => t.video_touch_param_swipe_color_cyan,
+  SwipeLookupHighlightColor.lime => t.video_touch_param_swipe_color_lime,
+  SwipeLookupHighlightColor.magenta => t.video_touch_param_swipe_color_magenta,
+  SwipeLookupHighlightColor.white => t.video_touch_param_swipe_color_white,
+};
+
 /// Shared localized diagnostic explanation helper for domain delegates.
 String formatTouchDiagnosticMessage<TAction>(
   TouchGestureDiagnostic<dynamic> diagnostic,

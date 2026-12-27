@@ -284,6 +284,40 @@ enum SwipeLookupEdgeNavigationMode {
       wire == seek.wire ? seek : peek;
 }
 
+/// Target selection policy when the active audiobook cue is off-screen.
+enum SwipeLookupOffscreenSource {
+  smartByAudioState('smart_by_audio_state'),
+  alwaysAudiobook('always_audiobook'),
+  alwaysUnderFinger('always_under_finger');
+
+  const SwipeLookupOffscreenSource(this.wire);
+
+  final String wire;
+
+  static SwipeLookupOffscreenSource fromWire(String? wire) {
+    if (wire == alwaysAudiobook.wire) return alwaysAudiobook;
+    if (wire == alwaysUnderFinger.wire) return alwaysUnderFinger;
+    return smartByAudioState;
+  }
+}
+
+/// Vertical anchor position for the Reader floating Swipe-to-Lookup strip.
+enum SwipeLookupFloatingStripPosition {
+  upperThird('upper_third'),
+  center('center'),
+  bottom('bottom');
+
+  const SwipeLookupFloatingStripPosition(this.wire);
+
+  final String wire;
+
+  static SwipeLookupFloatingStripPosition fromWire(String? wire) {
+    if (wire == center.wire) return center;
+    if (wire == bottom.wire) return bottom;
+    return upperThird;
+  }
+}
+
 /// Standard extensible parameter keys stored in `TouchGesture.params`.
 abstract final class TouchParamKeys {
   static const String seconds = 'seconds';
@@ -316,4 +350,16 @@ abstract final class TouchParamKeys {
   /// Reader extension: when `true` (default), Swipe-to-Lookup on a book
   /// without synchronized audiobook targets the visible sentence at touch Y.
   static const String fallbackToVisibleSentence = 'fallbackToVisibleSentence';
+
+  /// Reader extension: target selection when the active audiobook cue is
+  /// outside the viewport (`smart_by_audio_state` default).
+  static const String offscreenSource = 'offscreenSource';
+
+  /// Reader extension: when `true` in `peek` mode, smoothly scroll within the
+  /// same chapter to reveal off-screen peeked sentences (never across chapters).
+  static const String autoScrollOnPeek = 'autoScrollOnPeek';
+
+  /// Reader extension: vertical placement for the floating mini-strip
+  /// (`upper_third` default).
+  static const String floatingStripPosition = 'floatingStripPosition';
 }

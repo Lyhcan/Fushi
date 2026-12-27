@@ -405,6 +405,175 @@ void main() {
     );
 
     test(
+      'R4a: swipeToLookup enters arena when enabled, allows Lyrics selectively, and protects vertical-rl scroll',
+      () {
+        const ReaderTouchModeContext enabledPagedVertical =
+            ReaderTouchModeContext(
+              isContinuous: false,
+              isVerticalWriting: true,
+              isPaginatedOrCurl: true,
+              isVnMode: false,
+              isLyricsMode: false,
+              hasAudiobook: true,
+              canControlBrightness: true,
+              swipeToLookupRuntimeEnabled: true,
+            );
+        final ReaderTouchGestureEngine pagedEngine = ReaderTouchGestureEngine(
+          host: _TestHost(
+            config: ReaderTouchGesturePresets.fushiDefault(),
+            mode: enabledPagedVertical,
+          ),
+          surfaceKind: ReaderTouchSurfaceKind.page,
+        );
+        expect(
+          pagedEngine.hasArenaCandidateAt(
+            nx: 0.5,
+            ny: 0.4,
+            globalPos: const TouchPoint(200, 340),
+            viewportSize: const TouchSize(400, 860),
+            systemGestureInsets: ReaderTouchEdgeInsets.zero,
+          ),
+          isTrue,
+        );
+
+        // Continuous vertical-rl: native scrollLeft owns dragHorizontal.
+        const ReaderTouchModeContext continuousVertical =
+            ReaderTouchModeContext(
+              isContinuous: true,
+              isVerticalWriting: true,
+              isPaginatedOrCurl: false,
+              isVnMode: false,
+              isLyricsMode: false,
+              hasAudiobook: true,
+              canControlBrightness: true,
+              swipeToLookupRuntimeEnabled: true,
+            );
+        expect(isReaderHorizontalScrollNative(continuousVertical), isTrue);
+        final ReaderTouchGestureEngine contVertEngine =
+            ReaderTouchGestureEngine(
+              host: _TestHost(
+                config: ReaderTouchGesturePresets.fushiDefault(),
+                mode: continuousVertical,
+              ),
+              surfaceKind: ReaderTouchSurfaceKind.page,
+            );
+        expect(
+          contVertEngine.hasArenaCandidateAt(
+            nx: 0.5,
+            ny: 0.4,
+            globalPos: const TouchPoint(200, 340),
+            viewportSize: const TouchSize(400, 860),
+            systemGestureInsets: ReaderTouchEdgeInsets.zero,
+          ),
+          isFalse,
+        );
+
+        // Lyrics horizontal: allows swipeToLookup ONLY (EPUB actions blocked).
+        const ReaderTouchModeContext lyricsHoriz = ReaderTouchModeContext(
+          isContinuous: true,
+          isVerticalWriting: true,
+          isPaginatedOrCurl: false,
+          isVnMode: false,
+          isLyricsMode: true,
+          isLyricsVerticalWriting: false,
+          hasAudiobook: true,
+          canControlBrightness: true,
+          swipeToLookupRuntimeEnabled: true,
+        );
+        expect(isReaderHorizontalScrollNative(lyricsHoriz), isFalse);
+        expect(
+          isReaderTouchActionExecutable(
+            ReaderTouchAction.swipeToLookup,
+            lyricsHoriz,
+          ),
+          isTrue,
+        );
+        expect(
+          isReaderTouchActionExecutable(
+            ReaderTouchAction.toggleControls,
+            lyricsHoriz,
+          ),
+          isFalse,
+        );
+        expect(
+          isReaderTouchActionExecutable(
+            ReaderTouchAction.nextPage,
+            lyricsHoriz,
+          ),
+          isFalse,
+        );
+        final ReaderTouchGestureEngine lyricsHorizEngine =
+            ReaderTouchGestureEngine(
+              host: _TestHost(
+                config: ReaderTouchGesturePresets.fushiDefault(),
+                mode: lyricsHoriz,
+              ),
+              surfaceKind: ReaderTouchSurfaceKind.page,
+            );
+        expect(
+          lyricsHorizEngine.hasArenaCandidateAt(
+            nx: 0.5,
+            ny: 0.4,
+            globalPos: const TouchPoint(200, 340),
+            viewportSize: const TouchSize(400, 860),
+            systemGestureInsets: ReaderTouchEdgeInsets.zero,
+          ),
+          isTrue,
+        );
+
+        // Lyrics vertical-rl: protects native horizontal scrollLeft.
+        const ReaderTouchModeContext lyricsVert = ReaderTouchModeContext(
+          isContinuous: true,
+          isVerticalWriting: false,
+          isPaginatedOrCurl: false,
+          isVnMode: false,
+          isLyricsMode: true,
+          isLyricsVerticalWriting: true,
+          hasAudiobook: true,
+          canControlBrightness: true,
+          swipeToLookupRuntimeEnabled: true,
+        );
+        expect(isReaderHorizontalScrollNative(lyricsVert), isTrue);
+        final ReaderTouchGesture dragVertSwipe = ReaderTouchGesture(
+          id: 'vert_swipe',
+          area: TouchGestureArea.freeRect(
+            NormalizedRect.clamped(
+              left: 0.0,
+              top: 0.0,
+              right: 1.0,
+              bottom: 1.0,
+            ),
+          ),
+          trigger: TouchTrigger.dragVertical,
+          action: ReaderTouchAction.swipeToLookup,
+          enabled: true,
+        );
+        final ReaderTouchGesture dragHorizSwipe = ReaderTouchGesture(
+          id: 'horiz_swipe',
+          area: TouchGestureArea.freeRect(
+            NormalizedRect.clamped(
+              left: 0.0,
+              top: 0.0,
+              right: 1.0,
+              bottom: 1.0,
+            ),
+          ),
+          trigger: TouchTrigger.dragHorizontal,
+          action: ReaderTouchAction.swipeToLookup,
+          enabled: true,
+        );
+        expect(
+          isReaderGestureExecutableInMode(dragHorizSwipe, lyricsVert),
+          isFalse,
+        );
+        expect(
+          isReaderGestureExecutableInMode(dragVertSwipe, lyricsVert),
+          isTrue,
+        );
+      },
+    );
+
+    test(
       'silent book excludes right Volume rail and collapses Trackpad strip',
       () {
         final ReaderTouchGestureConfig config =

@@ -26,6 +26,9 @@ class SwipeLookupSettings {
     this.hapticOnWord = true,
     this.hapticOnEdgeAndCancel = true,
     this.fallbackToVisibleSentence = true,
+    this.offscreenSource = SwipeLookupOffscreenSource.smartByAudioState,
+    this.autoScrollOnPeek = false,
+    this.floatingStripPosition = SwipeLookupFloatingStripPosition.upperThird,
   });
 
   factory SwipeLookupSettings.fromParams(Map<String, Object?> params) {
@@ -47,6 +50,10 @@ class SwipeLookupSettings {
     final Object? hapticEdgeRaw = params[TouchParamKeys.hapticOnEdgeAndCancel];
     final Object? fallbackVisibleRaw =
         params[TouchParamKeys.fallbackToVisibleSentence];
+    final Object? offscreenSourceRaw = params[TouchParamKeys.offscreenSource];
+    final Object? autoScrollOnPeekRaw = params[TouchParamKeys.autoScrollOnPeek];
+    final Object? floatingStripPosRaw =
+        params[TouchParamKeys.floatingStripPosition];
 
     final SwipeLookupHighlightColorSpec colorSpec =
         SwipeLookupHighlightColorSpec.fromWire(
@@ -87,6 +94,15 @@ class SwipeLookupSettings {
       fallbackToVisibleSentence: fallbackVisibleRaw is bool
           ? fallbackVisibleRaw
           : true,
+      offscreenSource: SwipeLookupOffscreenSource.fromWire(
+        offscreenSourceRaw is String ? offscreenSourceRaw : null,
+      ),
+      autoScrollOnPeek: autoScrollOnPeekRaw is bool
+          ? autoScrollOnPeekRaw
+          : false,
+      floatingStripPosition: SwipeLookupFloatingStripPosition.fromWire(
+        floatingStripPosRaw is String ? floatingStripPosRaw : null,
+      ),
     );
   }
 
@@ -111,6 +127,16 @@ class SwipeLookupSettings {
   /// For Reader EPUB books without a synchronized audiobook: target the
   /// visible sentence at the touch Y coordinate (default `true`).
   final bool fallbackToVisibleSentence;
+
+  /// Target selection policy when the active audiobook cue is off-screen.
+  final SwipeLookupOffscreenSource offscreenSource;
+
+  /// Whether `peek` mode smoothly scrolls inside the same chapter when a
+  /// neighbor sentence is off-screen (default `false`; never crosses chapters).
+  final bool autoScrollOnPeek;
+
+  /// Vertical placement of the floating mini-strip in Reader (default `upperThird`).
+  final SwipeLookupFloatingStripPosition floatingStripPosition;
 }
 
 /// Pure-Dart cue metadata for initial silence & edge resolution.

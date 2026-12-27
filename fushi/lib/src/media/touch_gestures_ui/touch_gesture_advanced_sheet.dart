@@ -252,13 +252,14 @@ class _TouchGestureAdvancedDialogState<TAction>
     );
 
     return FushiAlertDialog(
+      scrollable: true,
       title: Text(
         widget.isNewDraft
             ? t.video_touch_new_gesture_title
             : t.video_touch_advanced_title,
       ),
-      content: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 440),
+      content: SizedBox(
+        width: 440,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,

@@ -1300,7 +1300,7 @@ extension _ReaderAudiobook on _ReaderFushiPageState {
   }
 
   int get _lookupSectionIndex {
-    if (_lyricsMode && _lookupCue != null) {
+    if (_lookupCue != null) {
       final SubtitleRematchFragment? frag = SubtitleRematchCodec.tryDecode(
         _lookupCue!.textFragmentId,
       );
@@ -1380,7 +1380,7 @@ extension _ReaderAudiobook on _ReaderFushiPageState {
 
     final List<AudioCue>? allCues = _cachedAllCues;
     if (_srtBookUid != null && allCues != null && allCues.isNotEmpty) {
-      final int chapter = _currentChapter;
+      final int chapter = _lookupSectionIndex;
       if (_srtChapterRanges != null &&
           chapter >= 0 &&
           chapter < _srtChapterRanges!.length) {

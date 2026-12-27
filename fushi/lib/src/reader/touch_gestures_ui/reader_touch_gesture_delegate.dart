@@ -1,13 +1,12 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'package:fushi/i18n/strings.g.dart';
+import 'package:fushi/src/media/touch_gestures_ui/swipe_lookup_advanced_params.dart';
 import 'package:fushi/src/media/touch_gestures_ui/touch_gesture_ui_types.dart';
 import 'package:fushi/src/reader/touch_gestures/reader_touch_gestures.dart';
 import 'package:fushi/src/reader/touch_gestures_ui/reader_touch_gesture_advanced_sheet.dart';
 import 'package:fushi/src/reader/touch_gestures_ui/reader_touch_gesture_area_editor.dart';
 import 'package:fushi/src/reader/touch_gestures_ui/reader_touch_gesture_labels.dart';
-import 'package:fushi/src/utils/components/fushi_inline_notice.dart';
-import 'package:fushi/src/utils/fushi_icons.dart';
 
 /// Optional builder hook letting [ReaderTouchGestureManager] inject the
 /// collapsible **Trackpad & visual aim** section into [TouchGestureManager].
@@ -97,9 +96,9 @@ class ReaderTouchUiDelegate extends TouchGestureUiDelegate<ReaderTouchAction> {
         ReaderTouchAction.switchGestureProfile => <String, Object?>{
           ReaderTouchParamKeys.mode: TouchSwitchProfileMode.cycle.wire,
         },
-        ReaderTouchAction.swipeToLookup => const <String, Object?>{
-          ReaderTouchParamKeys.fallbackToVisibleSentence: true,
-        },
+        ReaderTouchAction.swipeToLookup => defaultSwipeLookupParams(
+          includeReaderDefaults: true,
+        ),
         _ => const <String, Object?>{},
       };
 
@@ -225,18 +224,7 @@ class ReaderTouchUiDelegate extends TouchGestureUiDelegate<ReaderTouchAction> {
     required BuildContext context,
     required ReaderTouchAction action,
     required TouchPlatform platform,
-  }) {
-    if (action == ReaderTouchAction.swipeToLookup) {
-      return FushiInlineNotice(
-        key: const ValueKey<String>('reader-touch-swipe-lookup-coming-soon'),
-        severity: FushiNoticeSeverity.info,
-        icon: FushiIcons.info,
-        title: t.reader_touch_coming_soon,
-        message: t.reader_touch_swipe_lookup_coming_soon_body,
-      );
-    }
-    return null;
-  }
+  }) => null;
 
   @override
   List<Widget> buildContextualParams({

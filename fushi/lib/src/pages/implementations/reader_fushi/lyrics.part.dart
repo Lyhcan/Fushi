@@ -242,6 +242,7 @@ extension _ReaderLyrics on _ReaderFushiPageState {
         // 之后（BUG-3913）同一个实例从屏外停放位搬回覆盖层，这里直接重装文档。
         // 就绪前透明（_lyricsPageReady），上一轮的旧文档不会露出来。两个字段随下面
         // 这次 _rebuild 一起生效。
+        _clearReaderSwipeLookupOverlay();
         _lyricsWebViewRetained = true;
         _lyricsPageReady = false;
         _lyricsSettledCue = null;
@@ -258,6 +259,7 @@ extension _ReaderLyrics on _ReaderFushiPageState {
         // 书中插图：后台探测尺寸、筛掉外字 / 装饰小图，装好后封面位才开始换图。
         unawaited(_prepareLyricsIllustrations());
       } else {
+        _clearReaderSwipeLookupOverlay();
         // 停放前量下歌词 WebView 的尺寸（BUG-3913）：停在屏外时按同一尺寸摆。
         final RenderObject? lyricsBox = _lyricsWebViewKey.currentContext
             ?.findRenderObject();
@@ -768,7 +770,9 @@ extension _ReaderLyrics on _ReaderFushiPageState {
             builder: (BuildContext context, Widget? _) {
               return ReaderLyricsPlayerOverlay(
                 key: const ValueKey<String>('fushi_lyrics_overlay'),
-                lyricsView: _buildLyricsWebView(),
+                lyricsView: _buildReaderLyricsSelectiveGestureHost(
+                  _buildLyricsWebView(),
+                ),
                 data: _lyricsPlayerData(ctrl),
                 callbacks: _lyricsPlayerCallbacks(ctrl),
                 onHtmlThemeChanged: _applyLyricsHtmlTheme,
@@ -1719,6 +1723,10 @@ extension _ReaderLyrics on _ReaderFushiPageState {
     // 文档刚加载，caret inactive；surface 在 _enterCaret 成功时才置 lyrics。
     await controller.evaluateJavascript(
       source: ReaderLyricsCaretScripts.source(),
+    );
+    if (!currentLyricsLoad()) return;
+    await controller.evaluateJavascript(
+      source: ReaderSwipeLookupScripts.source(),
     );
     if (!currentLyricsLoad()) return;
     await controller.evaluateJavascript(

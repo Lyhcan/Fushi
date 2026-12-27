@@ -277,6 +277,10 @@ abstract final class ReaderTouchParamKeys {
       TouchParamKeys.hapticOnEdgeAndCancel;
   static const String fallbackToVisibleSentence =
       TouchParamKeys.fallbackToVisibleSentence;
+  static const String offscreenSource = TouchParamKeys.offscreenSource;
+  static const String autoScrollOnPeek = TouchParamKeys.autoScrollOnPeek;
+  static const String floatingStripPosition =
+      TouchParamKeys.floatingStripPosition;
 
   /// Marks visual left/right page-turn zones migrated from legacy
   /// `tap_zone_layout = left_right` so `vertical-rl` books flip direction.

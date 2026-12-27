@@ -56,6 +56,9 @@ extension _ReaderTouchGestures on _ReaderFushiPageState {
       _audiobookController != null &&
       _moduleVisibility.isEnabled(ModuleId.listening);
 
+  bool get _isLyricsVerticalWriting =>
+      ReaderFushiSource.instance.lyricsVerticalWriting;
+
   ReaderTouchModeContext get _currentReaderTouchModeContext {
     final String viewMode = _settings?.viewMode ?? 'paginated';
     return ReaderTouchModeContext(
@@ -66,13 +69,13 @@ extension _ReaderTouchGestures on _ReaderFushiPageState {
       isLyricsMode: _lyricsMode,
       hasAudiobook: _readerHasActiveAudiobook,
       canControlBrightness: _readerBrightness.canControl,
-      swipeToLookupRuntimeEnabled: false,
+      isLyricsVerticalWriting: _isLyricsVerticalWriting,
+      swipeToLookupRuntimeEnabled: true,
     );
   }
 
   bool get _readerTouchGesturesSuspended =>
-      !_readerContentReady ||
-      _lyricsMode ||
+      (_lyricsMode ? !_lyricsPageReady : !_readerContentReady) ||
       isDictionaryShown ||
       _appearanceSheetOpen ||
       _sideSheetOpen ||
@@ -84,7 +87,7 @@ extension _ReaderTouchGestures on _ReaderFushiPageState {
       _chapterTransitionSnapshot != null;
 
   bool get _readerTouchTrackpadEnabled =>
-      !_readerTouchGesturesSuspended && !_bottomBarShouldPaint;
+      !_lyricsMode && !_readerTouchGesturesSuspended && !_bottomBarShouldPaint;
 
   // ── OSD + Static Layer Gate (guaranteed release) ──────────────────────────
 
@@ -93,16 +96,16 @@ extension _ReaderTouchGestures on _ReaderFushiPageState {
     _readerTouchOsdTimer = null;
     if (state == null) {
       _readerTouchOsd.value = null;
-      setPopupBodyGestureOsdStaticLayer(false);
+      _syncGestureOsdStaticLayer();
       return;
     }
     if (!mounted) {
       _readerTouchOsd.value = null;
-      setPopupBodyGestureOsdStaticLayer(false);
+      _syncGestureOsdStaticLayer();
       return;
     }
     _readerTouchOsd.value = state;
-    setPopupBodyGestureOsdStaticLayer(true);
+    _syncGestureOsdStaticLayer();
     if (autoHide != null) {
       _readerTouchOsdTimer = Timer(autoHide, _clearReaderTouchOsd);
     }
@@ -112,7 +115,7 @@ extension _ReaderTouchGestures on _ReaderFushiPageState {
     _readerTouchOsdTimer?.cancel();
     _readerTouchOsdTimer = null;
     _readerTouchOsd.value = null;
-    setPopupBodyGestureOsdStaticLayer(false);
+    _syncGestureOsdStaticLayer();
   }
 
   void _showReaderDiscreteOsd(String label, {required IconData icon}) {
@@ -227,6 +230,7 @@ extension _ReaderTouchGestures on _ReaderFushiPageState {
     _readerTouchCancelSignal.cancelAll();
     _revertReaderHoldState(cancelled: true);
     _clearReaderTouchOsd();
+    _clearReaderSwipeLookupOverlay(clearJs: true);
   }
 
   void _revertReaderHoldState({required bool cancelled}) {
@@ -426,6 +430,9 @@ extension _ReaderTouchGestures on _ReaderFushiPageState {
   }
 
   // ── Surface builders ──────────────────────────────────────────────────────
+
+  Widget _buildReaderLyricsSelectiveGestureHost(Widget child) =>
+      _buildReaderPageSelectiveGestureHost(child);
 
   Widget _buildReaderPageSelectiveGestureHost(Widget child) {
     return ReaderPageSelectiveGestureHost(
@@ -940,8 +947,7 @@ extension _ReaderTouchGestures on _ReaderFushiPageState {
 
     switch (start.action) {
       case ReaderTouchAction.swipeToLookup:
-        // Phase R4 placeholder: strict pass-through in R2.
-        return null;
+        return _createReaderSwipeLookupSession(start);
 
       case ReaderTouchAction.adjustBrightness:
         if (!_readerBrightness.canControl) return null;

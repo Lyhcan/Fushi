@@ -1178,6 +1178,7 @@ extension _ReaderNavigation on _ReaderFushiPageState {
         _spreadDocumentLoaded = true;
       });
     }
+    _clearReaderSwipeLookupOverlay(clearJs: false);
     _isNavigatingToChapter = true;
     try {
       await _controller!.loadData(
