@@ -147,6 +147,24 @@ const Map<String, String> kCoveredElsewhere = <String, String>{
   'services/Show in Home Continue':
       'test/pages/home_dashboard_page_test.dart（opt-in 关着：不问服务器、不混排；'
       '打开后立即混进来）',
+  // 外部与 YouTube 视频历史以及 Stremio 继续观看：生效点在首页 Continue Watching
+  // 与视频库首页专用栏，harness 设置页里没有首页 / 视频库页。
+  'navigation/Show Stremio in Continue Watching':
+      'test/pages/home_continue_compose_test.dart + '
+      'test/pages/external_and_stremio_home_library_test.dart',
+  'navigation/Show external & YouTube videos in Continue Watching':
+      'test/pages/home_continue_compose_test.dart + '
+      'test/pages/external_and_stremio_home_library_test.dart',
+  'video/Show Stremio in Video Library':
+      'test/pages/external_and_stremio_home_library_test.dart',
+  'video/Show external & YouTube videos in Video Library':
+      'test/pages/external_and_stremio_home_library_test.dart',
+  'video/Save external video history':
+      'test/media/video/external/external_video_client_test.dart + '
+      'test/pages/external_and_stremio_home_library_test.dart',
+  'video/External video history limit':
+      'test/media/video/external/external_video_history_store_test.dart + '
+      'test/pages/external_and_stremio_home_library_test.dart',
   // app 内浏览器（系统 › 浏览器）：生效点在全屏浏览页 / 标签页 WebView，harness 设置页
   // 没有浏览页。浏览页每次打开现读这些偏好。
   'webBrowser/Tab style':

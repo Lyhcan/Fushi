@@ -113,6 +113,16 @@ import 'package:fushi_engine/srs/srs_db_store.dart' show SrsDeckSummary;
 import 'package:fushi_dictionary/fushi_dictionary.dart'
     show Dictionary, DictionarySearchResult, JapaneseLanguage;
 import 'package:fushi_engine/media/video/video_book_repository.dart';
+import 'package:fushi/src/media/video/external/external_video_history_entry.dart';
+import 'package:fushi/src/media/video/external/external_video_history_shelf.dart'
+    show formatExternalVideoProgressLabel;
+import 'package:fushi/src/media/video/external/external_video_history_store.dart';
+import 'package:fushi/src/media/video/external/external_video_launcher.dart'
+    show launchExternalVideoRequest, openExternalVideoHistoryStore;
+import 'package:fushi/src/media/video/stremio/stremio_continue_feed.dart'
+    show StremioContinueEntry, StremioContinueFeed;
+import 'package:fushi/src/media/video/stremio/stremio_gate.dart'
+    show isStremioSourcesAvailable;
 import 'package:fushi/src/pages/implementations/home_continue_compose.dart';
 import 'package:fushi/src/pages/implementations/dashboard_continue_logic.dart'
     show DashboardVideoProgress, dashboardVideoContinueProgress;
@@ -1368,6 +1378,25 @@ Future<AdaptiveNavPeekData> _loadHome({
         prefs: appModel.isPreferencesReady ? appModel.prefsRepo : null,
         visibility: modules,
       );
+  List<ExternalVideoHistoryEntry> externalVideos =
+      const <ExternalVideoHistoryEntry>[];
+  ExternalVideoHistoryStore? externalStore;
+  final bool showExternalGate =
+      appModel.isPreferencesReady &&
+      appModel.prefsRepo.homeShowExternalVideoContinue;
+  final bool showStremioGate =
+      isStremioSourcesAvailable &&
+      appModel.isPreferencesReady &&
+      appModel.prefsRepo.homeShowStremioContinue;
+  if (showExternalGate) {
+    try {
+      externalStore = await openExternalVideoHistoryStore(appModel);
+      await externalStore.ensureLoaded();
+      externalVideos = externalStore.entries.toList(growable: false);
+    } catch (_) {
+      // Best effort: peek still renders all other continue entries.
+    }
+  }
   int? durationMsOf(String bookUid) => videoDurationMsFromPref(
     appModel.prefsRepo.getPref(videoDurationPrefKey(bookUid)),
   );
@@ -1399,6 +1428,10 @@ Future<AdaptiveNavPeekData> _loadHome({
       server: ServerContinueFeed.of(db).current,
       mediaServerGate: gates.mediaServers,
       audiobookshelfGate: gates.audiobookshelf,
+      stremio: StremioContinueFeed.instance.entries.toList(growable: false),
+      stremioGate: showStremioGate,
+      externalVideos: externalVideos,
+      externalVideoGate: showExternalGate,
       isModuleEnabled: modules.isEnabled,
     ),
   );
@@ -1603,6 +1636,63 @@ Future<AdaptiveNavPeekData> _loadHome({
                   stack,
                 );
               }),
+            );
+          },
+        );
+      case HomeContinueStremioUnit(:final StremioContinueEntry entry):
+        final String? url = entry.posterUrl?.trim();
+        return AdaptiveNavPeekEntry(
+          title: unit.displayTitle,
+          subtitle: _peekSubtitle(entry.episodeLabel, 'Stremio'),
+          cover: url == null || url.isEmpty
+              ? null
+              : AppCachedHttpImage(url, cacheKey: 'stremio:${entry.id}'),
+          blurCover: false,
+          progress: entry.progress,
+          onOpen: () {
+            final BuildContext context = contextOf();
+            if (!context.mounted) return;
+            unawaited(
+              entry.open(context, appModel).catchError((
+                Object e,
+                StackTrace stack,
+              ) {
+                ErrorLogService.instance.log(
+                  'homeNavPeek.openStremioContinue',
+                  e,
+                  stack,
+                );
+              }),
+            );
+          },
+        );
+      case HomeContinueExternalVideoUnit(
+        :final ExternalVideoHistoryEntry entry,
+      ):
+        final String? url = entry.thumbnailUrl?.trim();
+        final String origin = externalVideoOriginLabel(
+          entry,
+          fallbackExternalLabel: t.external_video_source_label,
+        );
+        final String pos = formatExternalVideoProgressLabel(
+          entry,
+          fallbackExternalLabel: origin,
+        );
+        return AdaptiveNavPeekEntry(
+          title: unit.displayTitle,
+          subtitle: _peekSubtitle(pos == origin ? null : pos, origin),
+          cover: url == null || url.isEmpty
+              ? null
+              : AppCachedHttpImage(url, cacheKey: 'extvid:${entry.id}'),
+          blurCover: false,
+          progress: entry.progress,
+          onOpen: () {
+            unawaited(
+              launchExternalVideoRequest(
+                request: entry.toRequest(returnToCallerOnExit: false),
+                appModel: appModel,
+                historyStore: externalStore,
+              ),
             );
           },
         );

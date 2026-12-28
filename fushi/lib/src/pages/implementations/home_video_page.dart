@@ -79,6 +79,18 @@ import 'package:fushi/src/media/video/video_specs_service.dart';
 import 'package:fushi/src/media/video/video_specs_providers.dart';
 import 'package:fushi/src/media/torrent/anime_download_subscription.dart'
     show AnimeDownloadSubscription, AnimeDownloadSubscriptionStore;
+import 'package:fushi/src/media/video/external/external_video_history_entry.dart';
+import 'package:fushi/src/media/video/external/external_video_history_shelf.dart'
+    show ExternalVideoHistoryShelf;
+import 'package:fushi/src/media/video/external/external_video_history_store.dart';
+import 'package:fushi/src/media/video/external/external_video_launcher.dart'
+    show launchExternalVideoRequest, openExternalVideoHistoryStore;
+import 'package:fushi/src/media/video/stremio/stremio_continue_feed.dart'
+    show StremioContinueEntry, StremioContinueFeed;
+import 'package:fushi/src/media/video/stremio/stremio_gate.dart'
+    show isStremioSourcesAvailable;
+import 'package:fushi/src/utils/net/app_http_image.dart'
+    show AppCachedHttpImage;
 import 'package:fushi/src/media/video/video_continue_watching.dart';
 import 'package:fushi/src/media/video/video_home_layout.dart';
 import 'package:fushi/src/media/video/video_library_memo.dart';
@@ -1053,6 +1065,14 @@ class _HomeVideoPageState extends BaseModuleTabPageState<HomeVideoPage>
   /// TODO-2486：横滚行控制器（每行独立，横向偏移在 rebuild 间不串行）。
   final ScrollController _recentRowController = ScrollController();
   final ScrollController _subscriptionRowController = ScrollController();
+  final ScrollController _stremioRowController = ScrollController();
+  final ScrollController _externalVideoRowController = ScrollController();
+  ExternalVideoHistoryStore? _externalVideoStore;
+  List<ExternalVideoHistoryEntry> _externalVideos =
+      const <ExternalVideoHistoryEntry>[];
+  List<StremioContinueEntry> _stremioContinue = const <StremioContinueEntry>[];
+  bool _libraryStremioGateAtLastCheck = false;
+  bool _libraryExternalGateAtLastCheck = false;
 
   /// 「已更新未看」行的订阅表变更流；旧 JSON 订阅 store 走 [revision] 通知。
   StreamSubscription<void>? _downloadSubscriptionsSub;
@@ -1125,6 +1145,21 @@ class _HomeVideoPageState extends BaseModuleTabPageState<HomeVideoPage>
     // 「initState 完成前依赖 InheritedWidget」断言。
     // （门控基线已由上面的 _loadRemoteVideos() 首帧取数写入 _remoteGateAtLastLoad。）
     appModelNoUpdate.prefsRepo.addListener(_onPrefsChangedForRemoteGate);
+    _stremioContinue = StremioContinueFeed.instance.entries.toList(
+      growable: false,
+    );
+    StremioContinueFeed.instance.addListener(_onStremioContinueChanged);
+    _libraryStremioGateAtLastCheck =
+        appModelNoUpdate.prefsRepo.libraryShowStremio;
+    _libraryExternalGateAtLastCheck =
+        appModelNoUpdate.prefsRepo.libraryShowExternalVideo;
+    WidgetsBinding.instance.addPostFrameCallback((Duration _) {
+      if (!mounted) return;
+      unawaited(_attachExternalVideoHistory(appModelNoUpdate));
+      unawaited(
+        StremioContinueFeed.instance.ensureLoadedIfEnabled(appModelNoUpdate),
+      );
+    });
     // 页头遥控按钮：进页面、回前台、配对清单 / 互联开关变化时重探，build 不探。
     SyncRepository.fushiClientUrlsRevision.addListener(
       _onVideoRemoteConfigChanged,
@@ -1360,6 +1395,10 @@ class _HomeVideoPageState extends BaseModuleTabPageState<HomeVideoPage>
     _searchController.dispose();
     _recentRowController.dispose();
     _subscriptionRowController.dispose();
+    _stremioRowController.dispose();
+    _externalVideoRowController.dispose();
+    _externalVideoStore?.removeListener(_onExternalVideoHistoryChanged);
+    StremioContinueFeed.instance.removeListener(_onStremioContinueChanged);
     _videoUidsSub?.cancel();
     _videoUidsRefreshTimer?.cancel();
     _watchProgressSub?.cancel();
@@ -2355,6 +2394,22 @@ class _HomeVideoPageState extends BaseModuleTabPageState<HomeVideoPage>
   /// ——prefsRepo 的通知很频繁，不能每次都去动远端 future。
   void _onPrefsChangedForRemoteGate() {
     if (!mounted) return;
+    final bool libStremio = appModelNoUpdate.prefsRepo.libraryShowStremio;
+    final bool libExternal =
+        appModelNoUpdate.prefsRepo.libraryShowExternalVideo;
+    final bool shelfGatesChanged =
+        libStremio != _libraryStremioGateAtLastCheck ||
+        libExternal != _libraryExternalGateAtLastCheck;
+    if (shelfGatesChanged) {
+      _libraryStremioGateAtLastCheck = libStremio;
+      _libraryExternalGateAtLastCheck = libExternal;
+      if (libStremio) {
+        unawaited(
+          StremioContinueFeed.instance.ensureLoadedIfEnabled(appModelNoUpdate),
+        );
+      }
+      setState(() {});
+    }
     final bool gate = _shouldLoadRemoteVideos;
     if (gate == _remoteGateAtLastLoad &&
         _jellyfinGate == _jellyfinGateAtLastLoad) {
@@ -2368,6 +2423,43 @@ class _HomeVideoPageState extends BaseModuleTabPageState<HomeVideoPage>
     setState(() {
       _remoteFuture = _loadRemoteVideos();
     });
+  }
+
+  Future<void> _attachExternalVideoHistory(AppModel appModel) async {
+    try {
+      final ExternalVideoHistoryStore store =
+          await openExternalVideoHistoryStore(appModel);
+      await store.ensureLoaded();
+      if (!mounted) return;
+      if (!identical(_externalVideoStore, store)) {
+        _externalVideoStore?.removeListener(_onExternalVideoHistoryChanged);
+        _externalVideoStore = store;
+        store.addListener(_onExternalVideoHistoryChanged);
+      }
+      setState(() => _externalVideos = store.entries.toList(growable: false));
+    } catch (e, stack) {
+      ErrorLogService.instance.log(
+        'HomeVideoPage.attachExternalVideoHistory',
+        e,
+        stack,
+      );
+    }
+  }
+
+  void _onExternalVideoHistoryChanged() {
+    if (!mounted) return;
+    final ExternalVideoHistoryStore? store = _externalVideoStore;
+    if (store == null) return;
+    setState(() => _externalVideos = store.entries.toList(growable: false));
+  }
+
+  void _onStremioContinueChanged() {
+    if (!mounted) return;
+    setState(
+      () => _stremioContinue = StremioContinueFeed.instance.entries.toList(
+        growable: false,
+      ),
+    );
   }
 
   /// 每轮 [_loadRemoteVideos] 自增。后台重验（[_swapInRevalidatedList]）落定时
@@ -6651,7 +6743,10 @@ class _HomeVideoPageState extends BaseModuleTabPageState<HomeVideoPage>
                                   // 故门控与数据都并入 remoteVideos（否则整块消失=用户实报「远端的没有」）。
                                   if (widget.section ==
                                           VideoLibrarySection.home &&
-                                      (all.isNotEmpty || homeRemote.isNotEmpty))
+                                      (all.isNotEmpty ||
+                                          homeRemote.isNotEmpty ||
+                                          _showExternalVideoShelf ||
+                                          _showStremioShelf))
                                     SliverToBoxAdapter(
                                       child: _buildOverviewSection(
                                         all,
@@ -6687,7 +6782,9 @@ class _HomeVideoPageState extends BaseModuleTabPageState<HomeVideoPage>
                                   if (widget.section ==
                                           VideoLibrarySection.home &&
                                       all.isEmpty &&
-                                      homeRemote.isEmpty)
+                                      homeRemote.isEmpty &&
+                                      !_showExternalVideoShelf &&
+                                      !_showStremioShelf)
                                     SliverFillRemaining(
                                       hasScrollBody: false,
                                       child: _buildEmpty(),
@@ -6807,7 +6904,13 @@ class _HomeVideoPageState extends BaseModuleTabPageState<HomeVideoPage>
       remoteVideos,
       cardWidth,
     );
-    if (hero == null && subscriptionRow == null && recentRow == null) {
+    final Widget? externalShelf = _buildExternalVideoShelf();
+    final Widget? stremioShelf = _buildStremioContinueShelf(cardWidth);
+    if (hero == null &&
+        subscriptionRow == null &&
+        recentRow == null &&
+        externalShelf == null &&
+        stremioShelf == null) {
       return const SizedBox.shrink();
     }
     return Padding(
@@ -6827,8 +6930,85 @@ class _HomeVideoPageState extends BaseModuleTabPageState<HomeVideoPage>
             ),
           if (subscriptionRow != null) subscriptionRow,
           if (recentRow != null) recentRow,
+          if (externalShelf != null) externalShelf,
+          if (stremioShelf != null) stremioShelf,
         ],
       ),
+    );
+  }
+
+  bool get _showExternalVideoShelf =>
+      appModelNoUpdate.prefsRepo.libraryShowExternalVideo &&
+      _externalVideos.isNotEmpty;
+
+  bool get _showStremioShelf =>
+      isStremioSourcesAvailable &&
+      appModelNoUpdate.prefsRepo.libraryShowStremio &&
+      _stremioContinue.isNotEmpty;
+
+  Widget? _buildExternalVideoShelf() {
+    if (!_showExternalVideoShelf) return null;
+    final AppModel appModel = ref.read(appProvider);
+    return ExternalVideoHistoryShelf(
+      entries: _externalVideos,
+      controller: _externalVideoRowController,
+      onTapEntry: (ExternalVideoHistoryEntry entry) {
+        unawaited(
+          launchExternalVideoRequest(
+            request: entry.toRequest(returnToCallerOnExit: false),
+            appModel: appModel,
+            historyStore: _externalVideoStore,
+          ),
+        );
+      },
+      onRemoveEntry: (ExternalVideoHistoryEntry entry) async {
+        final ExternalVideoHistoryStore store =
+            _externalVideoStore ??
+            await openExternalVideoHistoryStore(appModel);
+        await store.remove(entry.id);
+      },
+      onClearAll: () async {
+        final ExternalVideoHistoryStore store =
+            _externalVideoStore ??
+            await openExternalVideoHistoryStore(appModel);
+        await store.clear();
+      },
+    );
+  }
+
+  Widget? _buildStremioContinueShelf(double cardWidth) {
+    if (!_showStremioShelf) return null;
+    final AppModel appModel = ref.read(appProvider);
+    final List<_VideoRowItem> items = <_VideoRowItem>[
+      for (final StremioContinueEntry entry in _stremioContinue)
+        _VideoRowItem(
+          recentMs: entry.lastWatchedAtMs,
+          spec: _RowCardSpec(
+            cardKey: ValueKey<String>('home_video_stremio_${entry.id}'),
+            focusId: FushiFocusId('home-video-stremio-${entry.id}'),
+            cover: entry.posterUrl != null && entry.posterUrl!.trim().isNotEmpty
+                ? AppCachedHttpImage(
+                    entry.posterUrl!.trim(),
+                    cacheKey: 'stremio:${entry.id}',
+                  )
+                : null,
+            title: entry.title,
+            secondaryText:
+                entry.episodeLabel ??
+                (entry.progress != null
+                    ? '${(entry.progress! * 100).round()}%'
+                    : null),
+            progress: entry.progress,
+            onTap: () => unawaited(entry.open(context, appModel)),
+          ),
+        ),
+    ];
+    return _buildHorizontalCardRow(
+      title: 'Stremio',
+      blocksKey: const ValueKey<String>('home_video_stremio_blocks'),
+      controller: _stremioRowController,
+      cardWidth: cardWidth,
+      items: items,
     );
   }
 
@@ -7743,6 +7923,8 @@ class _HomeVideoPageState extends BaseModuleTabPageState<HomeVideoPage>
                 title: spec.title,
                 subtitle: spec.secondaryText,
                 leadingIcon: spec.cloudBadge ? FushiIcons.cloud : null,
+                progress: spec.progress,
+                completed: (spec.progress ?? 0) >= 1,
                 tags: spec.tags,
               ),
             ),

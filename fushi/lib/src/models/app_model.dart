@@ -13636,6 +13636,16 @@ class AppModel
     }
   }
 
+  Future<bool> moveToBackUntilStopped() async {
+    try {
+      return await platformServices.lifecycle.moveTaskToBackUntilStopped();
+    } catch (e, stack) {
+      ErrorLogService.instance.log('AppModel.moveToBackUntilStopped', e, stack);
+      debugPrint('[Fushi] moveToBackUntilStopped failed: $e');
+      return false;
+    }
+  }
+
   // ── tags, card export, CSS (delegated) ──────────────────────────────
 
   String get savedTags => prefsRepo.savedTags;

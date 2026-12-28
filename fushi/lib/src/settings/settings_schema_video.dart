@@ -23,6 +23,12 @@ import 'package:fushi/src/media/video/video_mpv_config.dart';
 import 'package:fushi/src/media/video/video_orientation_policy.dart'
     show VideoEntryOrientation;
 import 'package:fushi/src/media/video/video_resume.dart';
+import 'package:fushi/src/media/video/external/external_video_history_shelf.dart'
+    show confirmClearExternalVideoHistory;
+import 'package:fushi/src/media/video/external/external_video_launcher.dart'
+    show openExternalVideoHistoryStore;
+import 'package:fushi/src/media/video/stremio/stremio_gate.dart'
+    show isStremioSourcesAvailable;
 import 'package:fushi/src/media/video/stremio/stremio_subtitle_tracks.dart'
     show VideoSubtitleSourcePriority;
 import 'package:fushi/src/media/video/video_settings_actions.dart';
@@ -1151,6 +1157,94 @@ SettingsDestination buildVideoDestination() {
                 database: settingsContext.appModel.database,
                 onCompleted: settingsContext.refresh,
               );
+            },
+          ),
+        ],
+      ),
+      // 外部与 YouTube 视频历史以及 Video Home 专用栏位开关（不投影进播放页快捷面板）。
+      SettingsSection(
+        id: 'video.section.external_sources',
+        presentation: SettingsSectionPresentation.alwaysExpanded,
+        title: t.external_video_history_section,
+        items: <SettingsItem>[
+          SettingsSwitchItem(
+            id: 'video.external.library_show_stremio',
+            title: t.library_show_stremio,
+            subtitle: t.library_show_stremio_hint,
+            icon: FushiIcons.globe,
+            defaultValue: true,
+            visible: (_) => isStremioSourcesAvailable,
+            value: (SettingsContext c) =>
+                c.appModel.prefsRepo.libraryShowStremio,
+            onChanged: (SettingsContext c, bool value) =>
+                c.appModel.prefsRepo.setLibraryShowStremio(value),
+          ),
+          SettingsSwitchItem(
+            id: 'video.external.library_show_external',
+            title: t.library_show_external_video,
+            subtitle: t.library_show_external_video_hint,
+            icon: FushiIcons.video,
+            defaultValue: true,
+            value: (SettingsContext c) =>
+                c.appModel.prefsRepo.libraryShowExternalVideo,
+            onChanged: (SettingsContext c, bool value) =>
+                c.appModel.prefsRepo.setLibraryShowExternalVideo(value),
+          ),
+          SettingsSwitchItem(
+            id: 'video.external.history_enabled',
+            title: t.external_video_history_enabled,
+            subtitle: t.external_video_history_enabled_hint,
+            icon: FushiIcons.history,
+            defaultValue: true,
+            value: (SettingsContext c) =>
+                c.appModel.prefsRepo.externalVideoHistoryEnabled,
+            onChanged: (SettingsContext c, bool value) =>
+                c.appModel.prefsRepo.setExternalVideoHistoryEnabled(value),
+          ),
+          SettingsSegmentedItem<int>(
+            id: 'video.external.history_limit',
+            title: t.external_video_history_limit,
+            subtitle: t.external_video_history_limit_hint,
+            icon: FushiIcons.listView,
+            dropdown: true,
+            defaultValue:
+                PreferencesRepository.defaultExternalVideoHistoryLimit,
+            options: <SettingsSegmentOption<int>>[
+              for (final int limit
+                  in PreferencesRepository.externalVideoHistoryLimitOptions)
+                SettingsSegmentOption<int>(value: limit, label: '$limit'),
+            ],
+            selected: (SettingsContext c) =>
+                c.appModel.prefsRepo.externalVideoHistoryLimit,
+            onChanged: (SettingsContext c, int value) async {
+              await c.appModel.prefsRepo.setExternalVideoHistoryLimit(value);
+              final store = await openExternalVideoHistoryStore(c.appModel);
+              await store.setMaxEntries(value);
+            },
+          ),
+          SettingsActionItem(
+            id: 'video.external.history_clear',
+            title: t.external_video_clear_history,
+            subtitle: t.external_video_clear_history_hint,
+            icon: FushiIcons.deleteSweep,
+            destructive: true,
+            cli: SettingsCliAction(
+              confirm: true,
+              run: (SettingsContext c, Map<String, String> _) async {
+                final store = await openExternalVideoHistoryStore(c.appModel);
+                await store.clear();
+                c.refresh();
+                return <String, Object?>{'cleared': true};
+              },
+            ),
+            onTap: (SettingsContext c) async {
+              final bool confirmed = await confirmClearExternalVideoHistory(
+                c.context,
+              );
+              if (!confirmed) return;
+              final store = await openExternalVideoHistoryStore(c.appModel);
+              await store.clear();
+              c.refresh();
             },
           ),
         ],

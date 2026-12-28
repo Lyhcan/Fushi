@@ -23,4 +23,7 @@ class IosLifecycleService implements PlatformLifecycleService {
 
   @override
   Future<void> moveTaskToBack() async {}
+
+  @override
+  Future<bool> moveTaskToBackUntilStopped() async => false;
 }

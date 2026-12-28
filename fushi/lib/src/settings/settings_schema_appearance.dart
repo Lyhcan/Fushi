@@ -18,6 +18,8 @@ import 'package:fushi/src/models/app_model.dart';
 import 'package:fushi/src/reader/eink_full_refresh.dart';
 import 'package:fushi/src/pages/implementations/home_widget_grid.dart'
     show homeWidgetEditRequested;
+import 'package:fushi/src/media/video/stremio/stremio_gate.dart'
+    show isStremioSourcesAvailable;
 import 'package:fushi/src/models/module_id.dart';
 import 'package:fushi/src/models/module_registry.dart';
 import 'package:fushi/src/second_screen/input/controller_lookup_target.dart';
@@ -910,6 +912,33 @@ SettingsSection buildHomePanelsSection() {
           homeShellTabNotifier.value = HomeTab.home;
           homeWidgetEditRequested.value = true;
         },
+      ),
+      SettingsSwitchItem(
+        id: 'navigation.home.show_stremio_continue',
+        title: t.home_show_stremio_continue,
+        subtitle: t.home_show_stremio_continue_hint,
+        icon: FushiIcons.globe,
+        defaultValue: true,
+        visible: (SettingsContext c) =>
+            isStremioSourcesAvailable &&
+            c.appModel.moduleVisibility.isEnabled(ModuleId.video),
+        value: (SettingsContext c) =>
+            c.appModel.prefsRepo.homeShowStremioContinue,
+        onChanged: (SettingsContext c, bool value) =>
+            c.appModel.prefsRepo.setHomeShowStremioContinue(value),
+      ),
+      SettingsSwitchItem(
+        id: 'navigation.home.show_external_video_continue',
+        title: t.home_show_external_video_continue,
+        subtitle: t.home_show_external_video_continue_hint,
+        icon: FushiIcons.history,
+        defaultValue: true,
+        visible: (SettingsContext c) =>
+            c.appModel.moduleVisibility.isEnabled(ModuleId.video),
+        value: (SettingsContext c) =>
+            c.appModel.prefsRepo.homeShowExternalVideoContinue,
+        onChanged: (SettingsContext c, bool value) =>
+            c.appModel.prefsRepo.setHomeShowExternalVideoContinue(value),
       ),
     ],
   );

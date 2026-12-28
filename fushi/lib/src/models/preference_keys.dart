@@ -405,6 +405,10 @@ const Set<String> kKnownPreferenceKeys = <String>{
   'extension_popup_independent_size',
   'extension_popup_max_height',
   'extension_popup_max_width',
+  // bool（默认 true）：是否保存从外部 / YouTube 打开的视频播放历史。
+  'external_video_history_enabled',
+  // int（默认 50，可选 20 / 50 / 100 / 200）：外部视频历史记录保留上限。
+  'external_video_history_limit',
   // bool，默认 true：「反馈有新回复时通知我」。开 = 移动端排后台检查（WorkManager /
   // BGTaskScheduler）、桌面运行中定时检查，新回复发系统通知；关 = 撤掉后台任务、
   // 不发系统通知（应用内提示照常）。见 feedback_reply_alerts.dart。
@@ -567,6 +571,10 @@ const Set<String> kKnownPreferenceKeys = <String>{
   // shown / hidden}`，缺省 = auto（按面板自己的默认判据）。见
   // models/home_dashboard_panel.dart 的 [HomeDashboardPanel]。随 Profile 走。
   'home_dashboard_panels',
+  // bool（默认 true）：是否在首页「继续观看」中显示外部与 YouTube 视频历史。
+  'home_show_external_video_continue',
+  // bool（默认 true）：是否在首页「继续观看」中显示 Stremio 条目。
+  'home_show_stremio_continue',
   // String 'focus' | 'overview'：首页「今日」格的版式（StudyGoalTodayLayout.wire）。
   // 缺省 focus = 一条目标大环 + 左右滑；overview = 全部目标列表。随 Profile 走。
   'home_today_layout',
@@ -652,6 +660,10 @@ const Set<String> kKnownPreferenceKeys = <String>{
   'library_organize_auto_since',
   // bool（默认 false）：用户点过 AI 整理的「会发送什么」说明并同意（设备本地）。
   'library_organize_consented',
+  // bool（默认 true）：是否在视频库首页显示独立的外部与 YouTube 视频栏。
+  'library_show_external_video',
+  // bool（默认 true）：是否在视频库首页显示独立的 Stremio 继续观看栏。
+  'library_show_stremio',
   // bool（默认 false）：连续收听提醒开关（反馈 5_mzP54WVx）；int 分钟（15..120，默认
   // 60）：提醒间隔。普通偏好，随 Profile / 备份走。见 media/listening_reminder.dart。
   'listening_reminder_enabled',

@@ -13,6 +13,8 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart' as yt;
 
+import 'package:fushi_core/fushi_core.dart'
+    show FushiDebugPrint, fushiDebugPrint;
 import 'package:fushi_engine/media/video/youtube_source_resolver.dart';
 
 const String _videoId = 'dQw4w9WgXcQ';
@@ -309,5 +311,54 @@ void main() {
         ]);
     expect(e.isTransportFailure, isFalse);
     expect(e.toString(), contains('B: no streams'));
+  });
+
+  test('兜底链失败与 sw.js_data 失败会经 fushiDebugPrint 输出诊断日志', () async {
+    final FushiDebugPrint original = fushiDebugPrint;
+    final List<String> logs = <String>[];
+    fushiDebugPrint = (String? message, {int? wrapWidth}) {
+      if (message != null) logs.add(message);
+    };
+    addTearDown(() => fushiDebugPrint = original);
+
+    await _failWith((http.Request req) async {
+      if (req.url.path == '/sw.js_data') {
+        return http.Response(")]}'[]", 200);
+      }
+      return http.Response(_playerBot(), 200);
+    });
+
+    expect(
+      logs.any(
+        (String l) =>
+            l.contains('[fushi][youtube] visitorData failed') &&
+            l.contains('elapsedMs=') &&
+            l.contains('error=FormatException:'),
+      ),
+      isTrue,
+      reason: 'logs=$logs',
+    );
+    expect(
+      logs.any(
+        (String l) =>
+            l.contains('[fushi][youtube] manifest client=VISIONOS') &&
+            l.contains('elapsedMs=') &&
+            l.contains('egress=false') &&
+            l.contains('error=FormatException:'),
+      ),
+      isTrue,
+      reason: 'logs=$logs',
+    );
+    expect(
+      logs.any(
+        (String l) =>
+            l.contains('[fushi][youtube] manifest client=ANDROID_VR') &&
+            l.contains('elapsedMs=') &&
+            l.contains('egress=') &&
+            l.contains('error='),
+      ),
+      isTrue,
+      reason: 'logs=$logs',
+    );
   });
 }

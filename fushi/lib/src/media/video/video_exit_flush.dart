@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart' show VoidCallback;
+import 'package:flutter/widgets.dart' show ModalRoute, NavigatorState;
 
 /// 「发起落库、不等它」的唯一原语（BUG-2119）。
 ///
@@ -43,4 +44,36 @@ void exitAfterPersist({
 }) {
   persistInBackground(persist: persist, onPersistError: onPersistError);
   exit();
+}
+
+/// Shared caller-return exit sequence for external video routes (`VideoFushiPage`
+/// and `ExternalVideoLaunchPage` when `returnToCallerOnExit == true`).
+///
+/// Synchronous pre-steps (blocking re-entry/touches, pausing playback, starting
+/// background persistence, unregistering from `ExternalMediaNavigation`) must
+/// already have executed before calling this helper.
+///
+/// Waits for [moveToBackUntilStopped] (real Android `onStop()` boundary, or
+/// immediate `false` in multi-window / cancelled / fallback cases) so the
+/// paused video frame or dark launcher surface stays intact throughout the
+/// entire `TO_BACK` transition, then runs [releaseAfterStopped] directly in Dart
+/// (without relying on VSync) and removes only the captured [route] via
+/// `NavigatorState.removeRoute` so a fast incoming intent can never be popped.
+Future<void> exitExternalVideoToCaller({
+  required Future<bool> Function() moveToBackUntilStopped,
+  required NavigatorState navigator,
+  required ModalRoute<dynamic>? route,
+  required VoidCallback releaseAfterStopped,
+}) async {
+  try {
+    await moveToBackUntilStopped();
+  } finally {
+    try {
+      releaseAfterStopped();
+    } finally {
+      if (route != null && route.isActive && navigator.mounted) {
+        navigator.removeRoute(route);
+      }
+    }
+  }
 }

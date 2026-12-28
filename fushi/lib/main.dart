@@ -195,6 +195,9 @@ import 'package:fushi/src/anki/ankimobile_repository.dart';
 import 'package:fushi/src/anki/card_source_router.dart';
 import 'package:fushi/src/anki/card_source_relocation_startup.dart';
 import 'package:fushi/src/anki/source_review_navigation.dart';
+import 'package:fushi/src/media/video/external/android_external_video_inbox.dart';
+import 'package:fushi/src/media/video/external/external_video_launcher.dart';
+import 'package:fushi/src/media/video/external/external_video_request.dart';
 import 'package:fushi/src/anki/pending_mining/pending_mine_relay.dart';
 import 'package:fushi/src/anki/pending_mining/pending_mining_anki_repository.dart';
 import 'package:fushi/src/anki/pending_mining/pending_mines_page.dart';
@@ -1193,6 +1196,14 @@ class _FushiReaderAppState extends ConsumerState<FushiReaderApp>
   /// 从这里取，走与桌面 open-with 同一条 [_routeExternalBook]。
   final AndroidOpenWithInbox _openWithInbox = AndroidOpenWithInbox();
 
+  /// Android external video intents ("Watch in Fushi" share alias + ACTION_VIEW).
+  final AndroidExternalVideoInbox _externalVideoInbox =
+      AndroidExternalVideoInbox();
+  bool _externalVideoInitialChecked = !Platform.isAndroid;
+  ExternalVideoRequest? _coldStartExternalVideo;
+  bool _coldStartExternalVideoConsumed = false;
+  bool _coldStartExternalVideoInvalidPending = false;
+
   /// 守卫：确保外部打开的视频只被打开一次（[build] 可能多次重建）。
   bool _externalVideoHandled = false;
   bool _externalBookHandled = false;
@@ -1290,6 +1301,39 @@ class _FushiReaderAppState extends ConsumerState<FushiReaderApp>
   bool _sourceNavigationScheduled = false;
   bool _sourceNavigationRunning = false;
   String? _openingCardSourceUrl;
+
+  Future<void> _handleAndroidExternalVideo(
+    Map<Object?, Object?> payload,
+  ) async {
+    final ExternalVideoRequest? request =
+        ExternalVideoRequest.fromAndroidPayload(payload);
+    final AppModel model = ref.read(appProvider);
+    final bool ready =
+        mounted &&
+        model.isInitialised &&
+        model.navigatorKey.currentState != null;
+    if (!ready) {
+      if (request == null) {
+        _coldStartExternalVideoInvalidPending = true;
+      } else {
+        _coldStartExternalVideo = request;
+        _coldStartExternalVideoConsumed = false;
+      }
+      _externalVideoInitialChecked = true;
+      if (mounted) setState(() {});
+      return;
+    }
+    _externalVideoInitialChecked = true;
+    if (request == null) {
+      FushiToast.show(
+        msg: t.external_video_invalid_share,
+        severity: ToastSeverity.error,
+      );
+      await model.moveToBack();
+      return;
+    }
+    await launchExternalVideoRequest(request: request, appModel: model);
+  }
 
   /// TODO-904 P0 回归：Windows 单实例守卫下，第二实例（文件关联 / 拖到 exe / CLI
   /// `fushi.exe "%1"`）不会自己起窗口，而是把视频路径经 WM_COPYDATA 转交首实例
@@ -1510,6 +1554,15 @@ class _FushiReaderAppState extends ConsumerState<FushiReaderApp>
     installDownloadGatewayChallengeSolver(ref.read(appProvider).navigatorKey);
 
     if (Platform.isAndroid) {
+      unawaited(
+        _externalVideoInbox
+            .start(onPayload: _handleAndroidExternalVideo)
+            .whenComplete(() {
+              if (mounted && !_externalVideoInitialChecked) {
+                setState(() => _externalVideoInitialChecked = true);
+              }
+            }),
+      );
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         intents.ReceiveIntent.getInitialIntent().then(
           (intent) => handleIntent(intent: intent, isInitial: true),
@@ -1963,6 +2016,7 @@ class _FushiReaderAppState extends ConsumerState<FushiReaderApp>
     _pendingMineArrivals?.cancel();
     _intentsSubscription?.cancel();
     _openWithInbox.stop();
+    _externalVideoInbox.stop();
     _iosUrlSubscription?.cancel();
     _systemColorRefreshDebounce?.cancel();
     _widgetSnapshots.dispose();
@@ -1990,6 +2044,13 @@ class _FushiReaderAppState extends ConsumerState<FushiReaderApp>
     required bool isInitial,
   }) async {
     if (intent == null || !mounted) {
+      return;
+    }
+
+    if (shouldIgnoreReceiveIntentForExternalVideo(
+      action: intent.action,
+      data: intent.data,
+    )) {
       return;
     }
 
@@ -3452,7 +3513,7 @@ class _FushiReaderAppState extends ConsumerState<FushiReaderApp>
         ),
       );
     }
-    if (!appModel.isInitialised) {
+    if (!appModel.isInitialised || !_externalVideoInitialChecked) {
       // TODO-1260：进入裸加载态即挂看门狗；超时前显示转圈，超时后显示逃生 UI。
       // 启动前的闪退报告提示在等用户选时不计时（初始化还没开始）。
       if (crashPrompt == null) _startLoadingWatchdogIfNeeded();
@@ -3577,6 +3638,18 @@ class _FushiReaderAppState extends ConsumerState<FushiReaderApp>
 
     // app 已初始化完成（走到这里说明 home 即将渲染）：若本次启动是「从 app 外
     // 打开视频」，在首帧后建/取 VideoBook 并打开播放页。只触发一次。
+    if (_coldStartExternalVideoInvalidPending) {
+      _coldStartExternalVideoInvalidPending = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        FushiToast.show(
+          msg: t.external_video_invalid_share,
+          severity: ToastSeverity.error,
+        );
+        unawaited(ref.read(appProvider).moveToBack());
+      });
+    }
+
     if (!_externalVideoHandled && _pendingExternalVideoPath != null) {
       _externalVideoHandled = true;
       final String videoPath = _pendingExternalVideoPath!;
@@ -3653,7 +3726,40 @@ class _FushiReaderAppState extends ConsumerState<FushiReaderApp>
             // 第二块屏：顶屏当前是哪个页面（companion 的上下文）。
             companionContextRouteObserver,
           ],
-          home: home,
+          initialRoute: '/',
+          onGenerateRoute: (RouteSettings settings) =>
+              MaterialPageRoute<void>(settings: settings, builder: (_) => home),
+          onGenerateInitialRoutes: (String initialRoute) {
+            final List<Route<dynamic>> routes = <Route<dynamic>>[
+              MaterialPageRoute<void>(
+                settings: const RouteSettings(name: '/'),
+                builder: (_) => home,
+              ),
+            ];
+            final ExternalVideoRequest? cold = _coldStartExternalVideo;
+            if (cold != null && !_coldStartExternalVideoConsumed) {
+              _coldStartExternalVideoConsumed = true;
+              _coldStartExternalVideo = null;
+              if (appModel.moduleVisibility.isEnabled(ModuleId.video)) {
+                routes.add(
+                  buildExternalVideoPageRoute(
+                    request: cold,
+                    appModel: appModel,
+                  ),
+                );
+              } else {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (!mounted) return;
+                  FushiToast.show(
+                    msg: t.module_disabled_hint,
+                    severity: ToastSeverity.info,
+                  );
+                  unawaited(ref.read(appProvider).moveToBack());
+                });
+              }
+            }
+            return routes;
+          },
           locale: locale,
           // material_ui 的 delegates 已含 Cupertino + Widgets 三份本地化。
           localizationsDelegates: GlobalMaterialLocalizations.delegates,

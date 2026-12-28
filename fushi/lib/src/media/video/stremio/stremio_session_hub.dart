@@ -338,7 +338,7 @@ class StremioSessionHub extends ChangeNotifier {
       _refreshDerived();
     } else if (kStremioCatalogOperations.contains(op)) {
       unawaited(_afterCatalogChange());
-    } else if (op == 'favorite') {
+    } else if (op == 'favorite' || op == 'progress') {
       notifyListeners();
     }
   }

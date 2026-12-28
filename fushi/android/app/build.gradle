@@ -244,6 +244,7 @@ android {
         def fushiDeepLinkScheme = fushiBenchEnabled ? "fushi-bench" : "fushi"
         manifestPlaceholders += [
             fushiAppLabel: fushiBenchEnabled ? "Fushi Bench" : "Fushi",
+            fushiWatchLabel: fushiBenchEnabled ? "Watch in Fushi Bench" : "Watch in Fushi",
             fushiDeepLinkScheme: fushiDeepLinkScheme,
         ]
         resValue "string", "fushi_deep_link_scheme", fushiDeepLinkScheme

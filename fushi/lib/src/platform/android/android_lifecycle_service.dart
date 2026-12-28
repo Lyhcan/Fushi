@@ -25,4 +25,11 @@ class AndroidLifecycleService implements PlatformLifecycleService {
   @override
   Future<void> moveTaskToBack() async =>
       FushiChannels.lifecycle.invokeMethod<void>('moveTaskToBack');
+
+  @override
+  Future<bool> moveTaskToBackUntilStopped() async =>
+      await FushiChannels.lifecycle.invokeMethod<bool>(
+        'moveTaskToBackUntilStopped',
+      ) ??
+      false;
 }

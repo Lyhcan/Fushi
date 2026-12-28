@@ -25,6 +25,10 @@ bool videoResourceRequiresLocalCheck(String? videoPath) {
   final String trimmed = videoPath.trim();
   if (trimmed.isEmpty) return false;
   if (isPlayableStreamUrl(trimmed)) return false;
+  final String lower = trimmed.toLowerCase();
+  if (lower.startsWith('content://') || lower.startsWith('fd://')) {
+    return false;
+  }
   // 在线视频源入库集：起播时向扩展取流，没有本地文件可校验。
   if (isAnimeSourceVideoPath(trimmed)) return false;
   // 媒体服务器入库条目：起播时按服务器配置取流，同上。

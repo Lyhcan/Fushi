@@ -7779,6 +7779,39 @@ class VideoPlayerController extends ChangeNotifier
     );
   }
 
+  /// Public idempotent native player teardown used after Android `onStop()` on
+  /// external caller exits (where Flutter VSync is paused and `State.dispose()`
+  /// may not run until the app resumes).
+  ///
+  /// Releases `libmpv` / `MediaCodec` handles and clears `_player` so a later
+  /// [dispose] is a safe no-op for native resources, while keeping the
+  /// [ChangeNotifier] and child-observed [ValueNotifier]s alive until
+  /// `State.dispose()` finishes unmounting widgets.
+  Future<void> releaseNativePlayer() async {
+    _live.remove(this);
+    _tick?.cancel();
+    _tick = null;
+    _stopCacheSpeedSampling();
+    hdrCompositorActive.value = false;
+    if (identical(_hdrCompositorOwner, this)) {
+      _hdrCompositorOwner = null;
+      unawaited(
+        _hdrChannel.setCompositorHdrOutput(
+          enabled: false,
+          sdrWhiteNits: kScRgbWhiteNits,
+        ),
+      );
+    }
+    if (_player == null && _aacsSessions.isEmpty) return;
+    final Future<void> nativeDisposal = _releaseMediaHandles().catchError((
+      Object e,
+    ) {
+      debugPrint('[video-dispose] releaseNativePlayer failed: $e');
+    });
+    _pendingNativeDisposal = nativeDisposal;
+    await nativeDisposal;
+  }
+
   /// TODO-1212：可 await 的文件句柄释放（[MediaHandleRegistry] 迁移前调用）。
   /// 先 `await _player.dispose()` 真放掉底层 libmpv 视频/字幕文件句柄再返回，之后
   /// 数据根 rename 不会撞「文件被占用」。置 `_player=null` 使后续 [dispose] 的

@@ -3167,6 +3167,71 @@ class PreferencesRepository extends ChangeNotifier
     notifyListeners();
   }
 
+  static const int defaultExternalVideoHistoryLimit = 50;
+  static const List<int> externalVideoHistoryLimitOptions = <int>[
+    20,
+    50,
+    100,
+    200,
+  ];
+
+  bool get homeShowStremioContinue =>
+      getPref('home_show_stremio_continue', defaultValue: true) as bool;
+
+  Future<void> setHomeShowStremioContinue(bool value) async {
+    await setPref('home_show_stremio_continue', value);
+    notifyListeners();
+  }
+
+  bool get homeShowExternalVideoContinue =>
+      getPref('home_show_external_video_continue', defaultValue: true) as bool;
+
+  Future<void> setHomeShowExternalVideoContinue(bool value) async {
+    await setPref('home_show_external_video_continue', value);
+    notifyListeners();
+  }
+
+  bool get libraryShowStremio =>
+      getPref('library_show_stremio', defaultValue: true) as bool;
+
+  Future<void> setLibraryShowStremio(bool value) async {
+    await setPref('library_show_stremio', value);
+    notifyListeners();
+  }
+
+  bool get libraryShowExternalVideo =>
+      getPref('library_show_external_video', defaultValue: true) as bool;
+
+  Future<void> setLibraryShowExternalVideo(bool value) async {
+    await setPref('library_show_external_video', value);
+    notifyListeners();
+  }
+
+  bool get externalVideoHistoryEnabled =>
+      getPref('external_video_history_enabled', defaultValue: true) as bool;
+
+  Future<void> setExternalVideoHistoryEnabled(bool value) async {
+    await setPref('external_video_history_enabled', value);
+    notifyListeners();
+  }
+
+  int get externalVideoHistoryLimit {
+    final Object? raw = getPref(
+      'external_video_history_limit',
+      defaultValue: defaultExternalVideoHistoryLimit,
+    );
+    final int parsed = raw is int
+        ? raw
+        : (raw is num ? raw.toInt() : int.tryParse('$raw') ?? 0);
+    return parsed >= 1 ? parsed : defaultExternalVideoHistoryLimit;
+  }
+
+  Future<void> setExternalVideoHistoryLimit(int value) async {
+    final int clamped = value < 1 ? defaultExternalVideoHistoryLimit : value;
+    await setPref('external_video_history_limit', clamped);
+    notifyListeners();
+  }
+
   /// 「模糊 NSFW 封面」：标成 NSFW 的作品（`media_nsfw_flags`、NSFW 合集成员、
   /// 成人向游戏）封面在库页 / 继续卡等处打模糊。默认开——用户标 NSFW 就是为了
   /// 不露封面；想临时看清再到设置里关。

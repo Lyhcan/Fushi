@@ -67,6 +67,8 @@ public final class ChannelNames {
     // 「用其他应用打开」/ 分享进来的书 / 漫画文件（拍板台 oeJzVRQ9p1）：原生把 content://
     // 复制进缓存，Dart 取走后入库。实现见 OpenWithChannel，Dart 门面 android_open_with.dart。
     public static final String OPEN_WITH = PREFIX + "/open_with";
+    // External video intents (Watch in Fushi share alias + ACTION_VIEW video/* / HLS / DASH).
+    public static final String EXTERNAL_VIDEO = PREFIX + "/external_video";
     // Android 文件分享（BUG-4740）：share_plus 在主线程整份拷贝文件会 ANR，Android 的
     // 文件分享改走这条。实现见 FushiShareChannel.kt，Dart 门面 fushi_share.dart。
     public static final String SHARE = PREFIX + "/share";

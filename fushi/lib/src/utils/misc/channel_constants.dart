@@ -82,6 +82,12 @@ abstract final class FushiChannels {
   /// `lib/src/media/import/android_open_with.dart`。
   static const MethodChannel openWith = MethodChannel('$_prefix/open_with');
 
+  /// External video intents ("Watch in Fushi" share alias and `ACTION_VIEW`
+  /// video/stream player entry). Native counterpart: `ExternalVideoChannel.java`.
+  static const MethodChannel externalVideo = MethodChannel(
+    '$_prefix/external_video',
+  );
+
   /// Android 系统代理（Wi-Fi 手动 / PAC / 全局 HTTP 代理）。原生侧
   /// `SystemProxyChannel.java`，Dart 门面 `android_system_proxy.dart`。
   static const MethodChannel systemProxy = MethodChannel(

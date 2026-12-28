@@ -27,6 +27,10 @@ import 'package:fushi/src/media/collections/collection_continue.dart';
 import 'package:fushi/src/media/media_item.dart';
 import 'package:fushi/src/media/privacy/media_visibility.dart';
 import 'package:fushi/src/media/sources/book_media_identifier.dart';
+import 'package:fushi/src/media/video/external/external_video_history_entry.dart';
+import 'package:fushi/src/media/video/external/youtube_video_ref.dart';
+import 'package:fushi/src/media/video/stremio/stremio_continue_feed.dart'
+    show StremioContinueEntry;
 import 'package:fushi/src/mining/galgame_library.dart';
 import 'package:fushi/src/models/module_id.dart';
 import 'package:fushi/src/models/module_registry.dart' show moduleOfMediaKind;
@@ -186,6 +190,38 @@ final class HomeContinueServerUnit extends HomeContinueUnit {
   ModuleId get module => candidate.isVideo ? ModuleId.video : ModuleId.books;
 }
 
+/// Stremio Continue Watching 条目（中性模型，不泄漏 `package:fushi_stremio`）。
+final class HomeContinueStremioUnit extends HomeContinueUnit {
+  const HomeContinueStremioUnit(this.entry);
+
+  final StremioContinueEntry entry;
+
+  @override
+  int get recentMs => entry.lastWatchedAtMs;
+  @override
+  String? get collectionName => null;
+  @override
+  String get title => entry.title;
+  @override
+  ModuleId get module => ModuleId.video;
+}
+
+/// 外部与 YouTube 视频历史条目（来自 `ExternalVideoHistoryStore`）。
+final class HomeContinueExternalVideoUnit extends HomeContinueUnit {
+  const HomeContinueExternalVideoUnit(this.entry);
+
+  final ExternalVideoHistoryEntry entry;
+
+  @override
+  int get recentMs => entry.lastWatchedAtMs;
+  @override
+  String? get collectionName => null;
+  @override
+  String get title => entry.title;
+  @override
+  ModuleId get module => ModuleId.video;
+}
+
 /// 合集续播目标：续播的那一集、它在组内的下标、组大小。
 typedef HomeContinueVideoTarget = ({VideoBookRow row, int index, int count});
 
@@ -212,6 +248,10 @@ class HomeContinueInputs {
     required this.audiobookshelfGate,
     required this.isModuleEnabled,
     this.videoResumeTargetOf,
+    this.stremio = const <StremioContinueEntry>[],
+    this.stremioGate = false,
+    this.externalVideos = const <ExternalVideoHistoryEntry>[],
+    this.externalVideoGate = false,
     this.limit = kHomeContinueLimit,
   });
 
@@ -269,14 +309,78 @@ class HomeContinueInputs {
 
   /// 模块开关（`ModuleVisibility.isEnabled`）。
   final bool Function(ModuleId module) isModuleEnabled;
+
+  /// Stremio 继续观看条目（中性模型；开关关闭时仍传，由 [stremioGate] 过滤）。
+  final List<StremioContinueEntry> stremio;
+  final bool stremioGate;
+
+  /// 外部与 YouTube 视频历史条目（开关关闭时仍传，由 [externalVideoGate] 过滤）。
+  final List<ExternalVideoHistoryEntry> externalVideos;
+  final bool externalVideoGate;
+
   final int limit;
+}
+
+String? _youtubeVideoIdOfVideoBook(VideoBookRow row) {
+  const String prefix = 'video/stream/yt:';
+  if (row.bookUid.startsWith(prefix)) {
+    final String id = row.bookUid.substring(prefix.length).trim();
+    if (id.isNotEmpty) return id;
+  }
+  return YouTubeVideoRef.tryParse(row.videoPath)?.videoId;
+}
+
+String? _youtubeVideoIdOfExternal(ExternalVideoHistoryEntry entry) {
+  final String? explicit = entry.youtubeVideoId?.trim();
+  if (explicit != null && explicit.isNotEmpty) return explicit;
+  if (entry.id.startsWith('yt:')) {
+    final String id = entry.id.substring(3).trim();
+    if (id.isNotEmpty) return id;
+  }
+  return null;
 }
 
 /// 首页「继续」的编排（见文件头）。dashboard 的「继续」区与侧栏首页速览共用。
 List<HomeContinueUnit> composeHomeContinue(HomeContinueInputs input) {
   final List<HomeContinueUnit> units = <HomeContinueUnit>[];
   units.addAll(_bookUnits(input));
-  units.addAll(_videoUnits(input));
+  final List<HomeContinueVideoUnit> videoUnits = _videoUnits(input);
+  if (input.externalVideoGate && input.externalVideos.isNotEmpty) {
+    final Map<String, int> localIdxByYtId = <String, int>{};
+    for (int i = 0; i < videoUnits.length; i++) {
+      final String? ytId = _youtubeVideoIdOfVideoBook(videoUnits[i].row);
+      if (ytId != null) localIdxByYtId[ytId] = i;
+    }
+    final Set<int> supersededLocalIndices = <int>{};
+    final List<HomeContinueExternalVideoUnit> externalToAdd =
+        <HomeContinueExternalVideoUnit>[];
+    for (final ExternalVideoHistoryEntry ext in input.externalVideos) {
+      final String? ytId = _youtubeVideoIdOfExternal(ext);
+      final int? localIdx = ytId == null ? null : localIdxByYtId[ytId];
+      if (localIdx != null) {
+        final HomeContinueVideoUnit localUnit = videoUnits[localIdx];
+        if (ext.lastWatchedAtMs > localUnit.recentMs) {
+          supersededLocalIndices.add(localIdx);
+          externalToAdd.add(HomeContinueExternalVideoUnit(ext));
+        }
+      } else {
+        externalToAdd.add(HomeContinueExternalVideoUnit(ext));
+      }
+    }
+    for (int i = 0; i < videoUnits.length; i++) {
+      if (!supersededLocalIndices.contains(i)) {
+        units.add(videoUnits[i]);
+      }
+    }
+    units.addAll(externalToAdd);
+  } else {
+    units.addAll(videoUnits);
+  }
+  if (input.stremioGate && input.stremio.isNotEmpty) {
+    for (final StremioContinueEntry entry in input.stremio) {
+      units.add(HomeContinueStremioUnit(entry));
+    }
+  }
   units.addAll(_gameUnits(input));
   // 互联 host 的远端补位：远端合集已在候选层收敛成一合集一卡；本地已出同名合集
   // 卡的再去掉（反馈 GonyeE75Kd：同名卡刷屏）。

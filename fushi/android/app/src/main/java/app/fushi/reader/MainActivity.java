@@ -108,6 +108,8 @@ public class MainActivity extends AudioServiceActivity {
     // tearing the download session down and forcing a re-download.
     private MethodChannel.Result pendingInstallResult;
     private String pendingInstallApkPath;
+    private final MoveTaskToBackCoordinator moveTaskToBackCoordinator =
+            new MoveTaskToBackCoordinator();
     private final ExecutorService ioExecutor = Executors.newFixedThreadPool(2);
 
     // Reader opens this gate when volume-key page turning is enabled so
@@ -262,14 +264,19 @@ public class MainActivity extends AudioServiceActivity {
         // 「用其他应用打开」/ 分享进来的书（OpenWithChannel）。重建（savedInstanceState
         // 非空）时 getIntent() 还是当初那个已经收过的 intent，不再收第二次。
         if (savedInstanceState == null) {
-            OpenWithChannel.offer(this, getIntent());
+            if (!ExternalVideoChannel.offer(this, getIntent())) {
+                OpenWithChannel.offer(this, getIntent());
+            }
         }
     }
 
     @Override
     protected void onNewIntent(@NonNull Intent intent) {
         super.onNewIntent(intent);
-        OpenWithChannel.offer(this, intent);
+        moveTaskToBackCoordinator.onNewIntent();
+        if (!ExternalVideoChannel.offer(this, intent)) {
+            OpenWithChannel.offer(this, intent);
+        }
     }
 
     // BUG-195: On API 26+ every View defaults to defaultFocusHighlightEnabled=true,
@@ -444,8 +451,10 @@ public class MainActivity extends AudioServiceActivity {
         }
         FloatingBallChannel.detach(getFlutterEngine());
         SecondScreenDisplay.detach();
+        ExternalVideoChannel.detach();
         OpenWithChannel.detach();
         ioExecutor.shutdownNow();
+        moveTaskToBackCoordinator.onDestroy();
         super.onDestroy();
     }
 
@@ -657,7 +666,14 @@ public class MainActivity extends AudioServiceActivity {
         if (gamepadAnalog != null) {
             gamepadAnalog.onPause(now);
         }
+        moveTaskToBackCoordinator.onPause();
         super.onPause();
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        moveTaskToBackCoordinator.onStop();
     }
 
     // Mirror the OS hardware-volume-key behaviour without routing the key through
@@ -783,6 +799,7 @@ public class MainActivity extends AudioServiceActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        moveTaskToBackCoordinator.onResume();
         // BUG-3602/3603：截屏 OCR 的宿主 Activity 被 ROM 静默丢弃、或 screenOcrFinished
         // 在主界面销毁期间没送到时，应用内悬浮球会一直藏着；回到前台时按真实状态收尾。
         FloatingBallChannel.onHostResumed();
@@ -907,6 +924,7 @@ public class MainActivity extends AudioServiceActivity {
         ProcessExitChannel.registerWith(flutterEngine, getApplicationContext());
         // 「用其他应用打开」/ 分享进来的书：content:// 复制进缓存后交 Dart 入库。
         OpenWithChannel.registerWith(flutterEngine, getApplicationContext());
+        ExternalVideoChannel.registerWith(flutterEngine, getApplicationContext());
         MigrationChannelHandler.registerWith(flutterEngine, getApplicationContext());
         DownloadKeepAliveService.registerWith(flutterEngine, getApplicationContext());
         // 通知渠道显示名跟界面语言（拍板台 left3621）。
@@ -1613,7 +1631,19 @@ public class MainActivity extends AudioServiceActivity {
 
         new MethodChannel(flutterEngine.getDartExecutor().getBinaryMessenger(), LIFECYCLE_CHANNEL)
             .setMethodCallHandler((call, result) -> {
-                if ("moveTaskToBack".equals(call.method)) {
+                final boolean waitUntilStopped =
+                        "moveTaskToBackUntilStopped".equals(call.method)
+                                || ("moveTaskToBack".equals(call.method)
+                                        && Boolean.TRUE.equals(call.argument("waitUntilStopped")));
+                if (waitUntilStopped) {
+                    final boolean inMultiWindow =
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+                                    && isInMultiWindowMode();
+                    moveTaskToBackCoordinator.request(
+                            inMultiWindow,
+                            () -> moveTaskToBack(true),
+                            result::success);
+                } else if ("moveTaskToBack".equals(call.method)) {
                     moveTaskToBack(true);
                     result.success(null);
                 } else {

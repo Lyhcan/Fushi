@@ -21,6 +21,8 @@ class FakeLifecycleService implements PlatformLifecycleService {
   bool restartCalled = false;
   bool exitCalled = false;
   bool moveTaskToBackCalled = false;
+  bool moveTaskToBackUntilStoppedCalled = false;
+  Future<bool> Function()? onMoveTaskToBackUntilStopped;
   bool supportsRestartValue = false;
 
   @override
@@ -39,6 +41,13 @@ class FakeLifecycleService implements PlatformLifecycleService {
   @override
   Future<void> moveTaskToBack() async {
     moveTaskToBackCalled = true;
+  }
+
+  @override
+  Future<bool> moveTaskToBackUntilStopped() async {
+    moveTaskToBackUntilStoppedCalled = true;
+    final Future<bool> Function()? cb = onMoveTaskToBackUntilStopped;
+    return cb != null ? await cb() : false;
   }
 }
 

@@ -23,6 +23,16 @@ import 'package:fushi/src/media/sources/manga_fushi_source.dart';
 import 'package:fushi/src/media/nsfw/media_nsfw_cover.dart';
 import 'package:fushi/src/media/privacy/media_visibility.dart';
 import 'package:fushi/src/media/sources/reader_fushi_source.dart';
+import 'package:fushi/src/media/video/external/external_video_history_entry.dart';
+import 'package:fushi/src/media/video/external/external_video_history_shelf.dart'
+    show formatExternalVideoProgressLabel, showExternalVideoItemMenu;
+import 'package:fushi/src/media/video/external/external_video_history_store.dart';
+import 'package:fushi/src/media/video/external/external_video_launcher.dart'
+    show launchExternalVideoRequest, openExternalVideoHistoryStore;
+import 'package:fushi/src/media/video/stremio/stremio_continue_feed.dart'
+    show StremioContinueEntry, StremioContinueFeed;
+import 'package:fushi/src/media/video/stremio/stremio_gate.dart'
+    show isStremioSourcesAvailable;
 import 'package:fushi/src/media/video/media_server/media_server_library.dart'
     show localMediaServerItemKeyOfVideo;
 import 'package:fushi/i18n/strings.g.dart';
@@ -659,6 +669,8 @@ class _ContinueEntry {
     this.game,
     this.remote,
     this.server,
+    this.stremio,
+    this.externalVideo,
     this.seriesBooks = const <MediaItem>[],
     this.seriesCount = 0,
   });
@@ -740,6 +752,12 @@ class _ContinueEntry {
   /// 视频类 [kind] 为 [MediaKind.video]；ABS 有声书 [kind] 为 null（见 [kind]），
   /// 归书模块（ABS 标签页住在书库里）。
   final ServerContinueCandidate? server;
+
+  /// Stremio Continue Watching 条目（中性模型）。
+  final StremioContinueEntry? stremio;
+
+  /// 外部与 YouTube 视频历史条目。
+  final ExternalVideoHistoryEntry? externalVideo;
 }
 
 /// 首页本地聚合的一次完整结果（[_HomeDashboardPageState._loadDashboardDataUnsafe]
@@ -946,6 +964,13 @@ class _HomeDashboardPageState extends BaseModuleTabPageState<HomeDashboardPage>
   /// 上次取数时的混排门控签名（偏好翻转时据此立即重取 / 清空）。
   String? _serverContinueGateAtLastLoad;
 
+  ExternalVideoHistoryStore? _externalVideoStore;
+  List<ExternalVideoHistoryEntry> _externalVideos =
+      const <ExternalVideoHistoryEntry>[];
+  List<StremioContinueEntry> _stremioContinue = const <StremioContinueEntry>[];
+  bool _homeStremioGateAtLastCheck = false;
+  bool _homeExternalGateAtLastCheck = false;
+
   /// 远端封面取图器（互联 client 可用时非空；喂 [RemoteCoverImage]）。
   RemoteCoverFetcher? _remoteCoverFetcher;
 
@@ -1118,6 +1143,24 @@ class _HomeDashboardPageState extends BaseModuleTabPageState<HomeDashboardPage>
     _serverContinue = ServerContinueFeed.of(
       ref.read(appProvider).database,
     ).current;
+    _stremioContinue = StremioContinueFeed.instance.entries.toList(
+      growable: false,
+    );
+    StremioContinueFeed.instance.addListener(_onStremioContinueChanged);
+    final AppModel initialAppModel = ref.read(appProvider);
+    _homeStremioGateAtLastCheck =
+        initialAppModel.prefsRepo.homeShowStremioContinue;
+    _homeExternalGateAtLastCheck =
+        initialAppModel.prefsRepo.homeShowExternalVideoContinue;
+    WidgetsBinding.instance.addPostFrameCallback((Duration _) {
+      if (!mounted) return;
+      unawaited(_attachExternalVideoHistory(ref.read(appProvider)));
+      unawaited(
+        StremioContinueFeed.instance.ensureLoadedIfEnabled(
+          ref.read(appProvider),
+        ),
+      );
+    });
     // 「本版新内容」：没有基线（新装 / 降级）先定基线，升级上来的才出卡片。
     unawaited(ref.read(appProvider).whatsNew?.ensureBaseline());
     unawaited(_loadDashboardData());
@@ -1175,9 +1218,60 @@ class _HomeDashboardPageState extends BaseModuleTabPageState<HomeDashboardPage>
       setState(() {});
       unawaited(_loadServerContinue());
     }
+    final bool stremioGate = appModel.prefsRepo.homeShowStremioContinue;
+    final bool externalGate = appModel.prefsRepo.homeShowExternalVideoContinue;
+    if (stremioGate != _homeStremioGateAtLastCheck ||
+        externalGate != _homeExternalGateAtLastCheck) {
+      _homeStremioGateAtLastCheck = stremioGate;
+      _homeExternalGateAtLastCheck = externalGate;
+      setState(() {});
+      if (stremioGate) {
+        unawaited(StremioContinueFeed.instance.ensureLoadedIfEnabled(appModel));
+      }
+    }
     final bool gate = appModel.prefsRepo.showRemoteEntries;
     if (gate == _remoteGateAtLastLoad) return;
     unawaited(_loadRemoteDashboardData());
+  }
+
+  Future<void> _attachExternalVideoHistory(AppModel appModel) async {
+    try {
+      final ExternalVideoHistoryStore store =
+          await openExternalVideoHistoryStore(appModel);
+      await store.ensureLoaded();
+      if (!mounted) return;
+      if (!identical(_externalVideoStore, store)) {
+        _externalVideoStore?.removeListener(_onExternalVideoHistoryChanged);
+        _externalVideoStore = store;
+        store.addListener(_onExternalVideoHistoryChanged);
+      }
+      final List<ExternalVideoHistoryEntry> next = store.entries.toList(
+        growable: false,
+      );
+      setState(() => _externalVideos = next);
+    } catch (e, stack) {
+      ErrorLogService.instance.log(
+        'HomeDashboardPage.attachExternalVideoHistory',
+        e,
+        stack,
+      );
+    }
+  }
+
+  void _onExternalVideoHistoryChanged() {
+    if (!mounted) return;
+    final ExternalVideoHistoryStore? store = _externalVideoStore;
+    if (store == null) return;
+    setState(() => _externalVideos = store.entries.toList(growable: false));
+  }
+
+  void _onStremioContinueChanged() {
+    if (!mounted) return;
+    setState(
+      () => _stremioContinue = StremioContinueFeed.instance.entries.toList(
+        growable: false,
+      ),
+    );
   }
 
   /// 追踪状态版本号（[initState] 挂监听，[dispose] 解除）。
@@ -1336,6 +1430,8 @@ class _HomeDashboardPageState extends BaseModuleTabPageState<HomeDashboardPage>
     _galgameRepo?.removeListener(_scheduleReload);
     _trackingRevision?.removeListener(_scheduleReload);
     _prefsRepoForRemoteGate?.removeListener(_onPrefsChangedForRemoteGate);
+    _externalVideoStore?.removeListener(_onExternalVideoHistoryChanged);
+    StremioContinueFeed.instance.removeListener(_onStremioContinueChanged);
     homeWidgetEditRequested.removeListener(_onWidgetEditRequested);
     _dashboardScrollController.dispose();
     _toolbarScroll.dispose();
@@ -3144,6 +3240,11 @@ class _HomeDashboardPageState extends BaseModuleTabPageState<HomeDashboardPage>
         _remoteContinue,
         _serverContinue,
         _serverContinueGates(appModel).signature,
+        _stremioContinue,
+        _externalVideos,
+        appModel.prefsRepo.homeShowStremioContinue,
+        appModel.prefsRepo.homeShowExternalVideoContinue,
+        isStremioSourcesAvailable,
         _moduleVisibilityMask(appModel.moduleVisibility),
         t,
       ],
@@ -3220,6 +3321,12 @@ class _HomeDashboardPageState extends BaseModuleTabPageState<HomeDashboardPage>
         server: _serverContinue,
         mediaServerGate: gates.mediaServers,
         audiobookshelfGate: gates.audiobookshelf,
+        stremio: _stremioContinue,
+        stremioGate:
+            isStremioSourcesAvailable &&
+            appModel.prefsRepo.homeShowStremioContinue,
+        externalVideos: _externalVideos,
+        externalVideoGate: appModel.prefsRepo.homeShowExternalVideoContinue,
         isModuleEnabled: appModel.moduleVisibility.isEnabled,
       ),
     );
@@ -3264,6 +3371,31 @@ class _HomeDashboardPageState extends BaseModuleTabPageState<HomeDashboardPage>
         badgeLabel: candidate.badgeLabel,
         collectionName: candidate.collectionName,
         server: candidate,
+      ),
+    HomeContinueStremioUnit(:final StremioContinueEntry entry) =>
+      _ContinueEntry(
+        kind: MediaKind.video,
+        title: entry.title,
+        recentMs: entry.lastWatchedAtMs,
+        progress: entry.progress,
+        badgeLabel:
+            entry.episodeLabel ??
+            (entry.progress != null
+                ? '${(entry.progress! * 100).round()}%'
+                : null),
+        stremio: entry,
+      ),
+    HomeContinueExternalVideoUnit(:final ExternalVideoHistoryEntry entry) =>
+      _ContinueEntry(
+        kind: MediaKind.video,
+        title: entry.title,
+        recentMs: entry.lastWatchedAtMs,
+        progress: entry.progress,
+        badgeLabel: formatExternalVideoProgressLabel(
+          entry,
+          fallbackExternalLabel: t.external_video_source_label,
+        ),
+        externalVideo: entry,
       ),
   };
 
@@ -3628,6 +3760,12 @@ class _HomeDashboardPageState extends BaseModuleTabPageState<HomeDashboardPage>
       if (collectionName != null && collectionName != entry.title) entry.title,
       if (entry.remote != null) _remoteDeviceName ?? t.home_remote_source,
       if (server != null) server.serverName,
+      if (entry.stremio != null) 'Stremio',
+      if (entry.externalVideo case final ExternalVideoHistoryEntry ext)
+        externalVideoOriginLabel(
+          ext,
+          fallbackExternalLabel: t.external_video_source_label,
+        ),
     ].join(' · ');
     final int recent = entry.recentMs;
     final ImageProvider? image = _videoCoverImage(entry);
@@ -3661,6 +3799,11 @@ class _HomeDashboardPageState extends BaseModuleTabPageState<HomeDashboardPage>
       progress: entry.progress,
       progressLabel: entry.badgeLabel,
       onOpen: () => unawaited(_openContinueEntry(appModel, entry)),
+      onLongPress: entry.externalVideo == null
+          ? null
+          : () => unawaited(
+              _showExternalContinueMenu(appModel, entry.externalVideo!),
+            ),
     );
   }
 
@@ -3695,6 +3838,11 @@ class _HomeDashboardPageState extends BaseModuleTabPageState<HomeDashboardPage>
       progress: entry.progress,
       mark: _trackingMarkOf(entry),
       onOpen: () => unawaited(_openContinueEntry(appModel, entry)),
+      onLongPress: entry.externalVideo == null
+          ? null
+          : () => unawaited(
+              _showExternalContinueMenu(appModel, entry.externalVideo!),
+            ),
     );
   }
 
@@ -4324,6 +4472,18 @@ class _HomeDashboardPageState extends BaseModuleTabPageState<HomeDashboardPage>
   /// → null（卡片按竖卡画占位）。
   ImageProvider? _videoCoverImage(_ContinueEntry entry) {
     if (!entry.isVideo) return null;
+    final StremioContinueEntry? stremio = entry.stremio;
+    if (stremio != null) {
+      final String? url = stremio.posterUrl?.trim();
+      if (url == null || url.isEmpty) return null;
+      return AppCachedHttpImage(url, cacheKey: 'stremio:${stremio.id}');
+    }
+    final ExternalVideoHistoryEntry? external = entry.externalVideo;
+    if (external != null) {
+      final String? url = external.thumbnailUrl?.trim();
+      if (url == null || url.isEmpty) return null;
+      return AppCachedHttpImage(url, cacheKey: 'extvid:${external.id}');
+    }
     final ServerContinueCandidate? server = entry.server;
     if (server != null) return _serverCoverImage(server);
     final RemoteContinueCandidate? remote = entry.remote;
@@ -4564,6 +4724,28 @@ class _HomeDashboardPageState extends BaseModuleTabPageState<HomeDashboardPage>
       if (mounted) unawaited(_loadServerContinue(force: true));
       return;
     }
+    final StremioContinueEntry? stremio = entry.stremio;
+    if (stremio != null) {
+      try {
+        await stremio.open(context, appModel);
+      } catch (e, stack) {
+        ErrorLogService.instance.log(
+          'HomeDashboardPage.openStremioContinue',
+          e,
+          stack,
+        );
+      }
+      return;
+    }
+    final ExternalVideoHistoryEntry? external = entry.externalVideo;
+    if (external != null) {
+      await launchExternalVideoRequest(
+        request: external.toRequest(returnToCallerOnExit: false),
+        appModel: appModel,
+        historyStore: _externalVideoStore,
+      );
+      return;
+    }
     if (entry.remote != null) {
       _goToTab(entry.isVideo ? HomeTab.video : HomeTab.books);
       return;
@@ -4592,6 +4774,29 @@ class _HomeDashboardPageState extends BaseModuleTabPageState<HomeDashboardPage>
     final MediaItem item = entry.book!;
     final MediaSource source = item.getMediaSource(appModel: appModel);
     await appModel.openMedia(ref: ref, mediaSource: source, item: item);
+  }
+
+  Future<void> _showExternalContinueMenu(
+    AppModel appModel,
+    ExternalVideoHistoryEntry entry,
+  ) async {
+    await showExternalVideoItemMenu(
+      context: context,
+      entry: entry,
+      onResume: () => unawaited(
+        launchExternalVideoRequest(
+          request: entry.toRequest(returnToCallerOnExit: false),
+          appModel: appModel,
+          historyStore: _externalVideoStore,
+        ),
+      ),
+      onRemove: () async {
+        final ExternalVideoHistoryStore store =
+            _externalVideoStore ??
+            await openExternalVideoHistoryStore(appModel);
+        await store.remove(entry.id);
+      },
+    );
   }
 
   /// 打开书 / 漫画合集详情页：切到书架（漫画库）tab，请它用自己的合集详情出口

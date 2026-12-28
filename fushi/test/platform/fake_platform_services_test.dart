@@ -27,6 +27,19 @@ void main() {
       expect(svc.moveTaskToBackCalled, isTrue);
     });
 
+    test(
+      'moveTaskToBackUntilStopped records call and delegates callback',
+      () async {
+        final svc = FakeLifecycleService();
+        expect(svc.moveTaskToBackUntilStoppedCalled, isFalse);
+        expect(await svc.moveTaskToBackUntilStopped(), isFalse);
+        expect(svc.moveTaskToBackUntilStoppedCalled, isTrue);
+
+        svc.onMoveTaskToBackUntilStopped = () async => true;
+        expect(await svc.moveTaskToBackUntilStopped(), isTrue);
+      },
+    );
+
     test('supportsRestart reflects supportsRestartValue', () {
       final svc = FakeLifecycleService()..supportsRestartValue = true;
       expect(svc.supportsRestart, isTrue);

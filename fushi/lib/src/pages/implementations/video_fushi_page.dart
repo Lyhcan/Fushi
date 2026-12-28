@@ -638,6 +638,8 @@ import 'package:fushi_engine/media/video/subtitle/subtitle_language_preference.d
 import 'package:fushi_engine/media/video/subtitle/subtitle_language_target.dart';
 import 'package:fushi_engine/media/video/subtitle/video_subtitle_language_resolver.dart';
 import 'package:fushi_engine/media/video/anime_source_video_path.dart';
+import 'package:fushi/src/media/video/external/external_video_request.dart'
+    show ExternalVideoExpiredException;
 import 'package:fushi/src/media/video/online/anime_source_video_client.dart';
 import 'package:fushi/src/media/video/remote_subtitle_catalog.dart';
 import 'package:fushi/src/media/video/stremio/stremio_subtitle_fetch.dart'
@@ -1080,6 +1082,7 @@ class VideoFushiPage extends ConsumerStatefulWidget {
     this.webReturnState,
     this.webHosting,
     this.remoteDisc,
+    this.returnToCallerOnExit = false,
     super.key,
   }) : remoteInfo = null,
        remoteClient = null,
@@ -1099,6 +1102,7 @@ class VideoFushiPage extends ConsumerStatefulWidget {
     this.remoteCollectionMembers,
     this.ownsRemoteClient = false,
     this.initialFullscreen = false,
+    this.returnToCallerOnExit = false,
     super.key,
   }) : bookUid = info.id,
        remoteInfo = info,
@@ -1196,6 +1200,10 @@ class VideoFushiPage extends ConsumerStatefulWidget {
   /// 会话里的标题不绑定库行、不写进度。
   final RemoteDiscMenuSource? remoteDisc;
 
+  /// When opened from an external Android caller (e.g. Flow Tube), exiting
+  /// moves the task back to the caller before popping this route.
+  final bool returnToCallerOnExit;
+
   /// 打开视频播放页的**唯一入口**：在路由层用 [FushiAppUiScaleNeutralizer] 把整页中和
   /// （与阅读器 [ReaderFushiSource.buildLaunchPage] 同范式）。
   ///
@@ -1224,6 +1232,7 @@ class VideoFushiPage extends ConsumerStatefulWidget {
     bool webBackToBrowser = false,
     WebMineReturnState? webReturnState,
     WebVideoHosting? webHosting,
+    bool returnToCallerOnExit = false,
   }) => FushiAppUiScaleNeutralizer(
     child: VideoFushiPage(
       bookUid: bookUid,
@@ -1245,6 +1254,7 @@ class VideoFushiPage extends ConsumerStatefulWidget {
       webBackToBrowser: webBackToBrowser,
       webReturnState: webReturnState,
       webHosting: webHosting,
+      returnToCallerOnExit: returnToCallerOnExit,
     ),
   );
 
@@ -1279,6 +1289,7 @@ class VideoFushiPage extends ConsumerStatefulWidget {
     List<RemoteVideoInfo>? remoteCollectionMembers,
     bool ownsRemoteClient = false,
     bool initialFullscreen = false,
+    bool returnToCallerOnExit = false,
   }) => FushiAppUiScaleNeutralizer(
     child: VideoFushiPage.remote(
       info: info,
@@ -1293,6 +1304,7 @@ class VideoFushiPage extends ConsumerStatefulWidget {
       remoteCollectionMembers: remoteCollectionMembers,
       ownsRemoteClient: ownsRemoteClient,
       initialFullscreen: initialFullscreen,
+      returnToCallerOnExit: returnToCallerOnExit,
     ),
   );
 
@@ -3434,6 +3446,10 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
   bool _reviewContinued = false;
   bool _sourceReviewPlayPending = false;
   bool _disposedDuringSourceReview = false;
+  bool _exitingToCaller = false;
+  final ValueNotifier<bool> _blockPointerDuringCallerExit = ValueNotifier<bool>(
+    false,
+  );
   bool get _sourceReviewActive =>
       _disposedDuringSourceReview ||
       (_sourceReviewSession?.isReview ??
@@ -5116,7 +5132,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
       _promoteVideoReady();
       return;
     }
-    if (controller.videoPath == null) {
+    if (controller.isNetworkSource) {
       // 非本地文件：先让位给 media_kit 自己的缓冲圈（弱网慢握手是正常的），另给一段
       // 以 mpv network-timeout 为基准的宽限，用尽仍没打开才判失败（可自愈）。
       _promoteVideoReady();
@@ -5202,10 +5218,15 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
         );
         controller.removeListener(_promoteVideoReadyOnFirstFrame);
         controller.addListener(_promoteVideoReadyOnFirstFrame);
+        final String lowerErr = _lastPlaybackErrorMessage?.toLowerCase() ?? '';
+        final bool expiredHttp =
+            lowerErr.contains('403') || lowerErr.contains('410');
         setState(() {
           _failed = true;
-          _failureHealsOnOpen = true;
-          _failReason = t.video_load_failed_not_opened;
+          _failureHealsOnOpen = !expiredHttp;
+          _failReason = expiredHttp
+              ? t.video_load_failed_unavailable
+              : t.video_load_failed_not_opened;
         });
         if (widget.initialRemoteFavorite != null) {
           _reportRemoteFavoriteUnavailable(
@@ -8194,6 +8215,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     } else if (!isInitialVideoOpen &&
         videoPath == null &&
         remoteDisc == null &&
+        controller.isNetworkSource &&
         !controller.mediaOpened) {
       // 换集 / 重试 / 换档复用同一个控制器：首开那套「没打开就判失败、之后真打开再自愈」
       // 的看护在本函数开头已被撤掉（旧定时器不得给新一程判死），这里给新的一条网络流
@@ -9151,6 +9173,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     }
     _popup.clear();
     _popup.dispose();
+    _blockPointerDuringCallerExit.dispose();
     _volumeDisplay.dispose();
     // 离开那一刻的完成判定会经远端客户端取追番身份（媒体服务器入库条目，
     // [_remoteTrackingCompletion]）：登记进 [_remoteTeardown]，本页自建的客户端等它用完
@@ -10581,6 +10604,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
   /// [PopScope] 路径，症状相同。层级判定收敛到 [_dismissTopForegroundLayer] 单点后，
   /// 键盘 / 系统返回 / 手柄三条输入通道共用同一份语义，不再各写一份。
   Future<void> _handleBackOrExit() async {
+    if (_exitingToCaller) return;
     if (_dismissTopForegroundLayer()) return;
     // 原盘会话：菜单阶段控制栏收着时「返回」只把它呼出来，开着时才真退出（回详情页）；
     // 正片阶段「返回」回盘菜单，不退整个会话（全屏那一级在全屏路由里先退过了）。
@@ -10593,6 +10617,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
   /// 网页站点后端离开观看页回浏览器时也走这里（`_exitWebToBrowser`，它先把压在本页上面的
   /// 路由弹掉，pop 到的才是本页）。
   void _exitVideoPage() {
+    if (_exitingToCaller) return;
     final NavigatorState nav = Navigator.of(context);
     final VideoPlayerController? controller = _controller;
     final int? remotePositionMs = controller?.positionMs;
@@ -10604,23 +10629,72 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
       client: remoteClient,
       generation: remoteGeneration,
     );
+    Future<void> persist() => _remoteTeardown.track(
+      () => _flushPositionAndReportRemotePlaybackStopped(
+        controller: controller,
+        info: remoteInfo,
+        client: remoteClient,
+        positionMs: remotePositionMs,
+        generation: remoteGeneration,
+      ),
+    );
+    if (widget.returnToCallerOnExit) {
+      _exitVideoPageToCaller(
+        nav: nav,
+        route: ModalRoute.of(context),
+        controller: controller,
+        persist: persist,
+      );
+      return;
+    }
     exitAfterPersist(
       // 收尾在 pop / dispose 之后才跑完：登记进 [_remoteTeardown]，本页自建的客户端
       // 等它用完再关（BUG-5012）。
-      persist: () => _remoteTeardown.track(
-        () => _flushPositionAndReportRemotePlaybackStopped(
-          controller: controller,
-          info: remoteInfo,
-          client: remoteClient,
-          positionMs: remotePositionMs,
-          generation: remoteGeneration,
-        ),
-      ),
+      persist: persist,
       exit: nav.pop,
       onPersistError: (Object error, StackTrace stack) => ErrorLogService
           .instance
           .log('VideoFushiPage.exitFlushPosition', error, stack),
     );
+  }
+
+  void _exitVideoPageToCaller({
+    required NavigatorState nav,
+    required ModalRoute<dynamic>? route,
+    required VideoPlayerController? controller,
+    required Future<void> Function() persist,
+  }) {
+    _exitingToCaller = true;
+    _blockPointerDuringCallerExit.value = true;
+    unawaited(controller?.pause());
+    ExternalMediaNavigation.instance.unregister(this);
+    persistInBackground(
+      persist: persist,
+      onPersistError: (Object error, StackTrace stack) => ErrorLogService
+          .instance
+          .log('VideoFushiPage.exitFlushPosition', error, stack),
+    );
+    // Keep the paused frame and system chrome intact until Android onStop().
+    unawaited(
+      exitExternalVideoToCaller(
+        moveToBackUntilStopped: appModel.moveToBackUntilStopped,
+        navigator: nav,
+        route: route,
+        releaseAfterStopped: _releaseNativeResourcesAfterCallerStop,
+      ),
+    );
+  }
+
+  void _releaseNativeResourcesAfterCallerStop() {
+    _backgroundMediaSession?.dispose();
+    _backgroundMediaSession = null;
+    if (_pendingController != null &&
+        !identical(_pendingController, _controller)) {
+      unawaited(_pendingController!.releaseNativePlayer());
+    }
+    unawaited(_controller?.releaseNativePlayer());
+    _disposeThumbnailPreview();
+    _releaseVideoDisplayClaim();
   }
 
   /// External links must finish the old media session before opening another
@@ -10635,6 +10709,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
       returnToReading: (_sourceReviewSession ?? widget.sourceReviewSession)
           ?.onReturnToReading,
       ownsRoute: _ownsRouteForExternalNavigation,
+      isVideoPlayer: true,
     );
   }
 
@@ -10650,6 +10725,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
   }
 
   Future<bool> _closeForExternalNavigation() async {
+    if (_exitingToCaller) return true;
     if (!mounted || _videoFullscreenTransitioning) return false;
     final NavigatorState navigator = Navigator.of(context);
     final ModalRoute<dynamic>? route = ModalRoute.of(context);
@@ -14964,8 +15040,13 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
               valueListenable: _mediaKitControlsVisible,
               builder: (BuildContext context, bool visible, Widget? page) =>
                   FushiTitleBarRevealScope(revealed: visible, child: page!),
-              child: _wrapDiscLaunchTransition(
-                _buildScaffold(controller, videoController, cs),
+              child: ValueListenableBuilder<bool>(
+                valueListenable: _blockPointerDuringCallerExit,
+                child: _wrapDiscLaunchTransition(
+                  _buildScaffold(controller, videoController, cs),
+                ),
+                builder: (BuildContext context, bool blocking, Widget? child) =>
+                    IgnorePointer(ignoring: blocking, child: child),
               ),
             ),
           ),
@@ -15176,6 +15257,9 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
   /// 通用文案。纯字符串判据（异常类型 + 消息关键词），best-effort、绝不抛。
   String _describeLoadFailure(Object? error) {
     // 来源已给出用户可读的原因（音乐插件 MV「需要会员」等）：原样显示。
+    if (error is ExternalVideoExpiredException) {
+      return t.external_video_expired_message;
+    }
     if (error is RemoteVideoStreamRefusedException) return error.message;
     if (error is TimeoutException) return t.video_load_failed_timeout;
     // YouTube 兜底链每个 client 都死在传输层（连不上 / 超时）：出口问题（没走代理、
@@ -15282,6 +15366,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
       return t.video_load_failed_network;
     }
     if (s.contains('403') ||
+        s.contains('410') ||
         s.contains('forbidden') ||
         s.contains('manifest failed') ||
         s.contains('unavailable') ||

@@ -7,6 +7,10 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fushi/src/media/media_item.dart';
 import 'package:fushi/src/media/sources/reader_fushi_source.dart';
+import 'package:fushi/src/media/video/external/external_video_history_entry.dart';
+import 'package:fushi/src/media/video/external/external_video_request.dart';
+import 'package:fushi/src/media/video/stremio/stremio_continue_feed.dart'
+    show StremioContinueEntry;
 import 'package:fushi/src/mining/galgame_library.dart';
 import 'package:fushi/src/models/module_id.dart';
 import 'package:fushi/src/pages/implementations/home_continue_compose.dart';
@@ -84,6 +88,11 @@ HomeContinueInputs _inputs({
   List<ServerContinueCandidate> server = const <ServerContinueCandidate>[],
   bool mediaServerGate = false,
   bool audiobookshelfGate = false,
+  List<StremioContinueEntry> stremio = const <StremioContinueEntry>[],
+  bool stremioGate = false,
+  List<ExternalVideoHistoryEntry> externalVideos =
+      const <ExternalVideoHistoryEntry>[],
+  bool externalVideoGate = false,
   Set<ModuleId> disabled = const <ModuleId>{},
 }) => HomeContinueInputs(
   books: books,
@@ -107,6 +116,10 @@ HomeContinueInputs _inputs({
   server: server,
   mediaServerGate: mediaServerGate,
   audiobookshelfGate: audiobookshelfGate,
+  stremio: stremio,
+  stremioGate: stremioGate,
+  externalVideos: externalVideos,
+  externalVideoGate: externalVideoGate,
   isModuleEnabled: (ModuleId m) => !disabled.contains(m),
 );
 
@@ -334,5 +347,140 @@ void main() {
     expect(loadHomeBody, contains('RemoteContinueFeed.of('));
     expect(loadHomeBody, contains('ServerContinueFeed.of(db).current'));
     expect(loadHomeBody, isNot(contains('ServerContinueFeed.of(db).load')));
+  });
+
+  group('Stremio & External Video integration', () {
+    StremioContinueEntry stremioEntry(String id, int watchedAtMs) =>
+        StremioContinueEntry(
+          id: id,
+          title: 'Stremio $id',
+          positionMs: 120000,
+          durationMs: 600000,
+          lastWatchedAtMs: watchedAtMs,
+          progress: 0.2,
+          episodeLabel: 'S01E02',
+          open: (_, __) async {},
+        );
+
+    ExternalVideoHistoryEntry extYoutube(
+      String videoId,
+      String title,
+      int watchedAtMs,
+    ) => ExternalVideoHistoryEntry(
+      id: 'yt:$videoId',
+      kind: ExternalVideoKind.youtube,
+      canonicalUrl: 'https://www.youtube.com/watch?v=$videoId',
+      youtubeVideoId: videoId,
+      title: title,
+      lastPositionMs: 45000,
+      durationMs: 180000,
+      lastWatchedAtMs: watchedAtMs,
+      origin: ExternalVideoOrigin.androidShare,
+      isTemporaryStream: false,
+    );
+
+    test('interleaves Stremio, External, and local entries by recency', () {
+      final List<HomeContinueUnit> units = composeHomeContinue(
+        _inputs(
+          videos: <VideoBookRow>[_video('local_v', positionMs: 5000)],
+          watchAt: const <String, int>{'local_v': 200},
+          stremio: <StremioContinueEntry>[stremioEntry('tt1', 300)],
+          stremioGate: true,
+          externalVideos: <ExternalVideoHistoryEntry>[
+            extYoutube('aaaaaaaaaaa', 'YT Ext', 100),
+          ],
+          externalVideoGate: true,
+        ),
+      );
+      expect(_titles(units), <String>['Stremio tt1', 'local_v', 'YT Ext']);
+    });
+
+    test('respects independent toggles and ModuleId.video gate', () {
+      final stremio = <StremioContinueEntry>[stremioEntry('tt1', 300)];
+      final ext = <ExternalVideoHistoryEntry>[
+        extYoutube('aaaaaaaaaaa', 'YT Ext', 200),
+      ];
+      expect(
+        _titles(
+          composeHomeContinue(
+            _inputs(
+              stremio: stremio,
+              stremioGate: false,
+              externalVideos: ext,
+              externalVideoGate: true,
+            ),
+          ),
+        ),
+        <String>['YT Ext'],
+      );
+      expect(
+        _titles(
+          composeHomeContinue(
+            _inputs(
+              stremio: stremio,
+              stremioGate: true,
+              externalVideos: ext,
+              externalVideoGate: false,
+            ),
+          ),
+        ),
+        <String>['Stremio tt1'],
+      );
+      expect(
+        composeHomeContinue(
+          _inputs(
+            stremio: stremio,
+            stremioGate: true,
+            externalVideos: ext,
+            externalVideoGate: true,
+            disabled: const <ModuleId>{ModuleId.video},
+          ),
+        ),
+        isEmpty,
+      );
+    });
+
+    test(
+      'deduplicates YouTube entries between external history and video_books',
+      () {
+        // External newer -> keep external only.
+        final List<HomeContinueUnit> extWins = composeHomeContinue(
+          _inputs(
+            videos: <VideoBookRow>[
+              _video(
+                'video/stream/yt:dQw4w9WgXcQ',
+                title: 'Imported YT',
+                positionMs: 10000,
+              ),
+            ],
+            watchAt: const <String, int>{'video/stream/yt:dQw4w9WgXcQ': 1000},
+            externalVideos: <ExternalVideoHistoryEntry>[
+              extYoutube('dQw4w9WgXcQ', 'External YT', 2000),
+            ],
+            externalVideoGate: true,
+          ),
+        );
+        expect(_titles(extWins), <String>['External YT']);
+
+        // Imported newer -> keep imported video_books only.
+        final List<HomeContinueUnit> localWins = composeHomeContinue(
+          _inputs(
+            videos: <VideoBookRow>[
+              _video(
+                'video/stream/yt:dQw4w9WgXcQ',
+                title: 'Imported YT',
+                positionMs: 10000,
+              ),
+            ],
+            watchAt: const <String, int>{'video/stream/yt:dQw4w9WgXcQ': 3000},
+            externalVideos: <ExternalVideoHistoryEntry>[
+              extYoutube('dQw4w9WgXcQ', 'External YT', 2000),
+            ],
+            externalVideoGate: true,
+          ),
+        );
+        expect(_titles(localWins), <String>['Imported YT']);
+      },
+    );
   });
 }

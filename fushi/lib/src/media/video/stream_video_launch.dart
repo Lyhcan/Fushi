@@ -256,6 +256,152 @@ String? _sftpOriginOf(String url) {
   return trimmed.substring(0, pathStart).toLowerCase();
 }
 
+/// Resolved YouTube stream data ready to construct a [UrlStreamVideoClient]
+/// (or subclass) backed by [YoutubeStreamCache].
+typedef YoutubeLaunchData = ({
+  String streamUrl,
+  String? audioStreamUrl,
+  String? miningVideoUrl,
+  bool miningVideoHasAudio,
+  Map<String, String> httpHeaders,
+  YoutubeVariantSet? variants,
+  String captionsUrl,
+  int? targetHeight,
+});
+
+/// Resolves a YouTube watch URL using [YoutubeStreamCache] (cache lookup,
+/// liveness check, invalidation, fast resolution, and cache persistence).
+Future<YoutubeLaunchData> resolveYoutubeLaunchData(
+  String url, {
+  YoutubeStreamCache? streamCache,
+  Future<YoutubeResolvedSource> Function(String url)? youtubeResolver,
+  StreamLivenessCheck? livenessCheck,
+  DateTime Function()? now,
+  int? youtubeTargetHeight,
+}) async {
+  final YoutubeStreamCache cache =
+      streamCache ?? await YoutubeStreamCache.instance();
+  final Future<YoutubeResolvedSource> Function(String) resolve =
+      youtubeResolver ??
+      ((String u) => resolveYoutubeSource(
+        u,
+        withCaptions: false,
+        playbackTargetHeight: youtubeTargetHeight,
+      ));
+  final StreamLivenessCheck liveness = livenessCheck ?? _defaultStreamLiveness;
+  final DateTime Function() clock = now ?? DateTime.now;
+  final String? videoId = youtubeVideoIdOrNull(url);
+
+  String streamUrl;
+  String? audioStreamUrl;
+  String? miningVideoUrl;
+  bool miningVideoHasAudio;
+  Map<String, String> httpHeaders;
+  YoutubeVariantSet? variants;
+
+  YoutubeStreamCacheEntry? hit;
+  if (videoId != null) {
+    final YoutubeStreamCacheEntry? cached = await cache.get(videoId);
+    if (cached != null) {
+      if (cached.targetHeight != youtubeTargetHeight) {
+        // Quality target changed: treat cached entry as a miss and re-resolve.
+      } else if (await liveness(cached.streamUrl, cached.httpHeaders)) {
+        hit = cached;
+      } else {
+        // Cached URL expired or was rejected: evict before re-resolving.
+        await cache.invalidate(videoId);
+      }
+    }
+  }
+
+  if (hit != null) {
+    streamUrl = hit.streamUrl;
+    audioStreamUrl = hit.audioStreamUrl;
+    miningVideoUrl = hit.miningVideoUrl;
+    miningVideoHasAudio = hit.miningVideoHasAudio;
+    httpHeaders = hit.httpHeaders;
+    variants = hit.variants;
+  } else {
+    final YoutubeResolvedSource resolved = await resolve(url);
+    streamUrl = resolved.streamUrl;
+    audioStreamUrl = resolved.audioStreamUrl;
+    miningVideoUrl = resolved.miningVideoUrl;
+    miningVideoHasAudio = resolved.miningVideoHasAudio;
+    httpHeaders = resolved.httpHeaders;
+    variants = resolved.variants;
+    if (videoId != null) {
+      final YoutubeVariantSet? resolvedVariants = resolved.variants;
+      final int? expiresAtMs = computeStreamCacheExpiryMs(<String?>[
+        resolved.streamUrl,
+        resolved.audioStreamUrl,
+        resolved.miningVideoUrl,
+        if (resolvedVariants != null) ...<String?>[
+          resolvedVariants.audioStreamUrl,
+          for (final YoutubeVideoVariant v in resolvedVariants.variants)
+            v.videoUrl,
+        ],
+      ], clock());
+      if (expiresAtMs != null) {
+        await cache.put(
+          videoId,
+          YoutubeStreamCacheEntry(
+            streamUrl: resolved.streamUrl,
+            audioStreamUrl: resolved.audioStreamUrl,
+            miningVideoUrl: resolved.miningVideoUrl,
+            miningVideoHasAudio: resolved.miningVideoHasAudio,
+            httpHeaders: resolved.httpHeaders,
+            expiresAtMs: expiresAtMs,
+            targetHeight: youtubeTargetHeight,
+            variants: resolvedVariants,
+          ),
+        );
+      }
+    }
+  }
+
+  return (
+    streamUrl: streamUrl,
+    audioStreamUrl: audioStreamUrl,
+    miningVideoUrl: miningVideoUrl,
+    miningVideoHasAudio: miningVideoHasAudio,
+    httpHeaders: httpHeaders,
+    variants: variants,
+    captionsUrl: url,
+    targetHeight: youtubeTargetHeight,
+  );
+}
+
+/// Resolves a YouTube watch URL into a [UrlStreamVideoClient] backed by
+/// [YoutubeStreamCache] (shared by library stream books and external video
+/// requests so both benefit from cache hits, liveness checks, and invalidation).
+Future<UrlStreamVideoClient> resolveYoutubeLaunchClient(
+  String url, {
+  YoutubeStreamCache? streamCache,
+  Future<YoutubeResolvedSource> Function(String url)? youtubeResolver,
+  StreamLivenessCheck? livenessCheck,
+  DateTime Function()? now,
+  int? youtubeTargetHeight,
+}) async {
+  final YoutubeLaunchData data = await resolveYoutubeLaunchData(
+    url,
+    streamCache: streamCache,
+    youtubeResolver: youtubeResolver,
+    livenessCheck: livenessCheck,
+    now: now,
+    youtubeTargetHeight: youtubeTargetHeight,
+  );
+  return UrlStreamVideoClient(
+    streamUrl: data.streamUrl,
+    audioStreamUrl: data.audioStreamUrl,
+    miningVideoUrl: data.miningVideoUrl,
+    miningVideoHasAudio: data.miningVideoHasAudio,
+    youtubeCaptionsUrl: data.captionsUrl,
+    httpHeaderFields: data.httpHeaders,
+    youtubeVariants: data.variants,
+    youtubeVariantsTargetHeight: data.targetHeight,
+  );
+}
+
 /// 从流媒体书重建播放所需的 [UrlStreamVideoClient] + [RemoteVideoInfo]（TODO-1157）。
 ///
 /// 让「粘贴 URL 导入」的流媒体像本地视频一样入库、在书架持久、可重复打开：重开时不复用
@@ -306,106 +452,14 @@ buildStreamVideoLaunch(
   );
   final UrlStreamVideoClient client;
   if (isYoutubeUrl(url)) {
-    // TODO-1314：先查持久缓存（避免每次开书全量 resolve）。命中且 liveness 存活 → 直接用
-    // 缓存重建客户端；失效 → invalidate 后落到重解析。未命中/过期 → TODO-1307 快解析 gate
-    // （只 getManifest 取流即起播，跳过 videos.get 与字幕解析），并把结果按 expire 落缓存。
-    // preresolvedCues 恒空，字幕由播放页 load 返回后异步 resolveYoutubeCaptions 灌 1302 字幕轨。
-    final YoutubeStreamCache cache =
-        streamCache ?? await YoutubeStreamCache.instance();
-    final Future<YoutubeResolvedSource> Function(String) resolve =
-        youtubeResolver ??
-        ((String u) => resolveYoutubeSource(
-          u,
-          withCaptions: false,
-          playbackTargetHeight: youtubeTargetHeight,
-        ));
-    final StreamLivenessCheck liveness =
-        livenessCheck ?? _defaultStreamLiveness;
-    final DateTime Function() clock = now ?? DateTime.now;
-    final String? videoId = youtubeVideoIdOrNull(url);
-
-    String streamUrl;
-    String? audioStreamUrl;
-    String? miningVideoUrl;
-    bool miningVideoHasAudio;
-    Map<String, String> httpHeaders;
-    // 画质菜单各档：本次解析了 manifest 时从同一份算出；持久缓存命中时取缓存里和
-    // 播放流一起存下的那份（旧缓存没有时画质菜单照旧现取）。
-    YoutubeVariantSet? variants;
-
-    YoutubeStreamCacheEntry? hit;
-    if (videoId != null) {
-      final YoutubeStreamCacheEntry? cached = await cache.get(videoId);
-      if (cached != null) {
-        if (cached.targetHeight != youtubeTargetHeight) {
-          // 画质目标变了：缓存的 streamUrl 是旧档位，按 miss 重解析（新结果 put 时覆盖）。
-        } else if (await liveness(cached.streamUrl, cached.httpHeaders)) {
-          hit = cached;
-        } else {
-          // 缓存 URL 已失效（IP 锁不匹配 / 提前吊销）：剔除，落到重解析（别喂脏 URL 致黑屏）。
-          await cache.invalidate(videoId);
-        }
-      }
-    }
-
-    if (hit != null) {
-      streamUrl = hit.streamUrl;
-      audioStreamUrl = hit.audioStreamUrl;
-      miningVideoUrl = hit.miningVideoUrl;
-      miningVideoHasAudio = hit.miningVideoHasAudio;
-      httpHeaders = hit.httpHeaders;
-      variants = hit.variants;
-    } else {
-      final YoutubeResolvedSource resolved = await resolve(url);
-      streamUrl = resolved.streamUrl;
-      audioStreamUrl = resolved.audioStreamUrl;
-      miningVideoUrl = resolved.miningVideoUrl;
-      // TODO-1301（BUG-600）：透传 muxed 挖矿流是否自带音轨（播放页据此选制卡音频源）。
-      miningVideoHasAudio = resolved.miningVideoHasAudio;
-      httpHeaders = resolved.httpHeaders;
-      variants = resolved.variants;
-      if (videoId != null) {
-        final YoutubeVariantSet? resolvedVariants = resolved.variants;
-        // 档位直链一并算进过期时间：缓存命中时它们要和播放流一样可用。
-        final int? expiresAtMs = computeStreamCacheExpiryMs(<String?>[
-          resolved.streamUrl,
-          resolved.audioStreamUrl,
-          resolved.miningVideoUrl,
-          if (resolvedVariants != null) ...<String?>[
-            resolvedVariants.audioStreamUrl,
-            for (final YoutubeVideoVariant v in resolvedVariants.variants)
-              v.videoUrl,
-          ],
-        ], clock());
-        // 可判定有效期才缓存；无 expire / 快过期 → 不缓存（下次仍重解析，不劣于旧）。
-        if (expiresAtMs != null) {
-          await cache.put(
-            videoId,
-            YoutubeStreamCacheEntry(
-              streamUrl: resolved.streamUrl,
-              audioStreamUrl: resolved.audioStreamUrl,
-              miningVideoUrl: resolved.miningVideoUrl,
-              miningVideoHasAudio: resolved.miningVideoHasAudio,
-              httpHeaders: resolved.httpHeaders,
-              expiresAtMs: expiresAtMs,
-              targetHeight: youtubeTargetHeight,
-              variants: resolvedVariants,
-            ),
-          );
-        }
-      }
-    }
-
-    client = UrlStreamVideoClient(
-      streamUrl: streamUrl,
-      audioStreamUrl: audioStreamUrl,
-      miningVideoUrl: miningVideoUrl,
-      miningVideoHasAudio: miningVideoHasAudio,
-      // 字幕后置：起播不带 cue，watch URL 供播放页 load 后异步解析字幕灌 1302 字幕轨。
-      youtubeCaptionsUrl: url,
-      httpHeaderFields: httpHeaders,
-      youtubeVariants: variants,
-      youtubeVariantsTargetHeight: youtubeTargetHeight,
+    // TODO-1314：先查持久缓存（避免每次开书全量 resolve），复用 [resolveYoutubeLaunchClient]。
+    client = await resolveYoutubeLaunchClient(
+      url,
+      streamCache: streamCache,
+      youtubeResolver: youtubeResolver,
+      livenessCheck: livenessCheck,
+      now: now,
+      youtubeTargetHeight: youtubeTargetHeight,
     );
   } else {
     final String? subtitleUrl = spec.subtitleUrl;

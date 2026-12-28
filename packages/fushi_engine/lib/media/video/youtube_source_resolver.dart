@@ -2,7 +2,7 @@
 // player response（见下方注释与 resolveYoutubeSource）。dart format 会把多行 import 的
 // `show VideoController` 换行，令行内 `// ignore` 锚点失效，故用 file 级抑制。
 // ignore_for_file: invalid_use_of_internal_member
-import 'dart:async' show TimeoutException;
+import 'dart:async' show TimeoutException, unawaited;
 import 'dart:convert' show jsonDecode;
 import 'dart:io'
     show HandshakeException, HttpClient, HttpException, SocketException;
@@ -76,6 +76,87 @@ const Duration kYoutubeConnectTimeout = Duration(seconds: 10);
 /// 连续多少个 client 都死在连接层即判「出口不通」、不再试后面的 client。
 const int kYoutubeEgressFailureStreakLimit = 2;
 
+/// Default TTL for a validated YouTube session `visitorData` identity.
+const Duration kYoutubeVisitorIdentityTtl = Duration(hours: 3);
+
+/// Maximum number of distinct `visitorData` identities tried for a single
+/// visitor-identity client (`VISIONOS`) within one resolution.
+const int kYoutubeVisitorIdentityMaxAttempts = 4;
+
+/// In-memory session cache for a validated YouTube `visitorData` identity.
+///
+/// Only identities that have passed stream probing are stored, and
+/// invalidation uses compare-and-clear so a stale concurrent failure cannot
+/// wipe a fresher validated identity.
+class YoutubeVisitorIdentityCache {
+  YoutubeVisitorIdentityCache({
+    this.ttl = kYoutubeVisitorIdentityTtl,
+    DateTime Function()? now,
+  }) : _now = now ?? DateTime.now;
+
+  final Duration ttl;
+  final DateTime Function() _now;
+  String? _value;
+  DateTime? _expiresAt;
+
+  /// Returns the cached `visitorData` if present and not expired; clears and
+  /// returns `null` once expired.
+  String? getValid() {
+    final String? value = _value;
+    final DateTime? expiresAt = _expiresAt;
+    if (value == null || expiresAt == null) return null;
+    if (!_now().isBefore(expiresAt)) {
+      clear();
+      return null;
+    }
+    return value;
+  }
+
+  /// Stores [visitorData] after it successfully passes manifest/stream probe
+  /// validation.
+  void storeValidated(String visitorData) {
+    if (visitorData.isEmpty) return;
+    _value = visitorData;
+    _expiresAt = _now().add(ttl);
+  }
+
+  /// Clears the cache only if it currently holds [visitorData].
+  bool invalidateIfMatches(String visitorData) {
+    if (_value != visitorData) return false;
+    clear();
+    return true;
+  }
+
+  /// Clears any cached `visitorData`.
+  void clear() {
+    _value = null;
+    _expiresAt = null;
+  }
+}
+
+final YoutubeVisitorIdentityCache _sharedYoutubeVisitorIdentityCache =
+    YoutubeVisitorIdentityCache();
+
+/// Clears the process-wide `visitorData` cache (tests only).
+@visibleForTesting
+void resetSharedYoutubeVisitorIdentityCacheForTest() =>
+    _sharedYoutubeVisitorIdentityCache.clear();
+
+/// Internal non-[Exception] signal used to escape `youtube_explode_dart`'s
+/// `retry()` loop immediately on a deterministic `HEAD 403` stream probe.
+///
+/// `retry()` only catches `on Exception`, so throwing this [Error] skips the
+/// 5 × 500 ms retry loop on the same rejected identity/URL. It is always
+/// caught in [_getManifestWithClientFallback] and converted back to a
+/// [yt.YoutubeExplodeException].
+class _YoutubeStreamProbe403Signal extends Error {
+  _YoutubeStreamProbe403Signal(this.uri);
+
+  final Uri uri;
+
+  String? get itag => uri.queryParameters['itag'];
+}
+
 /// 带「出口探针」记账的 [yt.YoutubeHttpClient]：每个经它发出的请求，记下是**拿到了
 /// 响应头**还是**死在连接层**（[SocketException] / [HandshakeException]：DNS 失败、连接
 /// 被拒、连接阶段超时、TLS 握手失败）。
@@ -89,6 +170,7 @@ class YoutubeProbingHttpClient extends yt.YoutubeHttpClient {
   int _windowGeneration = 0;
   int _windowResponses = 0;
   int _windowConnectFailures = 0;
+  bool _fastFailStreamProbe403 = false;
 
   /// 开一个新的记账窗口（兜底链每试一个 client 调一次）。
   ///
@@ -96,10 +178,27 @@ class YoutubeProbingHttpClient extends yt.YoutubeHttpClient {
   /// 上一个 client 被掐掉之后它的重试还会经本对象继续发。请求在 [send] 进入时记下所属
   /// 窗口的代号，结束时代号已变就不记账——否则上一个 client 迟到的连接失败会被算到下
   /// 一个 client 头上，把「连上了但被拖住」的 client 误判成出口不通。
-  void beginEgressWindow() {
+  void beginEgressWindow({bool fastFailStreamProbe403 = false}) {
     _windowGeneration++;
     _windowResponses = 0;
     _windowConnectFailures = 0;
+    _fastFailStreamProbe403 = fastFailStreamProbe403;
+  }
+
+  /// Disables the `HEAD 403` fast-fail signal once manifest fallback exits.
+  void endEgressWindow() {
+    _fastFailStreamProbe403 = false;
+  }
+
+  /// Exposed for tests verifying `finally` always clears the probe flag.
+  @visibleForTesting
+  bool get fastFailStreamProbe403 => _fastFailStreamProbe403;
+
+  static bool _isYoutubeStreamProbeRequest(http.BaseRequest request) {
+    if (request.method.toUpperCase() != 'HEAD') return false;
+    final String host = request.url.host.toLowerCase();
+    return host.endsWith('googlevideo.com') ||
+        request.url.path == '/videoplayback';
   }
 
   /// 当前窗口内**没有任何请求拿到响应**、且至少一个请求死在连接层——出口不通的信号。
@@ -115,6 +214,13 @@ class YoutubeProbingHttpClient extends yt.YoutubeHttpClient {
     try {
       final http.StreamedResponse response = await super.send(request);
       if (generation == _windowGeneration) _windowResponses++;
+      if (generation == _windowGeneration &&
+          _fastFailStreamProbe403 &&
+          response.statusCode == 403 &&
+          _isYoutubeStreamProbeRequest(request)) {
+        unawaited(response.stream.listen(null).cancel());
+        throw _YoutubeStreamProbe403Signal(request.url);
+      }
       return response;
     } on SocketException {
       if (generation == _windowGeneration) _windowConnectFailures++;
@@ -890,46 +996,170 @@ Map<String, String> youtubeStreamReplayHeaders() => <String, String>{
 /// 13 s × 5 才报错。只认连接层失败，**不认** [TimeoutException]：连上后被拖住是某个
 /// client 被限流的常见形态（ios 首流探测在正常网络下就会挂满超时），那种情况必须把
 /// 兜底链试完。提前停抛的仍是 [YoutubeManifestException]，带已试 client 的失败列表。
+bool _isYoutubeBotCheckException(Object error) {
+  if (error is! yt.VideoUnplayableException) return false;
+  final String lower = error.message.toLowerCase();
+  return lower.contains('not a bot') || lower.contains('sign in to confirm');
+}
+
+yt.YoutubeExplodeException _probe403Exception(
+  yt.VideoId videoId,
+  _YoutubeStreamProbe403Signal signal,
+) => yt.YoutubeExplodeException(
+  'Video ${videoId.value} returned 403 (stream: ${signal.itag ?? 'unknown'})',
+);
+
 Future<yt.StreamManifest> _getManifestWithClientFallback(
   yt.YoutubeExplode client,
   YoutubeProbingHttpClient http,
   yt.VideoId videoId,
   List<yt.YoutubeApiClient> ytClients, {
   Duration perClientTimeout = kYoutubePerClientManifestTimeout,
+  YoutubeVisitorIdentityCache? visitorIdentityCache,
 }) async {
-  Future<String>? visitorData;
-  Future<yt.YoutubeApiClient> withIdentity(yt.YoutubeApiClient api) async {
-    if (!kYoutubeVisitorIdentityClients.contains(api)) return api;
-    visitorData ??= fetchYoutubeVisitorData(http);
-    return youtubeClientWithVisitorData(api, await visitorData!);
+  final YoutubeVisitorIdentityCache identityCache =
+      visitorIdentityCache ?? _sharedYoutubeVisitorIdentityCache;
+
+  Future<String> fetchVisitorWithLog(Duration timeout) async {
+    final Stopwatch visitorSw = Stopwatch()..start();
+    try {
+      return await fetchYoutubeVisitorData(http).timeout(timeout);
+    } catch (e) {
+      fushiDebugPrint(
+        '[fushi][youtube] visitorData failed '
+        'elapsedMs=${visitorSw.elapsedMilliseconds} '
+        'error=${e.runtimeType}: ${e.toString().split('\n').first}',
+      );
+      rethrow;
+    }
   }
 
-  Future<yt.StreamManifest> fetch(yt.YoutubeApiClient api) async =>
-      client.videos.streamsClient.getManifest(
+  Future<yt.StreamManifest> fetchSingleClient(
+    yt.YoutubeApiClient api,
+    Duration timeout,
+  ) => client.videos.streamsClient
+      .getManifest(
         videoId,
-        ytClients: <yt.YoutubeApiClient>[await withIdentity(api)],
+        ytClients: <yt.YoutubeApiClient>[api],
         requireWatchPage: false,
-      );
+      )
+      .timeout(timeout);
 
   final List<YoutubeClientFailure> failures = <YoutubeClientFailure>[];
   int egressFailureStreak = 0;
-  for (final yt.YoutubeApiClient api in ytClients) {
-    http.beginEgressWindow();
-    try {
-      final yt.StreamManifest manifest = await fetch(
-        api,
-      ).timeout(perClientTimeout);
-      if (manifest.streams.isNotEmpty) return manifest;
-      failures.add(YoutubeClientFailure(youtubeClientName(api), null));
-    } catch (e) {
-      // 单 client 失败（403 / 无流 / 限流 / 取身份失败 / 本 client 超时）：记下、试下一个
-      // 兜底 client（非致命）。超时（[TimeoutException]）与其它失败同路径，快速切下一个。
-      failures.add(YoutubeClientFailure(youtubeClientName(api), e));
+  try {
+    for (final yt.YoutubeApiClient api in ytClients) {
+      final String clientName = youtubeClientName(api);
+      final Stopwatch sw = Stopwatch()..start();
+      http.beginEgressWindow(fastFailStreamProbe403: true);
+      if (!kYoutubeVisitorIdentityClients.contains(api)) {
+        try {
+          final yt.StreamManifest manifest = await fetchSingleClient(
+            api,
+            perClientTimeout,
+          );
+          if (manifest.streams.isNotEmpty) return manifest;
+          final bool egress = http.egressUnreachableInWindow;
+          fushiDebugPrint(
+            '[fushi][youtube] manifest client=$clientName '
+            'elapsedMs=${sw.elapsedMilliseconds} egress=$egress error=EmptyStreams',
+          );
+          failures.add(YoutubeClientFailure(clientName, null));
+        } catch (e) {
+          // 单 client 失败（403 / 无流 / 限流 / 本 client 超时）：记下、试下一个
+          // 兜底 client（非致命）。超时（[TimeoutException]）与其它失败同路径，快速切下一个。
+          final Object normalized = e is _YoutubeStreamProbe403Signal
+              ? _probe403Exception(videoId, e)
+              : e;
+          final bool egress = http.egressUnreachableInWindow;
+          fushiDebugPrint(
+            '[fushi][youtube] manifest client=$clientName '
+            'elapsedMs=${sw.elapsedMilliseconds} egress=$egress '
+            'error=${normalized.runtimeType}: ${normalized.toString().split('\n').first}',
+          );
+          failures.add(YoutubeClientFailure(clientName, normalized));
+        }
+      } else {
+        for (
+          int attempt = 0;
+          attempt < kYoutubeVisitorIdentityMaxAttempts;
+          attempt++
+        ) {
+          String? activeVisitor;
+          bool usedCached = false;
+          try {
+            final Duration remainingBeforeId = perClientTimeout - sw.elapsed;
+            if (remainingBeforeId <= Duration.zero) {
+              throw TimeoutException('Future not completed', perClientTimeout);
+            }
+            if (attempt == 0) {
+              final String? cached = identityCache.getValid();
+              if (cached != null) {
+                activeVisitor = cached;
+                usedCached = true;
+              }
+            }
+            activeVisitor ??= await fetchVisitorWithLog(remainingBeforeId);
+            final Duration remainingAfterId = perClientTimeout - sw.elapsed;
+            if (remainingAfterId <= Duration.zero) {
+              throw TimeoutException('Future not completed', perClientTimeout);
+            }
+            final yt.StreamManifest manifest = await fetchSingleClient(
+              youtubeClientWithVisitorData(api, activeVisitor),
+              remainingAfterId,
+            );
+            if (manifest.streams.isNotEmpty) {
+              if (!usedCached) identityCache.storeValidated(activeVisitor);
+              return manifest;
+            }
+            final bool egress = http.egressUnreachableInWindow;
+            fushiDebugPrint(
+              '[fushi][youtube] manifest client=$clientName '
+              'elapsedMs=${sw.elapsedMilliseconds} egress=$egress error=EmptyStreams',
+            );
+            failures.add(YoutubeClientFailure(clientName, null));
+            break;
+          } catch (e) {
+            final bool isProbe403 = e is _YoutubeStreamProbe403Signal;
+            final bool isBotCheck = _isYoutubeBotCheckException(e);
+            final bool shouldRotate = isProbe403 || isBotCheck;
+            final Object normalized = isProbe403
+                ? _probe403Exception(videoId, e)
+                : e;
+            final bool egress = http.egressUnreachableInWindow;
+            if (shouldRotate && activeVisitor != null) {
+              identityCache.invalidateIfMatches(activeVisitor);
+            }
+            if (shouldRotate &&
+                attempt + 1 < kYoutubeVisitorIdentityMaxAttempts &&
+                sw.elapsed < perClientTimeout) {
+              fushiDebugPrint(
+                '[fushi][youtube] manifest client=$clientName '
+                'attempt=${attempt + 1}/$kYoutubeVisitorIdentityMaxAttempts '
+                'cachedVisitor=$usedCached '
+                'elapsedMs=${sw.elapsedMilliseconds} egress=$egress '
+                'rotating visitorData '
+                'error=${normalized.runtimeType}: ${normalized.toString().split('\n').first}',
+              );
+              continue;
+            }
+            fushiDebugPrint(
+              '[fushi][youtube] manifest client=$clientName '
+              'elapsedMs=${sw.elapsedMilliseconds} egress=$egress '
+              'error=${normalized.runtimeType}: ${normalized.toString().split('\n').first}',
+            );
+            failures.add(YoutubeClientFailure(clientName, normalized));
+            break;
+          }
+        }
+      }
+      egressFailureStreak = http.egressUnreachableInWindow
+          ? egressFailureStreak + 1
+          : 0;
+      if (egressFailureStreak >= kYoutubeEgressFailureStreakLimit) break;
     }
-    egressFailureStreak = http.egressUnreachableInWindow
-        ? egressFailureStreak + 1
-        : 0;
-    if (egressFailureStreak >= kYoutubeEgressFailureStreakLimit) break;
+  } finally {
+    http.endEgressWindow();
   }
   if (failures.isEmpty) {
     throw StateError('youtube manifest: empty client fallback list');
@@ -1010,6 +1240,7 @@ Future<yt.StreamManifest> getYoutubeManifestWithClientFallback(
   String videoId,
   List<yt.YoutubeApiClient> ytClients, {
   Duration perClientTimeout = kYoutubePerClientManifestTimeout,
+  YoutubeVisitorIdentityCache? visitorIdentityCache,
 }) async {
   // 外面给的是普通 client（测试的 `MockClient` 包装）时套一层探针；记账只看经它发出的请求。
   final YoutubeProbingHttpClient probing = http is YoutubeProbingHttpClient
@@ -1023,6 +1254,8 @@ Future<yt.StreamManifest> getYoutubeManifestWithClientFallback(
       yt.VideoId(videoId),
       ytClients,
       perClientTimeout: perClientTimeout,
+      visitorIdentityCache:
+          visitorIdentityCache ?? YoutubeVisitorIdentityCache(),
     );
   } finally {
     client.close();
