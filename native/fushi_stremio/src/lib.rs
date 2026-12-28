@@ -61,6 +61,8 @@ impl Worker {
                 | "meta"
                 | "streams_start"
                 | "streams_next"
+                | "subtitles_start"
+                | "subtitles_next"
                 | "search_start"
                 | "search_next"
                 | "shelves_start"

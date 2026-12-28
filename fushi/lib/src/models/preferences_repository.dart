@@ -52,6 +52,8 @@ import 'package:fushi/src/models/preference_keys.dart'
         kWhatsNewSeenSeqPrefKey,
         kWhatsNewSeenVersionPrefKey;
 import 'package:fushi/src/models/library_grid_columns.dart';
+import 'package:fushi/src/media/video/stremio/stremio_subtitle_tracks.dart'
+    show VideoSubtitleSourcePriority;
 import 'package:fushi/src/stats/study_goal_record.dart';
 import 'package:fushi_engine/stats/study_goal_language.dart'
     show StudyGoalUnitChoice;
@@ -3840,12 +3842,40 @@ class PreferencesRepository extends ChangeNotifier
     notifyListeners();
   }
 
+  /// Preferred audio track languages (comma-separated codes or names).
+  /// Blank falls back to `default_content_language`.
+  String get videoAudioPreferredLanguages =>
+      getPref('video_audio_preferred_languages', defaultValue: '') as String;
+
+  Future<void> setVideoAudioPreferredLanguages(String value) async {
+    await setPref('video_audio_preferred_languages', value.trim());
+    notifyListeners();
+  }
+
   /// 主 / 副字幕轨默认语言偏好原文（反馈 Fz9HXThdSW）。空串 = 不表态（旧行为）。
   String get videoSubtitlePreferredLanguages =>
       getPref('video_subtitle_preferred_languages', defaultValue: '') as String;
 
   Future<void> setVideoSubtitlePreferredLanguages(String value) async {
     await setPref('video_subtitle_preferred_languages', value.trim());
+    notifyListeners();
+  }
+
+  /// Subtitle source priority for Stremio / remote MKV auto-selection
+  /// (`external_first` default vs `embedded_first`).
+  VideoSubtitleSourcePriority get videoSubtitleSourcePriority =>
+      VideoSubtitleSourcePriority.fromStorage(
+        getPref(
+              'video_subtitle_source_priority',
+              defaultValue: 'external_first',
+            )
+            as String?,
+      );
+
+  Future<void> setVideoSubtitleSourcePriority(
+    VideoSubtitleSourcePriority value,
+  ) async {
+    await setPref('video_subtitle_source_priority', value.storageValue);
     notifyListeners();
   }
 

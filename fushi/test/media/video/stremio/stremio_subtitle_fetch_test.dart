@@ -1,9 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fushi/src/media/video/stremio/stremio_subtitle_fetch.dart';
+import 'package:fushi_engine/media/video/video_subtitle_source.dart'
+    show SubtitleFormat;
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
@@ -190,4 +193,69 @@ void main() {
       failsWith('timeout'),
     );
   });
+
+  test('decompresses raw gzipped subtitles and blocks gzip bombs', () async {
+    final String srt = '1\n00:00:01,000 --> 00:00:02,000\nhello gzip\n';
+    final List<int> gzBytes = gzip.encode(utf8.encode(srt));
+    final MockClient client = MockClient.streaming(
+      (http.BaseRequest r, http.ByteStream b) async =>
+          reply(200, body: gzBytes),
+    );
+    await fetch(client, url: 'https://subs.example/download/123');
+    expect(await dest.readAsString(), srt);
+
+    // Gzip bomb guard: compressed body small, decompressed exceeds maxBytes
+    final Uint8List bomb = Uint8List.fromList(
+      gzip.encode(List<int>.filled(4096, 65)),
+    );
+    expect(bomb.length, lessThan(200));
+    expect(
+      () => decodeStremioSubtitleBytes(bomb, maxBytes: 512),
+      throwsA(
+        isA<StremioSubtitleException>().having(
+          (StremioSubtitleException e) => e.code,
+          'code',
+          'too_large',
+        ),
+      ),
+    );
+  });
+
+  test(
+    'detects real subtitle format from content with BOM and leading whitespace',
+    () {
+      expect(
+        stripSubtitleLeadingBomAndWhitespace('\uFEFF \n\r\n  WEBVTT\nbody'),
+        'WEBVTT\nbody',
+      );
+      expect(
+        detectSubtitleFormatFromContent(
+          '\uFEFFWEBVTT\n\n00:01.000 --> 00:02.000\nhi',
+        ),
+        SubtitleFormat.vtt,
+      );
+      expect(
+        detectSubtitleFormatFromContent(
+          '  \n\uFEFF\nWEBVTT\n\n00:01.000 --> 00:02.000\nhi',
+        ),
+        SubtitleFormat.vtt,
+      );
+      expect(
+        detectSubtitleFormatFromContent(
+          '\uFEFF\r\n[Script Info]\nTitle: Demo\n',
+        ),
+        SubtitleFormat.ass,
+      );
+      expect(
+        detectSubtitleFormatFromContent('  \n\uFEFF[V4+ Styles]\nFormat: Name'),
+        SubtitleFormat.ass,
+      );
+      expect(
+        detectSubtitleFormatFromContent(
+          '\uFEFF\n1\n00:00:01,000 --> 00:00:02,000\nhi',
+        ),
+        SubtitleFormat.srt,
+      );
+    },
+  );
 }

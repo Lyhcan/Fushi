@@ -19,6 +19,7 @@ import 'package:fushi/src/media/video/bluray_java_runtime.dart';
 import 'package:fushi/src/media/video/disc/remote_disc_menu_source.dart';
 import 'package:fushi/src/media/video/video_episode_start_policy.dart';
 import 'package:fushi/src/media/video/video_resume.dart';
+import 'package:fushi/src/media/video/video_audio_track_selection.dart';
 import 'package:fushi/src/media/video/video_external_audio_tracks.dart';
 import 'package:fushi/src/media/video/video_local_sidecar_audio.dart';
 import 'package:fushi_engine/sync/fushi_library_host_service.dart'
@@ -2920,6 +2921,100 @@ class VideoPlayerController extends ChangeNotifier
     return null;
   }
 
+  /// Stream of full track snapshots from media_kit (audio/subtitle/video).
+  Stream<Tracks>? get tracksStream => _player?.stream.tracks;
+
+  /// Stream of active selected track changes from media_kit.
+  Stream<Track>? get trackStream => _player?.stream.track;
+
+  /// Currently active non-sentinel audio track id in media_kit, or `null`.
+  String? get activeAudioTrackId {
+    final String? id = _player?.state.track.audio.id.trim();
+    if (id == null || id.isEmpty || id == 'auto' || id == 'no') return null;
+    return id;
+  }
+
+  /// Reads libmpv's actual `aid` property (trimmed), or `null` when
+  /// unset/`auto`/`no`.
+  Future<String?> readNativeAid() async {
+    final String raw = (await _getMpvProperty('aid')).trim();
+    if (raw.isEmpty || raw == 'auto' || raw == 'no') return null;
+    return raw;
+  }
+
+  /// Reads libmpv's `track-list` JSON property into structured [MpvTrackInfo]
+  /// entries, falling back to `player.state.tracks` when JSON is unavailable.
+  Future<List<MpvTrackInfo>> readMpvTrackList() async {
+    final Player? player = _player;
+    if (player == null) return const <MpvTrackInfo>[];
+    final String raw = await _getMpvProperty('track-list');
+    final List<MpvTrackInfo> parsed = parseMpvTrackListJson(raw);
+    if (parsed.isNotEmpty) return parsed;
+    final List<MpvTrackInfo> fallback = <MpvTrackInfo>[];
+    int subOrdinal = 0;
+    for (final SubtitleTrack t in player.state.tracks.subtitle) {
+      if (!_isRealSubtitleTrack(t)) continue;
+      fallback.add(
+        MpvTrackInfo(
+          id: t.id,
+          type: 'sub',
+          lang: t.language,
+          title: t.title,
+          codec: t.codec,
+          isImage: isGraphicSubtitleCodec(t.codec),
+          containerOrdinal: subOrdinal++,
+        ),
+      );
+    }
+    int audioOrdinal = 0;
+    for (final AudioTrack t in player.state.tracks.audio) {
+      if (t.id == 'auto' || t.id == 'no') continue;
+      fallback.add(
+        MpvTrackInfo(
+          id: t.id,
+          type: 'audio',
+          lang: t.language,
+          title: t.title,
+          codec: t.codec,
+          channels: t.channelscount,
+          channelLayout: t.channels,
+          containerOrdinal: audioOrdinal++,
+        ),
+      );
+    }
+    return fallback;
+  }
+
+  /// Waits until at least one real audio track is exposed by libmpv.
+  static Future<bool> waitForAnyAudioTrack(Player player) {
+    int realCount() => player.state.tracks.audio
+        .where((AudioTrack t) => t.id != 'auto' && t.id != 'no')
+        .length;
+    return _waitForTrackCount(
+      currentRealCount: realCount,
+      changes: player.stream.tracks,
+      minTrackCount: 1,
+    );
+  }
+
+  /// Instance wrapper for [waitForAnyAudioTrack] on the active player.
+  Future<bool> waitForAudioTracksReady() async {
+    final Player? player = _player;
+    if (player == null) return false;
+    return waitForAnyAudioTrack(player);
+  }
+
+  /// Waits until at least one real subtitle track is exposed by libmpv.
+  static Future<bool> waitForAnySubtitleTrack(Player player) {
+    int realCount() =>
+        player.state.tracks.subtitle.where(_isRealSubtitleTrack).length;
+    return _waitForTrackCount(
+      currentRealCount: realCount,
+      changes: player.stream.tracks,
+      minTrackCount: 1,
+    );
+  }
+
   /// 等 [player] 解析出至少两条真实音轨（单轨片子 ffmpeg 默认就选它，无需对齐）。
   /// 最多 5 秒，事件驱动，与字幕轨就绪等待同一内核。
   static Future<bool> waitForRealAudioTracks(Player player) {
@@ -3711,6 +3806,8 @@ class VideoPlayerController extends ChangeNotifier
     // 主字幕默认语言偏好（反馈 Fz9HXThdSW，见 parseSubtitleLanguagePreferences）：
     // 自动抽内封文本轨时先按它挑轨。
     List<String> preferredSubtitleLanguages = const <String>[],
+    // Preferred audio track languages passed to libmpv `alang` before open().
+    List<String> preferredAudioLanguages = const <String>[],
     // 本视频的目标语言标签（`ja` / `zh-Hant` …，见 subtitle_language_target.dart）：
     // 偏好都没命中时按它挑最匹配的文本轨（中文先挑繁 / 简对上的）；空串 = 语言未知，
     // 退用音轨语言，再不行才取第一条文本轨（旧行为）。
@@ -4216,6 +4313,30 @@ class VideoPlayerController extends ChangeNotifier
     if (!_isCurrentLoad(player, loadToken)) return; // mpv 配置下发后换片/销毁。
 
     _setDiscLoadStage('playback-properties');
+    // Root fix for sticky `aid` across episodes: reset `aid=auto` and pass
+    // normalized `alang` BEFORE `player.open(...)` unless the user explicitly
+    // overrode them in `rawConf`.
+    if (!openBlurayMenu) {
+      final ({bool hasAid, bool hasAlang}) audioOverrides =
+          inspectMpvRawConfAudioOverrides(effectiveMpvConfig.rawConf);
+      if (!audioOverrides.hasAid) {
+        try {
+          await nativePlayer.setProperty('aid', 'auto');
+        } on Object {
+          // Non-libmpv backends ignore runtime property writes.
+        }
+        if (!_isCurrentLoad(player, loadToken)) return;
+      }
+      if (!audioOverrides.hasAlang) {
+        final String alang = buildMpvAlangProperty(preferredAudioLanguages);
+        try {
+          await nativePlayer.setProperty('alang', alang);
+        } on Object {
+          // Non-libmpv backends ignore runtime property writes.
+        }
+        if (!_isCurrentLoad(player, loadToken)) return;
+      }
+    }
     initialVolume = initialVolume.clamp(0.0, maxVolume).toDouble();
     _lastVolume = initialVolume;
     if (initialVolume > 0) _muted = false;

@@ -66,6 +66,8 @@ const Set<String> kStremioStreamingOperations = <String>{
   'search_next',
   'streams_start',
   'streams_next',
+  'subtitles_start',
+  'subtitles_next',
   'abort_job',
 };
 

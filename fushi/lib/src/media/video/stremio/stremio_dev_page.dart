@@ -44,6 +44,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:fushi/i18n/strings.g.dart' show LocaleSettings;
 import 'package:fushi/src/focus/fushi_focus_pane.dart';
 import 'package:fushi/src/focus/fushi_focus_scroll.dart';
 import 'package:fushi/src/media/video/stremio/stremio_gate.dart';
@@ -2441,8 +2442,26 @@ class _HeroCard extends StatelessWidget {
   }
 }
 
+/// Builds the `Accept-Language` header value matching the app's current UI
+/// locale (e.g. `pt-BR,pt;q=0.9,en;q=0.8`).
+String resolveStremioAcceptLanguage() {
+  final locale = LocaleSettings.currentLocale;
+  final String lang = locale.languageCode.trim();
+  final String? country = locale.countryCode?.trim();
+  if (lang.isEmpty) return 'en';
+  if (country != null && country.isNotEmpty) {
+    final String tag = '$lang-$country';
+    return lang.toLowerCase() == 'en'
+        ? '$tag,en;q=0.9'
+        : '$tag,$lang;q=0.9,en;q=0.8';
+  }
+  return lang.toLowerCase() == 'en' ? 'en' : '$lang,en;q=0.8';
+}
+
 /// Creates the Stremio core. The one place in the app that does: the session
 /// hub calls it, once, after the gate has been checked (the Stremio tab and the
 /// Stremio settings both start the hub with this).
-StremioClient openStremioCore() =>
-    StremioClient(vault: FlutterSecureStremioVault());
+StremioClient openStremioCore() => StremioClient(
+  vault: FlutterSecureStremioVault(),
+  acceptLanguage: resolveStremioAcceptLanguage(),
+);

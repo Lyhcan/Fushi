@@ -2,6 +2,9 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fushi/src/media/video/stremio/stremio_prefs.dart';
+import 'package:fushi/src/media/video/stremio/stremio_subtitle_tracks.dart'
+    show VideoSubtitleSourcePriority;
+import 'package:fushi/src/sync/settings_sync.dart' show PortableSettingsPolicy;
 import 'package:fushi/src/media/video/stremio/stremio_session_hub.dart';
 import 'package:fushi/src/media/video/stremio/stremio_source_memory.dart';
 import 'package:fushi/src/media/video/stremio/stremio_stream_resolver.dart';
@@ -964,5 +967,63 @@ void main() {
         isNot(contains('secret')),
       );
     });
+
+    test(
+      'audio language memory persists valid codes and rejects und/empty',
+      () async {
+        final _Storage storage = _Storage();
+        final StremioSourceMemory memory = StremioSourceMemory(
+          read: storage.read,
+          write: storage.write,
+        );
+        await memory.recordAudioLanguage('tt1', 'und', season: 1);
+        await memory.recordAudioLanguage('tt1', '', season: 1);
+        await memory.recordAudioLanguage('tt1', 'Unknown language', season: 1);
+        expect(memory.lookupAudioLanguage('tt1', season: 1), isNull);
+
+        await memory.recordAudioLanguage('tt1', 'jpn', season: 1);
+        expect(memory.lookupAudioLanguage('tt1', season: 1), 'ja');
+
+        final StremioSourceMemory reloaded = StremioSourceMemory(
+          read: storage.read,
+          write: storage.write,
+        );
+        await reloaded.load();
+        expect(reloaded.lookupAudioLanguage('tt1', season: 1), 'ja');
+        expect(reloaded.lookupAudioLanguage('tt1', season: 2), 'ja');
+      },
+    );
+
+    test(
+      'VideoSubtitleSourcePriority defaults to externalFirst and is portable',
+      () {
+        expect(
+          VideoSubtitleSourcePriority.fromStorage(null),
+          VideoSubtitleSourcePriority.externalFirst,
+        );
+        expect(
+          VideoSubtitleSourcePriority.fromStorage('unknown_value'),
+          VideoSubtitleSourcePriority.externalFirst,
+        );
+        expect(
+          VideoSubtitleSourcePriority.fromStorage('external_first'),
+          VideoSubtitleSourcePriority.externalFirst,
+        );
+        expect(
+          VideoSubtitleSourcePriority.fromStorage('embedded_first'),
+          VideoSubtitleSourcePriority.embeddedFirst,
+        );
+        expect(
+          VideoSubtitleSourcePriority.fromStorage(
+            VideoSubtitleSourcePriority.embeddedFirst.storageValue,
+          ),
+          VideoSubtitleSourcePriority.embeddedFirst,
+        );
+        expect(
+          PortableSettingsPolicy.isPortable('video_subtitle_source_priority'),
+          isTrue,
+        );
+      },
+    );
   });
 }

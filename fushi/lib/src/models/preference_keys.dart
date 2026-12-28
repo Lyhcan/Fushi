@@ -1311,6 +1311,7 @@ const Set<String> kKnownPreferenceKeys = <String>{
   'video_all_series_filter',
   'video_anime4k_prompt_shown',
   'video_asbplayer_config',
+  'video_audio_preferred_languages',
   'video_auto_play_next',
   'video_auto_scrape',
   // bool（默认 false，拍板台 42UUu_kcwD）：手机 / 平板切出 app 或锁屏后视频的声音
@@ -1497,6 +1498,9 @@ const Set<String> kKnownPreferenceKeys = <String>{
   // JSON map `{系列键: {dir, template?}}`：按系列记住的字幕文件夹（反馈 0PZAhFd1RO），
   // 之后各集在里面按集号匹配字幕。dir 是用户外部目录、系列键含本库合集 id：设备本地。
   'video_subtitle_series_dirs',
+  // string（默认 external_first）：Stremio / 远端 MKV 自动字幕来源优先级
+  // （external_first = 外挂优先；embedded_first = 内嵌优先），跨设备同步。
+  'video_subtitle_source_priority',
   'video_subtitle_style',
   // string：SubDL（subdl.com）API key（用户在站点 panel 免费生成）。搜索必须带 key。
   'video_subtitle_subdl_api_key',

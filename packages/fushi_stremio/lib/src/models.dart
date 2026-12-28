@@ -139,11 +139,12 @@ final class StremioVideo {
     this.released,
     this.overview,
     this.runtime,
+    this.imdbId,
     this.streams = const [],
   });
   final String id, title;
   final int? season, episode;
-  final String? thumbnail, released, overview, runtime;
+  final String? thumbnail, released, overview, runtime, imdbId;
   final List<StremioStream> streams;
   _Json get _summaryJson => {
     'id': id,
@@ -160,6 +161,7 @@ final class StremioVideo {
     released: v['released']?.toString(),
     overview: v['overview']?.toString(),
     runtime: v['runtime']?.toString(),
+    imdbId: (v['imdb_id'] ?? v['imdbId'])?.toString(),
     streams: List.unmodifiable(_rows(v['streams']).map(StremioStream.fromJson)),
   );
 }
@@ -174,6 +176,7 @@ final class MediaItem {
     this.description,
     this.releaseInfo,
     this.originAddonId,
+    this.imdbId,
     this.videos = const [],
     String? defaultVideoId,
   }) : _default = defaultVideoId;
@@ -183,6 +186,7 @@ final class MediaItem {
       description,
       releaseInfo,
       originAddonId,
+      imdbId,
       _default;
   final List<StremioVideo> videos;
   String get defaultVideoId =>
@@ -196,6 +200,7 @@ final class MediaItem {
     description: m['description']?.toString(),
     releaseInfo: m['releaseInfo']?.toString(),
     originAddonId: m['originAddonId']?.toString(),
+    imdbId: (m['imdb_id'] ?? m['imdbId'])?.toString(),
     defaultVideoId: (m['behaviorHints'] as Map?)?['defaultVideoId']?.toString(),
     videos: List.unmodifiable(_rows(m['videos']).map(StremioVideo._)),
   );
@@ -205,6 +210,7 @@ final class MediaItem {
     'name': name,
     'poster': poster,
     if (releaseInfo != null) 'releaseInfo': releaseInfo,
+    if (imdbId != null) 'imdb_id': imdbId,
     'behaviorHints': {'defaultVideoId': _default},
   };
 }
@@ -214,13 +220,47 @@ final class StremioSubtitle {
     required this.id,
     required this.lang,
     required this.url,
+    this.addonId,
+    this.addonName,
+    this.title,
+    this.hearingImpaired = false,
+    this.forced = false,
   });
   final String id, lang, url;
-  factory StremioSubtitle._(_Json s) => StremioSubtitle(
-    id: s['id']?.toString() ?? '',
-    lang: s['lang']?.toString() ?? '',
-    url: s['url']?.toString() ?? '',
-  );
+  final String? addonId, addonName, title;
+  final bool hearingImpaired, forced;
+
+  factory StremioSubtitle.fromJson(Map<String, dynamic> s) {
+    final rawTitle = (s['title'] ?? s['name'] ?? s['label'])?.toString().trim();
+    return StremioSubtitle(
+      id: s['id']?.toString() ?? '',
+      lang: s['lang']?.toString() ?? '',
+      url: s['url']?.toString() ?? '',
+      addonId: s['addonId']?.toString(),
+      addonName: s['addonName']?.toString(),
+      title: rawTitle == null || rawTitle.isEmpty ? null : rawTitle,
+      hearingImpaired:
+          s['hearingImpaired'] == true ||
+          s['hearing_impaired'] == true ||
+          s['sdh'] == true ||
+          s['hi'] == true,
+      forced: s['forced'] == true,
+    );
+  }
+
+  factory StremioSubtitle._(_Json s) => StremioSubtitle.fromJson(s);
+}
+
+final class StremioSubtitleResult {
+  const StremioSubtitleResult({
+    required this.subtitles,
+    required this.providers,
+    this.done = true,
+  });
+
+  final List<StremioSubtitle> subtitles;
+  final List<StremioProviderStatus> providers;
+  final bool done;
 }
 
 final class StremioStream {
@@ -238,6 +278,8 @@ final class StremioStream {
     this.description,
     this.filename,
     this.bingeGroup,
+    this.videoSize,
+    this.videoHash,
     this.requiresProxy = false,
   });
   final String name;
@@ -249,9 +291,10 @@ final class StremioStream {
       youtubeId,
       description,
       filename,
-      bingeGroup;
+      bingeGroup,
+      videoHash;
   final bool requiresProxy;
-  final int? fileIndex;
+  final int? fileIndex, videoSize;
   final Map<String, String> headers;
   final List<StremioSubtitle> subtitles;
   bool get supported {
@@ -274,15 +317,30 @@ final class StremioStream {
           if (entry.key is String && entry.value is String)
             entry.key as String: entry.value as String,
     };
-    final trackers = (s['announce'] as List? ?? const [])
-        .whereType<String>()
-        .map((e) => e.replaceFirst(RegExp('^tracker:'), ''))
-        .where(
-          (t) =>
-              const {'https', 'http', 'udp'}.contains(Uri.tryParse(t)?.scheme),
-        );
+    final rawFileIdx = (s['fileIdx'] as num?)?.toInt();
+    final fileIndex = rawFileIdx != null && rawFileIdx >= 0 ? rawFileIdx : null;
+    final rawVideoSize = (hints?['videoSize'] as num?)?.toInt();
+    final videoSize = rawVideoSize != null && rawVideoSize > 0
+        ? rawVideoSize
+        : null;
+    final rawVideoHash = hints?['videoHash']?.toString().trim();
+    final videoHash = rawVideoHash == null || rawVideoHash.isEmpty
+        ? null
+        : rawVideoHash;
+    final trackers = LinkedHashSet<String>();
+    for (final rawList in [s['announce'], s['sources']]) {
+      for (final raw in (rawList as List? ?? const []).whereType<String>()) {
+        final cleaned = raw.trim().replaceFirst(RegExp('^tracker:'), '');
+        final scheme = Uri.tryParse(cleaned)?.scheme.toLowerCase();
+        if (const {'https', 'http', 'udp'}.contains(scheme)) {
+          trackers.add(cleaned);
+        }
+      }
+    }
     final magnet = hash != null && RegExp(r'^[a-fA-F0-9]{40}$').hasMatch(hash)
-        ? 'magnet:?xt=urn:btih:$hash${trackers.map((t) => '&tr=${Uri.encodeComponent(t)}').join()}'
+        ? 'magnet:?xt=urn:btih:$hash'
+              '${trackers.map((t) => '&tr=${Uri.encodeComponent(t)}').join()}'
+              '${fileIndex != null ? '&so=$fileIndex' : ''}'
         : null;
     return StremioStream(
       name:
@@ -293,10 +351,12 @@ final class StremioStream {
       magnet: magnet,
       externalUrl: s['externalUrl']?.toString(),
       youtubeId: s['ytId']?.toString(),
-      fileIndex: s['fileIdx'] is int ? s['fileIdx'] as int : null,
+      fileIndex: fileIndex,
       description: (s['description'] ?? s['title'])?.toString(),
       filename: hints?['filename']?.toString(),
       bingeGroup: hints?['bingeGroup']?.toString(),
+      videoSize: videoSize,
+      videoHash: videoHash,
       headers: Map<String, String>.unmodifiable(safeHeaders),
       requiresProxy: (proxy?['response'] as Map?)?.isNotEmpty ?? false,
       subtitles: List.unmodifiable(

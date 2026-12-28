@@ -39,6 +39,7 @@ final class StremioClassifiedStream {
     this.rejection,
     this.description,
     this.badges = const <String>[],
+    this.fileIndex,
   });
 
   final StremioStreamKind kind;
@@ -75,6 +76,9 @@ final class StremioClassifiedStream {
 
   /// Quality and transport tags: `4K`, `1080p`, `HDR`, `HEVC`, `HTTPS`, ...
   final List<String> badges;
+
+  /// Optional torrent file index (`&so=<fileIndex>`) forwarded to downloads.
+  final int? fileIndex;
 }
 
 String? _nonEmpty(String? value) {
@@ -122,6 +126,7 @@ StremioClassifiedStream classifyStremioStream(StremioStream stream) {
     externalUri: externalUri,
     rejection: rejection,
     badges: <String>[...quality, transport],
+    fileIndex: stream.fileIndex,
   );
 
   final String? url = _nonEmpty(stream.url);

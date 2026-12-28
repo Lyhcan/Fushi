@@ -1,8 +1,9 @@
 use crate::{
     Result,
     env::{
-        Host, build_addon_resource_url, fetch_addon_json, normalize_transport_url,
-        parse_manifest_url, sanitize_accept_language, spawn_with_env,
+        AddonFetchError, Host, build_addon_resource_url, fetch_addon_json,
+        fetch_addon_json_detailed, normalize_transport_url, parse_manifest_url,
+        sanitize_accept_language, spawn_with_env,
     },
 };
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
@@ -37,6 +38,10 @@ enum StreamJobEvent {
         provider: Value,
         streams: Vec<Value>,
     },
+    Subtitle {
+        provider: Value,
+        subtitles: Vec<Value>,
+    },
     Search {
         addon_id: String,
         addon_name: String,
@@ -49,6 +54,17 @@ enum StreamJobEvent {
         error: Option<&'static str>,
     },
 }
+
+struct SubtitleJob {
+    job_idx: usize,
+    addon_id: String,
+    addon_name: String,
+    primary_url: Url,
+    fallback_url: Option<Url>,
+}
+
+const SUBTITLE_ADDON_TIMEOUT_MS: u64 = 4_500;
+const SUBTITLE_OVERALL_TIMEOUT_MS: u64 = 6_000;
 
 struct ActiveJob {
     kind: &'static str,
@@ -393,9 +409,12 @@ impl Session {
             }
             "browse" | "streams" | "subtitles" | "meta" | "search" => self.resources(op, req).await,
             "streams_start" => self.start_streams(req),
+            "subtitles_start" => self.start_subtitles(req),
             "search_start" => self.start_search(req),
             "shelves_start" => self.start_shelves(req),
-            "streams_next" | "search_next" | "shelves_next" => self.next_job_event(op, req).await,
+            "streams_next" | "subtitles_next" | "search_next" | "shelves_next" => {
+                self.next_job_event(op, req).await
+            }
             _ => Err("command"),
         }
     }
@@ -661,6 +680,116 @@ impl Session {
         Ok(json!({"job": job_id, "providers": providers}))
     }
 
+    fn prepare_subtitle_jobs(
+        &self,
+        r: &Value,
+        initial_status: &'static str,
+        initial_error: Value,
+    ) -> Result<(Vec<Value>, Vec<SubtitleJob>)> {
+        let ty = field(r, "type")?;
+        let id = field(r, "id")?;
+        let canonical_id = resolve_canonical_subtitle_id(r, ty, id);
+        let extras = build_subtitle_extras(r);
+        let mut providers = Vec::new();
+        let mut active_jobs = Vec::new();
+        for d in &self.addons {
+            if self.is_addon_disabled(d) {
+                continue;
+            }
+            let Some((target_ty, target_id)) =
+                resolve_subtitle_target(&d.manifest, ty, id, canonical_id.as_deref())
+            else {
+                continue;
+            };
+            let job_idx = providers.len();
+            let Some(base) = normalize_transport_url(&d.transport_url) else {
+                providers.push(json!({
+                    "index": job_idx,
+                    "id": d.manifest.id,
+                    "name": d.manifest.name,
+                    "status": "skipped",
+                    "count": 0,
+                    "error": "unsupported_transport",
+                }));
+                continue;
+            };
+            let Some(base_url) =
+                build_addon_resource_url(&base, "subtitles", &target_ty, &target_id, &[])
+            else {
+                providers.push(json!({
+                    "index": job_idx,
+                    "id": d.manifest.id,
+                    "name": d.manifest.name,
+                    "status": "skipped",
+                    "count": 0,
+                    "error": "unsupported_transport",
+                }));
+                continue;
+            };
+            let (primary_url, fallback_url) = if extras.is_empty() {
+                (base_url, None)
+            } else {
+                match build_addon_resource_url(&base, "subtitles", &target_ty, &target_id, &extras)
+                {
+                    Some(with_extras) if with_extras != base_url => (with_extras, Some(base_url)),
+                    _ => (base_url, None),
+                }
+            };
+            providers.push(json!({
+                "index": job_idx,
+                "id": d.manifest.id,
+                "name": d.manifest.name,
+                "status": initial_status,
+                "count": 0,
+                "error": initial_error.clone(),
+            }));
+            active_jobs.push(SubtitleJob {
+                job_idx,
+                addon_id: d.manifest.id.clone(),
+                addon_name: d.manifest.name.clone(),
+                primary_url,
+                fallback_url,
+            });
+        }
+        Ok((providers, active_jobs))
+    }
+
+    fn start_subtitles(&mut self, r: &Value) -> Result<Value> {
+        let (providers, active_jobs) = self.prepare_subtitle_jobs(r, "loading", Value::Null)?;
+        if active_jobs.is_empty() {
+            self.abort_kind("subtitles");
+            return Ok(json!({"job": 0, "providers": providers}));
+        }
+        let (per_addon_timeout, overall_timeout) = subtitle_timeouts(r);
+        let (tx, rx) = mpsc::unbounded_channel();
+        let lang = self.accept_language.clone();
+        let handle = spawn_with_env(async move {
+            let mut requests = stream::iter(active_jobs.into_iter().map(|job| {
+                let lang = lang.clone();
+                async move { fetch_addon_subtitles(job, lang.as_deref(), per_addon_timeout).await }
+            }))
+            .buffer_unordered(6);
+            let deadline = tokio::time::Instant::now() + overall_timeout;
+            while let Ok(Some((job_idx, addon_id, addon_name, answer))) =
+                tokio::time::timeout_at(deadline, requests.next()).await
+            {
+                let provider = subtitle_provider_status(job_idx, &addon_id, &addon_name, &answer);
+                let subtitles = answer.unwrap_or_default();
+                if tx
+                    .send(StreamJobEvent::Subtitle {
+                        provider,
+                        subtitles,
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let job_id = self.register_job("subtitles", rx, handle);
+        Ok(json!({"job": job_id, "providers": providers}))
+    }
+
     fn start_search(&mut self, r: &Value) -> Result<Value> {
         let query = field(r, "search")?;
         let mut per_addon: Vec<Vec<(String, String, String, Url)>> = Vec::new();
@@ -859,6 +988,7 @@ impl Session {
         }
         let expected_kind = match op {
             "streams_next" => "streams",
+            "subtitles_next" => "subtitles",
             "search_next" => "search",
             "shelves_next" => "shelves",
             _ => return Err("command"),
@@ -881,6 +1011,11 @@ impl Session {
                 "done": false,
                 "provider": provider,
                 "streams": streams,
+            }),
+            ("subtitles", StreamJobEvent::Subtitle { provider, subtitles }) => json!({
+                "done": false,
+                "provider": provider,
+                "subtitles": subtitles,
             }),
             ("search", StreamJobEvent::Search { addon_id, addon_name, ok, items }) => json!({
                 "done": false,
@@ -1122,6 +1257,39 @@ impl Session {
             }
             return Err("unavailable");
         }
+        if op == "subtitles" {
+            let (mut providers, active_jobs) =
+                self.prepare_subtitle_jobs(r, "timeout", Value::String("timeout".into()))?;
+            if active_jobs.is_empty() {
+                return Ok(json!({"subtitles": [], "providers": providers}));
+            }
+            let (per_addon_timeout, overall_timeout) = subtitle_timeouts(r);
+            let mut buckets: Vec<Vec<Value>> = vec![Vec::new(); providers.len()];
+            let mut requests = stream::iter(active_jobs.into_iter().map(|job| {
+                async move { fetch_addon_subtitles(job, lang, per_addon_timeout).await }
+            }))
+            .buffer_unordered(6);
+            let deadline = tokio::time::Instant::now() + overall_timeout;
+            while let Ok(Some((job_idx, addon_id, addon_name, answer))) =
+                tokio::time::timeout_at(deadline, requests.next()).await
+            {
+                providers[job_idx] =
+                    subtitle_provider_status(job_idx, &addon_id, &addon_name, &answer);
+                if let Ok(items) = answer {
+                    buckets[job_idx] = items;
+                }
+            }
+            let mut out = Vec::new();
+            'collect: for bucket in buckets {
+                for item in bucket {
+                    if out.len() >= 2000 {
+                        break 'collect;
+                    }
+                    out.push(item);
+                }
+            }
+            return Ok(json!({"subtitles": out, "providers": providers}));
+        }
         let mut jobs: Vec<(String, String, Url)> = Vec::new();
         if op == "search" {
             let query = field(r, "search")?;
@@ -1162,19 +1330,6 @@ impl Session {
                 return Err("unavailable");
             };
             jobs.push((d.manifest.id.clone(), ty.to_owned(), url));
-        } else if op == "subtitles" {
-            let ty = field(r, "type")?;
-            let id = field(r, "id")?;
-            let p = ResourcePath::without_extra("subtitles", ty, id);
-            for d in &self.addons {
-                if !self.is_addon_disabled(d) && supports_resource(&d.manifest, &p) {
-                    if let Some(base) = normalize_transport_url(&d.transport_url) {
-                        if let Some(url) = build_addon_resource_url(&base, "subtitles", ty, id, &[]) {
-                            jobs.push((d.manifest.id.clone(), ty.to_owned(), url));
-                        }
-                    }
-                }
-            }
         } else {
             return Err("command");
         }
@@ -1184,21 +1339,16 @@ impl Session {
         let job_count = jobs.len();
         let mut requests = stream::iter(jobs.into_iter().enumerate().map(|(job_idx, (addon_id, ty, url))| {
             async move {
-                let answer = fetch_addon_json(&url, lang).await.and_then(|val| {
-                    if op == "subtitles" {
-                        parse_subtitles_response(&val)
-                    } else {
-                        parse_catalog_response(&val, &ty, Some(&addon_id))
-                    }
-                });
+                let answer = fetch_addon_json(&url, lang)
+                    .await
+                    .and_then(|val| parse_catalog_response(&val, &ty, Some(&addon_id)));
                 (job_idx, answer)
             }
         }))
         .buffer_unordered(6);
         let mut buckets: Vec<Vec<Value>> = vec![Vec::new(); job_count];
         let mut valid = false;
-        let deadline = tokio::time::Instant::now()
-            + std::time::Duration::from_secs(if op == "subtitles" { 10 } else { 20 });
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
         while let Ok(Some((job_idx, answer))) =
             tokio::time::timeout_at(deadline, requests.next()).await
         {
@@ -2113,6 +2263,249 @@ fn as_i64ish(v: &Value) -> Option<i64> {
         .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
 }
 
+fn normalize_imdb_id(v: &Value) -> Option<String> {
+    let raw = as_stringish(v)?.to_ascii_lowercase();
+    let rest = raw.strip_prefix("tt")?;
+    (rest.len() >= 2 && rest.bytes().all(|b| b.is_ascii_digit())).then_some(raw)
+}
+
+fn is_imdb_video_id(id: &str) -> bool {
+    let head = id.split(':').next().unwrap_or(id);
+    head.len() >= 4
+        && head
+            .get(..2)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("tt"))
+        && head.as_bytes()[2..].iter().all(|b| b.is_ascii_digit())
+}
+
+fn parse_season_episode_from_id(id: &str) -> Option<(i64, i64)> {
+    let (rest, ep_str) = id.rsplit_once(':')?;
+    if ep_str.is_empty() || !ep_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let (prefix, season_str) = rest.rsplit_once(':')?;
+    // Non-IMDb Stremio IDs with explicit season & episode carry a provider
+    // prefix (`tmdb:1399:2:5`, `tvdb:121361:0:1`), so `prefix` contains `:`.
+    // Three-segment IDs like `kitsu:41370:3`, `mal:5114:3`, `anilist:21:1`
+    // encode `<provider>:<show>:<episode>` and must NOT treat `<show>` as season.
+    if prefix.is_empty()
+        || !prefix.contains(':')
+        || season_str.is_empty()
+        || !season_str.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let season = season_str.parse::<i64>().ok()?;
+    let episode = ep_str.parse::<i64>().ok()?;
+    (season >= 0 && episode > 0).then_some((season, episode))
+}
+
+fn parse_trailing_episode_from_prefixed_id(id: &str) -> Option<i64> {
+    let mut parts = id.split(':');
+    let prefix = parts.next()?;
+    let show = parts.next()?;
+    let ep_str = parts.next()?;
+    if parts.next().is_some()
+        || prefix.is_empty()
+        || show.is_empty()
+        || ep_str.is_empty()
+        || !ep_str.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let episode = ep_str.parse::<i64>().ok()?;
+    (episode > 0).then_some(episode)
+}
+
+fn derive_canonical_imdb_subtitle_id(
+    ty: &str,
+    video_id: &str,
+    imdb_id: Option<&str>,
+    season: Option<i64>,
+    episode: Option<i64>,
+) -> Option<String> {
+    if is_imdb_video_id(video_id) {
+        return None;
+    }
+    let imdb = imdb_id.and_then(|s| normalize_imdb_id(&Value::String(s.to_owned())))?;
+    if ty.eq_ignore_ascii_case("movie") {
+        return Some(imdb);
+    }
+    let parsed_se = parse_season_episode_from_id(video_id);
+    let eff_s = season.filter(|&s| s >= 0).or_else(|| parsed_se.map(|p| p.0));
+    let eff_e = episode
+        .filter(|&e| e > 0)
+        .or_else(|| parsed_se.map(|p| p.1))
+        .or_else(|| parse_trailing_episode_from_prefixed_id(video_id));
+    match (eff_s, eff_e) {
+        (Some(s), Some(e)) => Some(format!("{imdb}:{s}:{e}")),
+        (None, Some(e)) => Some(format!("{imdb}:1:{e}")),
+        _ => None,
+    }
+}
+
+fn resolve_canonical_subtitle_id(req: &Value, ty: &str, id: &str) -> Option<String> {
+    if is_imdb_video_id(id) {
+        return None;
+    }
+    if let Some(explicit) = req["canonicalId"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != id)
+    {
+        return Some(explicit.to_owned());
+    }
+    derive_canonical_imdb_subtitle_id(
+        ty,
+        id,
+        req["imdbId"].as_str(),
+        req["season"].as_i64(),
+        req["episode"].as_i64(),
+    )
+}
+
+fn resolve_subtitle_target(
+    manifest: &Manifest,
+    ty: &str,
+    id: &str,
+    canonical_id: Option<&str>,
+) -> Option<(String, String)> {
+    let mut candidates: Vec<(&str, &str)> = Vec::with_capacity(4);
+    candidates.push((ty, id));
+    if let Some(canon) = canonical_id.filter(|&c| c != id) {
+        candidates.push((ty, canon));
+    }
+    if ty.eq_ignore_ascii_case("anime") {
+        candidates.push(("series", id));
+        if let Some(canon) = canonical_id.filter(|&c| c != id) {
+            candidates.push(("series", canon));
+        }
+    }
+    for (cand_ty, cand_id) in candidates {
+        let p = ResourcePath::without_extra("subtitles", cand_ty, cand_id);
+        if supports_resource(manifest, &p) {
+            return Some((cand_ty.to_owned(), cand_id.to_owned()));
+        }
+    }
+    None
+}
+
+fn build_subtitle_extras(req: &Value) -> Vec<(String, String)> {
+    let extra_obj = req["extra"].as_object();
+    let get = |key: &str| extra_obj.and_then(|m| m.get(key)).or_else(|| req.get(key));
+    let mut out = Vec::new();
+    if let Some(hash) = get("videoHash")
+        .and_then(as_stringish)
+        .filter(|s| s.len() <= 128)
+    {
+        out.push(("videoHash".into(), hash));
+    }
+    if let Some(size) = get("videoSize").and_then(as_i64ish).filter(|&n| n > 0) {
+        out.push(("videoSize".into(), size.to_string()));
+    }
+    if let Some(name) = get("filename")
+        .and_then(as_stringish)
+        .filter(|s| s.len() <= 512)
+    {
+        out.push(("filename".into(), name));
+    }
+    out
+}
+
+fn subtitle_timeouts(req: &Value) -> (std::time::Duration, std::time::Duration) {
+    #[cfg(test)]
+    {
+        let per_addon = req["timeoutMs"]
+            .as_u64()
+            .filter(|&ms| (10..=10_000).contains(&ms))
+            .unwrap_or(SUBTITLE_ADDON_TIMEOUT_MS);
+        let overall = req["overallTimeoutMs"]
+            .as_u64()
+            .filter(|&ms| (10..=15_000).contains(&ms))
+            .unwrap_or(SUBTITLE_OVERALL_TIMEOUT_MS.max(per_addon));
+        return (
+            std::time::Duration::from_millis(per_addon),
+            std::time::Duration::from_millis(overall),
+        );
+    }
+    #[cfg(not(test))]
+    {
+        let _ = req;
+        (
+            std::time::Duration::from_millis(SUBTITLE_ADDON_TIMEOUT_MS),
+            std::time::Duration::from_millis(SUBTITLE_OVERALL_TIMEOUT_MS),
+        )
+    }
+}
+
+async fn fetch_addon_subtitles(
+    job: SubtitleJob,
+    lang: Option<&str>,
+    per_addon_timeout: std::time::Duration,
+) -> (usize, String, String, Result<Vec<Value>>) {
+    let addon_id = job.addon_id;
+    let addon_name = job.addon_name;
+    let primary_url = job.primary_url;
+    let fallback_url = job.fallback_url;
+    let answer = match tokio::time::timeout(per_addon_timeout, async {
+        let fetched = match fetch_addon_json_detailed(&primary_url, lang).await {
+            Ok(val) => Ok(val),
+            Err(AddonFetchError::Status(404)) => match fallback_url {
+                Some(ref fallback) => fetch_addon_json_detailed(fallback, lang).await,
+                None => Err(AddonFetchError::Status(404)),
+            },
+            Err(err) => Err(err),
+        };
+        match fetched {
+            Ok(val) => parse_subtitles_response(&val, &addon_id, &addon_name),
+            Err(err) => Err(err.code()),
+        }
+    })
+    .await
+    {
+        Ok(res) => res,
+        Err(_) => Err("timeout"),
+    };
+    (job.job_idx, addon_id, addon_name, answer)
+}
+
+fn subtitle_provider_status(
+    job_idx: usize,
+    addon_id: &str,
+    addon_name: &str,
+    answer: &Result<Vec<Value>>,
+) -> Value {
+    match answer {
+        Ok(items) => {
+            let count = items.len();
+            json!({
+                "index": job_idx,
+                "id": addon_id,
+                "name": addon_name,
+                "status": if count == 0 { "empty" } else { "ok" },
+                "count": count,
+                "error": Value::Null,
+            })
+        }
+        Err("timeout") => json!({
+            "index": job_idx,
+            "id": addon_id,
+            "name": addon_name,
+            "status": "timeout",
+            "count": 0,
+            "error": "timeout",
+        }),
+        Err(code) => json!({
+            "index": job_idx,
+            "id": addon_id,
+            "name": addon_name,
+            "status": "error",
+            "count": 0,
+            "error": code,
+        }),
+    }
+}
+
 fn normalize_meta_preview(
     v: &Value,
     fallback_type: &str,
@@ -2158,6 +2551,13 @@ fn normalize_meta_preview(
     }
     if let Some(rating) = obj.get("imdbRating").and_then(as_stringish) {
         out.insert("imdbRating".into(), Value::String(rating));
+    }
+    if let Some(imdb_id) = obj
+        .get("imdb_id")
+        .and_then(normalize_imdb_id)
+        .or_else(|| obj.get("imdbId").and_then(normalize_imdb_id))
+    {
+        out.insert("imdb_id".into(), Value::String(imdb_id));
     }
     if let Some(hints) = obj.get("behaviorHints").filter(|h| h.is_object()) {
         out.insert("behaviorHints".into(), hints.clone());
@@ -2322,6 +2722,13 @@ fn parse_meta_response(val: &Value, fallback_type: &str) -> Result<Value> {
             if let Some(runtime) = vo.get("runtime").and_then(as_stringish) {
                 item.insert("runtime".into(), Value::String(runtime));
             }
+            if let Some(imdb_id) = vo
+                .get("imdb_id")
+                .and_then(normalize_imdb_id)
+                .or_else(|| vo.get("imdbId").and_then(normalize_imdb_id))
+            {
+                item.insert("imdb_id".into(), Value::String(imdb_id));
+            }
             if let Some(streams) = vo.get("streams").and_then(|s| s.as_array()) {
                 let norm_streams: Vec<Value> = streams
                     .iter()
@@ -2354,7 +2761,7 @@ fn parse_streams_response(val: &Value, addon_id: &str, addon_name: &str) -> Resu
         .collect())
 }
 
-fn parse_subtitles_response(val: &Value) -> Result<Vec<Value>> {
+fn parse_subtitles_response(val: &Value, addon_id: &str, addon_name: &str) -> Result<Vec<Value>> {
     let obj = val.as_object().ok_or("malformed")?;
     let arr = obj.get("subtitles").ok_or("malformed")?;
     if arr.is_null() {
@@ -2372,7 +2779,31 @@ fn parse_subtitles_response(val: &Value) -> Result<Vec<Value>> {
             .and_then(as_stringish)
             .unwrap_or_else(|| url.clone());
         let lang = ro.get("lang").and_then(as_stringish).unwrap_or_default();
-        out.push(json!({"id": id, "lang": lang, "url": url}));
+        let mut item = serde_json::Map::new();
+        item.insert("id".into(), Value::String(id));
+        item.insert("lang".into(), Value::String(lang));
+        item.insert("url".into(), Value::String(url));
+        item.insert("addonId".into(), Value::String(addon_id.to_owned()));
+        item.insert("addonName".into(), Value::String(addon_name.to_owned()));
+        if let Some(title) = ro
+            .get("title")
+            .and_then(as_stringish)
+            .or_else(|| ro.get("name").and_then(as_stringish))
+            .or_else(|| ro.get("label").and_then(as_stringish))
+        {
+            item.insert("title".into(), Value::String(title));
+        }
+        let hearing_impaired = ro.get("hearingImpaired").and_then(Value::as_bool) == Some(true)
+            || ro.get("hearing_impaired").and_then(Value::as_bool) == Some(true)
+            || ro.get("sdh").and_then(Value::as_bool) == Some(true)
+            || ro.get("hi").and_then(Value::as_bool) == Some(true);
+        if hearing_impaired {
+            item.insert("hearingImpaired".into(), Value::Bool(true));
+        }
+        if ro.get("forced").and_then(Value::as_bool) == Some(true) {
+            item.insert("forced".into(), Value::Bool(true));
+        }
+        out.push(Value::Object(item));
     }
     Ok(out)
 }
@@ -2988,7 +3419,12 @@ mod protocol {
             assert_eq!(streams["streams"][0]["behaviorHints"]["proxyHeaders"]["request"]["Referer"],"https://media.example/");
             assert_eq!(streams["providers"][0]["status"],"ok");
             assert_eq!(streams["providers"][0]["count"],1);
-            assert_eq!(s.dispatch("subtitles",&video).await.unwrap()[0]["lang"],"eng");
+            let subtitles = s.dispatch("subtitles", &video).await.unwrap();
+            assert_eq!(subtitles["subtitles"][0]["lang"], "eng");
+            assert_eq!(subtitles["subtitles"][0]["addonId"], "org.example.media");
+            assert_eq!(subtitles["subtitles"][0]["addonName"], "Example");
+            assert_eq!(subtitles["providers"][0]["status"], "ok");
+            assert_eq!(subtitles["providers"][0]["count"], 1);
             let changed=s.change(&json!({"item":page[0],"video":"episode","position":12000,"duration":30000})).await.unwrap();
             let mut restored=Session::default();
             let snapshot=restored.dispatch("restore",&json!({"key":auth["key"],"pending":changed["pending"]})).await.unwrap();
@@ -3649,12 +4085,14 @@ mod protocol {
     fn parse_meta_response_extracts_episode_overview_and_runtime() {
         let raw = json!({
             "meta": {
-                "id": "tt1234",
+                "id": "tmdb:1399",
+                "imdb_id": "TT0944947",
                 "type": "series",
                 "name": "Example Show",
                 "videos": [
                     {
-                        "id": "tt1234:1:1",
+                        "id": "tmdb:1399:1:1",
+                        "imdbId": "tt0944947",
                         "title": "Pilot",
                         "season": 1,
                         "episode": 1,
@@ -3662,14 +4100,402 @@ mod protocol {
                         "released": "2026-01-10T00:00:00Z",
                         "description": "Opening episode.",
                         "runtime": "51 min"
+                    },
+                    {
+                        "id": "tvdb:999:1:2",
+                        "title": "Cross-prefix episode",
+                        "season": 1,
+                        "episode": 2
                     }
                 ]
             }
         });
         let parsed = parse_meta_response(&raw, "series").unwrap();
+        assert_eq!(parsed["id"], "tmdb:1399");
+        assert_eq!(parsed["imdb_id"], "tt0944947");
+        assert_eq!(parsed["videos"].as_array().unwrap().len(), 2);
         let ep = &parsed["videos"][0];
         assert_eq!(ep["overview"], "Opening episode.");
         assert_eq!(ep["runtime"], "51 min");
+        assert_eq!(ep["imdb_id"], "tt0944947");
+        assert_eq!(parsed["videos"][1]["id"], "tvdb:999:1:2");
+    }
+
+    #[test]
+    fn canonical_imdb_subtitle_id_covers_movie_series_specials_anime_and_tt() {
+        // Movies use imdb_id directly (never :0:0).
+        assert_eq!(
+            derive_canonical_imdb_subtitle_id("movie", "tmdb:550", Some("tt0137523"), None, None),
+            Some("tt0137523".into())
+        );
+        assert_eq!(
+            derive_canonical_imdb_subtitle_id(
+                "movie",
+                "kitsu:123",
+                Some("TT0137523"),
+                Some(0),
+                Some(0)
+            ),
+            Some("tt0137523".into())
+        );
+
+        // Series derive <imdb_id>:<season>:<episode> from explicit coords or id suffix.
+        assert_eq!(
+            derive_canonical_imdb_subtitle_id(
+                "series",
+                "tmdb:1399:2:5",
+                Some("tt0944947"),
+                None,
+                None
+            ),
+            Some("tt0944947:2:5".into())
+        );
+        // Specials (S00) are preserved.
+        assert_eq!(
+            derive_canonical_imdb_subtitle_id(
+                "series",
+                "tvdb:121361:0:1",
+                Some("tt0944947"),
+                None,
+                None
+            ),
+            Some("tt0944947:0:1".into())
+        );
+        assert_eq!(
+            derive_canonical_imdb_subtitle_id(
+                "series",
+                "tvdb:121361",
+                Some("tt0944947"),
+                Some(0),
+                Some(2)
+            ),
+            Some("tt0944947:0:2".into())
+        );
+
+        // Anime with kitsu:/mal:/anilist: maps episode coords properly without
+        // confusing the show ID for a season number.
+        assert_eq!(
+            derive_canonical_imdb_subtitle_id(
+                "anime",
+                "kitsu:41370:3",
+                Some("tt1234567"),
+                None,
+                None
+            ),
+            Some("tt1234567:1:3".into())
+        );
+        assert_eq!(
+            derive_canonical_imdb_subtitle_id(
+                "anime",
+                "mal:5114:7",
+                Some("tt1234567"),
+                None,
+                None
+            ),
+            Some("tt1234567:1:7".into())
+        );
+        assert_eq!(
+            derive_canonical_imdb_subtitle_id(
+                "anime",
+                "anilist:21:12",
+                Some("tt1234567"),
+                None,
+                None
+            ),
+            Some("tt1234567:1:12".into())
+        );
+        assert_eq!(
+            derive_canonical_imdb_subtitle_id(
+                "anime",
+                "kitsu:41370:3",
+                Some("tt1234567"),
+                Some(2),
+                Some(4)
+            ),
+            Some("tt1234567:2:4".into())
+        );
+
+        // Already IMDb: return None so zero duplicate queries occur.
+        assert_eq!(
+            derive_canonical_imdb_subtitle_id("movie", "tt0137523", Some("tt0137523"), None, None),
+            None
+        );
+        assert_eq!(
+            derive_canonical_imdb_subtitle_id(
+                "series",
+                "tt0944947:1:1",
+                Some("tt0944947"),
+                Some(1),
+                Some(1)
+            ),
+            None
+        );
+
+        // Missing episode coords for series must never fabricate :0:0.
+        assert_eq!(
+            derive_canonical_imdb_subtitle_id("series", "tmdb:1399", Some("tt0944947"), None, None),
+            None
+        );
+        assert_eq!(
+            derive_canonical_imdb_subtitle_id("movie", "tmdb:550", Some("not-an-imdb"), None, None),
+            None
+        );
+    }
+
+    static SUBTITLE_REQUEST_LOG: std::sync::LazyLock<std::sync::Mutex<Vec<String>>> =
+        std::sync::LazyLock::new(Default::default);
+
+    fn subtitles_protocol_fixture(uri: &http::Uri, _body: Value) -> Value {
+        let stamp = "2026-01-01T00:00:00Z";
+        if uri.host() == Some("api.strem.io") {
+            let result = match uri.path() {
+                "/api/login" => json!({"authKey":"fixture","user":{
+                    "_id":"sample","email":"sample@example.org","lastModified":stamp,"dateRegistered":stamp,
+                    "gdpr_consent":{"tos":true,"privacy":true,"marketing":false}
+                }}),
+                "/api/addonCollectionGet" => json!({
+                    "addons": [
+                        {
+                            "manifest": {
+                                "id": "org.os.v3",
+                                "name": "OpenSubtitles v3",
+                                "version": "1.0.0",
+                                "types": ["movie", "series"],
+                                "resources": [{
+                                    "name": "subtitles",
+                                    "types": ["movie", "series"],
+                                    "idPrefixes": ["tt"]
+                                }],
+                                "catalogs": []
+                            },
+                            "transportUrl": "https://os-v3.example/manifest.json"
+                        },
+                        {
+                            "manifest": {
+                                "id": "org.anime.subs",
+                                "name": "Kitsu Subs",
+                                "version": "1.0.0",
+                                "types": ["anime"],
+                                "resources": [{
+                                    "name": "subtitles",
+                                    "types": ["anime"],
+                                    "idPrefixes": ["kitsu:"]
+                                }],
+                                "catalogs": []
+                            },
+                            "transportUrl": "https://kitsu-subs.example/manifest.json"
+                        },
+                        {
+                            "manifest": {
+                                "id": "org.os.legacy",
+                                "name": "OpenSubtitles",
+                                "version": "1.0.0",
+                                "types": ["movie", "series"],
+                                "resources": ["subtitles"],
+                                "idPrefixes": ["tt"],
+                                "catalogs": []
+                            },
+                            "transportUrl": "https://os-legacy.example/manifest.json"
+                        },
+                        {
+                            "manifest": {
+                                "id": "org.strict.subs",
+                                "name": "Strict Subs",
+                                "version": "1.0.0",
+                                "types": ["movie", "series"],
+                                "resources": ["subtitles"],
+                                "idPrefixes": ["tt"],
+                                "catalogs": []
+                            },
+                            "transportUrl": "https://strict-subs.example/manifest.json"
+                        }
+                    ],
+                    "lastModified": stamp
+                }),
+                _ => panic!("unexpected API route {}", uri.path()),
+            };
+            return json!({"result": result});
+        }
+        SUBTITLE_REQUEST_LOG.lock().unwrap().push(uri.to_string());
+        match uri.host() {
+            Some("os-v3.example") => json!({
+                "subtitles": [
+                    {
+                        "id": "osv3-1",
+                        "lang": "eng",
+                        "url": "https://dl.example/osv3.srt",
+                        "title": "English HI",
+                        "hearingImpaired": true
+                    }
+                ]
+            }),
+            Some("kitsu-subs.example") => json!({
+                "subtitles": [
+                    {
+                        "id": "kitsu-1",
+                        "lang": "por",
+                        "url": "https://dl.example/kitsu.ass",
+                        "name": "Signs/Songs",
+                        "forced": true
+                    }
+                ]
+            }),
+            Some("os-legacy.example") => json!({
+                "__fixture_delay_ms": 2500,
+                "__fixture_body": { "subtitles": [] }
+            }),
+            Some("strict-subs.example") => {
+                if uri.path().contains("videoHash=") {
+                    json!({ "__fixture_status": 404 })
+                } else {
+                    json!({
+                        "subtitles": [
+                            {
+                                "id": "strict-1",
+                                "lang": "eng",
+                                "url": "https://dl.example/strict.vtt"
+                            }
+                        ]
+                    })
+                }
+            }
+            other => panic!("unexpected host {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn subtitles_resilient_timeout_extras_fallback_and_anime_imdb_translation() {
+        SUBTITLE_REQUEST_LOG.lock().unwrap().clear();
+        FIXTURE
+            .scope(subtitles_protocol_fixture, async {
+                let mut s = Session::default();
+                let auth = s
+                    .dispatch(
+                        "login",
+                        &json!({"email":"sample@example.org","password":"fixture"}),
+                    )
+                    .await
+                    .unwrap();
+                s.dispatch("restore", &auth).await.unwrap();
+                s.dispatch("addons", &Value::Null).await.unwrap();
+
+                // Anime with kitsu id + imdb_id: native kitsu addon gets anime/kitsu,
+                // IMDb-only addons get series/tt1234567:1:3, slow legacy times out,
+                // strict addon falls back after 404 with extras.
+                let res = s
+                    .dispatch(
+                        "subtitles",
+                        &json!({
+                            "type": "anime",
+                            "id": "kitsu:41370:3",
+                            "imdbId": "tt1234567",
+                            "extra": {
+                                "videoHash": "abc123",
+                                "videoSize": 102400,
+                                "filename": "Show.E03.mkv"
+                            },
+                            "timeoutMs": 120,
+                            "overallTimeoutMs": 500
+                        }),
+                    )
+                    .await
+                    .unwrap();
+
+                let subs = res["subtitles"].as_array().unwrap();
+                assert_eq!(subs.len(), 3);
+                assert_eq!(subs[0]["addonId"], "org.os.v3");
+                assert_eq!(subs[0]["addonName"], "OpenSubtitles v3");
+                assert_eq!(subs[0]["title"], "English HI");
+                assert_eq!(subs[0]["hearingImpaired"], true);
+                assert_eq!(subs[1]["addonId"], "org.anime.subs");
+                assert_eq!(subs[1]["addonName"], "Kitsu Subs");
+                assert_eq!(subs[1]["title"], "Signs/Songs");
+                assert_eq!(subs[1]["forced"], true);
+                assert_eq!(subs[2]["addonId"], "org.strict.subs");
+                assert_eq!(subs[2]["addonName"], "Strict Subs");
+
+                let providers = res["providers"].as_array().unwrap();
+                assert_eq!(providers.len(), 4);
+                assert_eq!(providers[0]["status"], "ok");
+                assert_eq!(providers[0]["count"], 1);
+                assert_eq!(providers[1]["status"], "ok");
+                assert_eq!(providers[1]["count"], 1);
+                assert_eq!(providers[2]["status"], "timeout");
+                assert_eq!(providers[2]["error"], "timeout");
+                assert_eq!(providers[3]["status"], "ok");
+                assert_eq!(providers[3]["count"], 1);
+
+                let urls = SUBTITLE_REQUEST_LOG.lock().unwrap().clone();
+                assert!(urls.iter().any(|u| {
+                    u.starts_with("https://os-v3.example/subtitles/series/tt1234567%3A1%3A3/videoHash=abc123&videoSize=102400&filename=Show.E03.mkv.json")
+                }));
+                assert!(urls.iter().any(|u| {
+                    u.starts_with("https://kitsu-subs.example/subtitles/anime/kitsu%3A41370%3A3/videoHash=abc123&videoSize=102400&filename=Show.E03.mkv.json")
+                }));
+                // Strict addon hit 404 with extras and retried without extras.
+                assert_eq!(
+                    urls.iter().filter(|u| u.starts_with("https://strict-subs.example/")).count(),
+                    2
+                );
+                assert!(urls.iter().any(|u| {
+                    u == "https://strict-subs.example/subtitles/series/tt1234567%3A1%3A3.json"
+                }));
+
+                // Already-IMDb video id: each matching addon queried exactly once (no dupes).
+                SUBTITLE_REQUEST_LOG.lock().unwrap().clear();
+                let start = s
+                    .dispatch(
+                        "subtitles_start",
+                        &json!({
+                            "type": "series",
+                            "id": "tt0944947:1:2",
+                            "imdbId": "tt0944947",
+                            "timeoutMs": 120,
+                            "overallTimeoutMs": 500
+                        }),
+                    )
+                    .await
+                    .unwrap();
+                let job_id = start["job"].as_u64().unwrap();
+                assert!(job_id > 0);
+                // Kitsu addon does not support series/tt:, so only 3 IMDb addons.
+                assert_eq!(start["providers"].as_array().unwrap().len(), 3);
+
+                let mut events = Vec::new();
+                loop {
+                    let ev = s
+                        .dispatch("subtitles_next", &json!({"job": job_id}))
+                        .await
+                        .unwrap();
+                    if ev["done"] == true {
+                        break;
+                    }
+                    events.push(ev);
+                }
+                assert_eq!(events.len(), 3);
+                // Fast addons must arrive before the timed-out legacy addon.
+                assert_ne!(events.last().unwrap()["provider"]["id"], "org.os.v3");
+                assert!(
+                    events
+                        .iter()
+                        .any(|ev| ev["provider"]["id"] == "org.os.legacy"
+                            && ev["provider"]["status"] == "timeout")
+                );
+                let tt_urls = SUBTITLE_REQUEST_LOG.lock().unwrap().clone();
+                assert_eq!(
+                    tt_urls.iter().filter(|u| u.contains("os-v3.example")).count(),
+                    1
+                );
+                assert_eq!(
+                    tt_urls.iter().filter(|u| u.contains("strict-subs.example")).count(),
+                    1
+                );
+                assert_eq!(
+                    tt_urls.iter().filter(|u| u.contains("os-legacy.example")).count(),
+                    1
+                );
+            })
+            .await;
     }
 
     tokio::task_local! {

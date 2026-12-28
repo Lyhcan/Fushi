@@ -235,6 +235,17 @@ void main() {
         isFalse,
         reason: 'a scheme downgrade is a different site',
       );
+      expect(
+        stremioSubtitleRequestHeaders(
+          streamUri: stream,
+          subtitleUri: Uri.parse('https://subs.example/a.srt'),
+          streamHeaders: const <String, String>{
+            'Referer': 'https://secret.example/',
+            'Origin': 'https://secret.example',
+          },
+        ),
+        <String, String>{'User-Agent': kStremioThirdPartySubtitleUserAgent},
+      );
     });
   });
 

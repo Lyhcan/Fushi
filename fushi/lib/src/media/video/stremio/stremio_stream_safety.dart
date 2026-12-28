@@ -174,10 +174,19 @@ StremioAssessment assessStremioSubtitleUrl(String url) {
   return StremioAssessment.accepted(Uri.parse(url.trim()));
 }
 
+/// Standard browser User-Agent sent to third-party subtitle hosts when the
+/// video stream itself did not provide a safe User-Agent header.
+const String kStremioThirdPartySubtitleUserAgent =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+    'AppleWebKit/537.36 (KHTML, like Gecko) '
+    'Chrome/131.0.0.0 Safari/537.36';
+
 /// Headers for fetching a subtitle: the stream's safe headers only when the
 /// subtitle lives on the same site (scheme, host, port) as the stream; for any
-/// other host only the non-identifying ones, so a stream site's Referer is not
-/// disclosed to a third-party subtitle host.
+/// other host only the non-identifying ones (`User-Agent` and
+/// `Accept-Language`), defaulting `User-Agent` to a standard browser string so
+/// third-party subtitle hosts do not reject Dart's default agent while never
+/// leaking the stream's `Referer`, `Origin`, or sensitive headers.
 Map<String, String> stremioSubtitleRequestHeaders({
   required Uri streamUri,
   required Uri subtitleUri,
@@ -188,10 +197,15 @@ Map<String, String> stremioSubtitleRequestHeaders({
       streamUri.host.toLowerCase() == subtitleUri.host.toLowerCase() &&
       streamUri.port == subtitleUri.port;
   if (sameSite) return Map<String, String>.unmodifiable(streamHeaders);
-  return <String, String>{
+  final Map<String, String> out = <String, String>{
     for (final MapEntry<String, String> e in streamHeaders.entries)
       if (e.key == 'User-Agent' || e.key == 'Accept-Language') e.key: e.value,
   };
+  final String? ua = out['User-Agent']?.trim();
+  if (ua == null || ua.isEmpty) {
+    out['User-Agent'] = kStremioThirdPartySubtitleUserAgent;
+  }
+  return out;
 }
 
 StremioRejection? _urlProblem(String raw) {

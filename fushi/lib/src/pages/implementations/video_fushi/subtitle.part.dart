@@ -196,8 +196,9 @@ extension _VideoSubtitle on _VideoFushiPageState {
   /// 行内容（自动获取字幕 / 打开字幕文件 / 关闭 / 本地内嵌+外挂源 / 远端 YouTube+内嵌+host
   /// / 副字幕入口）与选择逻辑与旧侧栏逐行一致，数据随视频页 `_rebuild` 重建。
   Widget _buildSubtitleTrackSettingsSection(VideoPlayerController controller) {
-    return Builder(
-      builder: (BuildContext context) =>
+    return ValueListenableBuilder<int>(
+      valueListenable: _subtitleMenuRevision,
+      builder: (BuildContext context, int _, Widget? __) =>
           _buildSubtitleTrackRows(context, controller),
     );
   }
@@ -212,8 +213,12 @@ extension _VideoSubtitle on _VideoFushiPageState {
     // 选中行前景：M3E 交给面板列表主题（secondaryContainer 色块 +
     // onSecondaryContainer），Apple 照旧强调色。
     final Color? selectedFg = videoPanelSelectedForeground(context);
+    final bool showStremioLoadingBar =
+        _effectiveRemoteClient is StremioVideoClient &&
+        !_stremioAddonsSubtitlesDone;
     final List<Widget> rows = <Widget>[
-      if (_subtitleMenuLoading) const FushiLinearProgressIndicator(),
+      if (_subtitleMenuLoading || showStremioLoadingBar)
+        const FushiLinearProgressIndicator(),
       if (_primaryEmbeddedFullLoad case final _EmbeddedTextFullLoad load)
         _embeddedTextFullLoadTile(load, secondary: false),
       if (_secondaryEmbeddedFullLoad case final _EmbeddedTextFullLoad load)
@@ -318,7 +323,15 @@ extension _VideoSubtitle on _VideoFushiPageState {
                     _applyRemoteSubtitleFileEntry(controller, entry),
                   ),
           ),
-      if (_isRemote)
+      if (_isRemote &&
+          (_effectiveRemoteClient is StremioVideoClient ||
+              _remoteContainerSubtitleTracks.isNotEmpty))
+        ..._buildUnifiedRemoteSubtitleRows(
+          controller,
+          selectedFg: selectedFg,
+          secondary: false,
+        )
+      else if (_isRemote)
         for (final RemoteVideoEmbeddedSubtitleTrack track
             in _remoteEmbeddedSubtitleTracks) ...<Widget>[
           FushiListTileControl(
@@ -515,31 +528,39 @@ extension _VideoSubtitle on _VideoFushiPageState {
                     _applyRemoteSecondarySubtitleFileEntry(controller, entry),
                   ),
           ),
-        for (final RemoteVideoEmbeddedSubtitleTrack track
-            in _remoteEmbeddedSubtitleTracks)
-          FushiListTileControl(
-            leading: FushiIcon(
-              track.isText
-                  ? Icons.movie_filter_outlined
-                  : Icons.image_not_supported_outlined,
+        if (_effectiveRemoteClient is StremioVideoClient ||
+            _remoteContainerSubtitleTracks.isNotEmpty)
+          ..._buildUnifiedRemoteSubtitleRows(
+            controller,
+            selectedFg: selectedFg,
+            secondary: true,
+          )
+        else
+          for (final RemoteVideoEmbeddedSubtitleTrack track
+              in _remoteEmbeddedSubtitleTracks)
+            FushiListTileControl(
+              leading: FushiIcon(
+                track.isText
+                    ? Icons.movie_filter_outlined
+                    : Icons.image_not_supported_outlined,
+              ),
+              title: Text(_remoteEmbeddedSubtitleLabel(track)),
+              subtitle: Text(
+                track.isText
+                    ? (track.fileName ?? track.codec)
+                    : t.video_subtitle_import_unsupported,
+              ),
+              enabled: track.isText && !_subtitleLoadingShown,
+              selected:
+                  _currentSecondarySubtitleSource ==
+                  _remoteEmbeddedSubtitleSource(track),
+              selectedColor: selectedFg,
+              onTap: track.isText && !_subtitleLoadingShown
+                  ? () => unawaited(
+                      _applyRemoteEmbeddedSecondarySubtitle(controller, track),
+                    )
+                  : null,
             ),
-            title: Text(_remoteEmbeddedSubtitleLabel(track)),
-            subtitle: Text(
-              track.isText
-                  ? (track.fileName ?? track.codec)
-                  : t.video_subtitle_import_unsupported,
-            ),
-            enabled: track.isText && !_subtitleLoadingShown,
-            selected:
-                _currentSecondarySubtitleSource ==
-                _remoteEmbeddedSubtitleSource(track),
-            selectedColor: selectedFg,
-            onTap: track.isText && !_subtitleLoadingShown
-                ? () => unawaited(
-                    _applyRemoteEmbeddedSecondarySubtitle(controller, track),
-                  )
-                : null,
-          ),
       ];
     }
     return <Widget>[
@@ -2146,15 +2167,22 @@ extension _VideoSubtitle on _VideoFushiPageState {
     String? label,
     Future<bool> Function()? onEmptyCues,
     VideoSubtitlePickOrigin origin = VideoSubtitlePickOrigin.player,
+    bool remember = true,
+    bool suppressErrorToast = false,
+    bool showLoadingOverlay = true,
   }) async {
     final int loadSeq = _episodeLoadSeq;
     final String displayLabel = label ?? p.basename(path);
-    _showSubtitleLoadingOverlay(origin: origin);
+    if (showLoadingOverlay) {
+      _showSubtitleLoadingOverlay(origin: origin);
+    }
     final List<AudioCue> cues;
     try {
       cues = await _loadExternalSubtitleCues(path, _activeBookUid);
     } finally {
-      _hideSubtitleLoadingOverlay();
+      if (showLoadingOverlay) {
+        _hideSubtitleLoadingOverlay();
+      }
     }
     if (!mounted ||
         !identical(_controller, controller) ||
@@ -2164,10 +2192,12 @@ extension _VideoSubtitle on _VideoFushiPageState {
     if (cues.isEmpty) {
       if (onEmptyCues != null && await onEmptyCues()) return true;
       if (!mounted) return false;
-      _showOsd(
-        t.video_subtitle_load_failed(label: displayLabel),
-        severity: ToastSeverity.error,
-      );
+      if (!suppressErrorToast) {
+        _showOsd(
+          t.video_subtitle_load_failed(label: displayLabel),
+          severity: ToastSeverity.error,
+        );
+      }
       return false;
     }
     // 原盘会话（远端原盘）：Fushi 的字幕接管这一 title 的字幕选择，盘的 VM 不再改它。
@@ -2181,9 +2211,12 @@ extension _VideoSubtitle on _VideoFushiPageState {
     }
     final String source = selectedSource ?? path;
     _rebuild(() => _currentSubtitleSource = source);
+    _bumpSubtitleMenuRevision();
     // 远端原盘会话的 title 没有可记忆的远端集身份（会话不写库、不写进度）。
     if (widget.remoteDisc != null) {
-      _showOsd(t.video_subtitle_switched(label: displayLabel));
+      if (remember) {
+        _showOsd(t.video_subtitle_switched(label: displayLabel));
+      }
       return true;
     }
     // 持久化用户为该远端集的字幕选择（根因修复：远端字幕原本只进内存、退出即丢）。
@@ -2191,11 +2224,13 @@ extension _VideoSubtitle on _VideoFushiPageState {
     // 在重进时按路径重放；embedded:<n> 等非文件源退出后落回 host 默认，不阻塞当前应用。
     // 合集连播下按当前成员 id 记忆字幕选择（键 = (成员 id, 0)），与 _loadRemoteEpisode 读取
     // 端同源；单视频/host-playlist 沿用 (_activeBookUid, _currentEpisode)。
-    final (String subUid, int subEp) = _remotePositionKeyForIndex(
-      _currentEpisode,
-    );
-    _rememberRemoteSubtitleSource(subUid, subEp, source);
-    _showOsd(t.video_subtitle_switched(label: displayLabel));
+    if (remember) {
+      final (String subUid, int subEp) = _remotePositionKeyForIndex(
+        _currentEpisode,
+      );
+      _rememberRemoteSubtitleSource(subUid, subEp, source);
+      _showOsd(t.video_subtitle_switched(label: displayLabel));
+    }
     return true;
   }
 
@@ -2227,11 +2262,17 @@ extension _VideoSubtitle on _VideoFushiPageState {
   bool _remoteEmbeddedTrackSelectable(RemoteVideoEmbeddedSubtitleTrack track) =>
       track.isText || _remoteGraphicTrackSelectable(track);
 
-  Future<void> _applyRemoteEmbeddedSubtitle(
+  Future<bool> _applyRemoteEmbeddedSubtitle(
     VideoPlayerController controller,
     RemoteVideoEmbeddedSubtitleTrack track, {
     VideoSubtitlePickOrigin origin = VideoSubtitlePickOrigin.player,
+    bool remember = true,
+    bool userInitiated = true,
+    bool suppressErrorToast = false,
+    bool allowPlayerFallbackOnEmpty = true,
+    bool showLoadingOverlay = true,
   }) async {
+    if (userInitiated) _remoteSubtitleUserSelected = true;
     if (!track.isText) {
       // 图形轨没有文字可下：直接交给 libmpv 渲染（流里就有这条轨）。
       final bool shown = await _showRemoteGraphicTrackViaPlayer(
@@ -2240,12 +2281,14 @@ extension _VideoSubtitle on _VideoFushiPageState {
         source: _remoteEmbeddedSubtitleSource(track),
         label: _remoteEmbeddedSubtitleLabel(track),
       );
-      if (shown || !mounted) return;
-      _showOsd(
-        t.video_subtitle_import_unsupported,
-        severity: ToastSeverity.error,
-      );
-      return;
+      if (shown || !mounted) return shown;
+      if (!suppressErrorToast) {
+        _showOsd(
+          t.video_subtitle_import_unsupported,
+          severity: ToastSeverity.error,
+        );
+      }
+      return false;
     }
     // 必须是**当前集**（合集连播切集后 widget.remoteInfo 仍是打开播放页时那一集）：
     // 此前这里用 widget.remoteInfo，切到第 2 集再选内嵌轨，下载的是第 1 集的同号轨
@@ -2253,7 +2296,7 @@ extension _VideoSubtitle on _VideoFushiPageState {
     // 函数早已按当前集取，主字幕漏改。
     final RemoteVideoClient? client = _effectiveRemoteClient;
     final RemoteVideoInfo? info = _effectiveRemoteInfo;
-    if (client == null || info == null) return;
+    if (client == null || info == null) return false;
     final (_, int ep) = _remotePositionKeyForIndex(_currentEpisode);
     final String label = _remoteEmbeddedSubtitleLabel(track);
     final String source = _remoteEmbeddedSubtitleSource(track);
@@ -2278,42 +2321,307 @@ extension _VideoSubtitle on _VideoFushiPageState {
       );
     } catch (e, stack) {
       ErrorLogService.instance.log('VideoFushi.remoteSubtitle', e, stack);
-      if (!mounted) return;
-      // BUG-2590：服务器抽不出该轨（兼容层没有字幕端点 → 404）但直出的是原始
-      // 容器，这条轨就在 libmpv 正在 demux 的流里：让 libmpv 只解码、把文本回流成
-      // 可点 cue（BUG-2648）；流不是原始容器 / 轨未就绪才按下载失败提示。
-      final bool shown = await _showRemoteEmbeddedTrackViaPlayer(
-        controller,
-        track,
-        source: source,
-        label: label,
-      );
-      if (shown || !mounted) return;
-      _showOsd(
-        t.video_subtitle_load_failed(label: label),
-        severity: ToastSeverity.error,
-      );
-      return;
+      if (!mounted) return false;
+      if (allowPlayerFallbackOnEmpty) {
+        // BUG-2590：服务器抽不出该轨（兼容层没有字幕端点 → 404）但直出的是原始
+        // 容器，这条轨就在 libmpv 正在 demux 的流里：让 libmpv 只解码、把文本回流成
+        // 可点 cue（BUG-2648）；流不是原始容器 / 轨未就绪才按下载失败提示。
+        final bool shown = await _showRemoteEmbeddedTrackViaPlayer(
+          controller,
+          track,
+          source: source,
+          label: label,
+        );
+        if (shown || !mounted) return shown;
+      }
+      if (!suppressErrorToast) {
+        _showOsd(
+          t.video_subtitle_load_failed(label: label),
+          severity: ToastSeverity.error,
+        );
+      }
+      return false;
     }
-    if (!mounted) return;
-    await _applyRemoteSubtitle(
+    if (!mounted) return false;
+    return _applyRemoteSubtitle(
       controller,
       subtitle.path,
       selectedSource: source,
       label: label,
       origin: origin,
+      remember: remember,
+      suppressErrorToast: suppressErrorToast,
+      showLoadingOverlay: showLoadingOverlay,
       // 外挂文件轨下载到了却解析不出 cue：先别报失败，交给 libmpv 原格式再读一次。
       // 读的是刚下好的本地文件（BUG-3260）：下载可能是 DeliveryUrl 失效后回落到手拼
       // 端点才成功的，轨的 url 仍是那条失效的 DeliveryUrl。
-      onEmptyCues: track.isExternalFile
+      onEmptyCues: allowPlayerFallbackOnEmpty && track.isExternalFile
           ? () => _showRemoteEmbeddedTrackViaPlayer(
               controller,
               track.copyWith(url: subtitle.path),
               source: source,
               label: label,
+              remember: remember,
             )
           : null,
     );
+  }
+
+  List<Widget> _buildUnifiedRemoteSubtitleRows(
+    VideoPlayerController controller, {
+    required Color? selectedFg,
+    required bool secondary,
+  }) {
+    final List<StremioSubtitleDisplayRow> displayRows =
+        buildUnifiedSubtitleDisplayRows(
+          containerTracks: _containerSubtitleCatalogTracks(),
+          externalTracks: _externalSubtitleCatalogTracks(),
+          preferredLanguages: parseSubtitleLanguagePreferences(
+            appModel.videoSubtitlePreferredLanguages,
+          ),
+          priority: appModel.videoSubtitleSourcePriority,
+          embeddedLabel: t.video_subtitle_origin_embedded,
+          embeddedImageLabel: t.video_subtitle_origin_embedded_image,
+          unknownLanguageLabel: t.video_subtitle_language_unknown,
+        );
+    final String? activeSource = secondary
+        ? _currentSecondarySubtitleSource
+        : _currentSubtitleSource;
+    final List<Widget> widgets = <Widget>[];
+    for (final StremioSubtitleDisplayRow row in displayRows) {
+      final StremioSubtitleCatalogTrack track = row.track;
+      final bool selected = activeSource == track.sourceKey;
+      final bool selectable = secondary
+          ? track.isText
+          : (track.isText ||
+                (track.isEmbeddedContainer &&
+                    _remoteStreamIsOriginalContainer));
+      widgets.add(
+        FushiListTileControl(
+          leading: FushiIcon(
+            track.isText ? FushiIcons.subtitles : FushiIcons.image,
+          ),
+          title: Text(row.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+          subtitle: Text(
+            row.subtitle,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          trailing: selected
+              ? FushiIcon(FushiIcons.check, color: selectedFg)
+              : null,
+          selected: selected,
+          selectedColor: selectedFg,
+          enabled: selectable && !_subtitleLoadingShown,
+          onTap: selectable && !_subtitleLoadingShown
+              ? () => unawaited(
+                  _onTapUnifiedRemoteSubtitleRow(
+                    controller,
+                    row,
+                    secondary: secondary,
+                  ),
+                )
+              : null,
+        ),
+      );
+    }
+    return widgets;
+  }
+
+  Future<void> _onTapUnifiedRemoteSubtitleRow(
+    VideoPlayerController controller,
+    StremioSubtitleDisplayRow row, {
+    required bool secondary,
+  }) async {
+    final StremioSubtitleCatalogTrack track = row.track;
+    if (!secondary) _remoteSubtitleUserSelected = true;
+    if (track.isEmbeddedContainer) {
+      MpvTrackInfo? mpvTrack;
+      for (final MpvTrackInfo t in _remoteContainerSubtitleTracks) {
+        if (t.containerOrdinal == track.ordinalOrIndex) {
+          mpvTrack = t;
+          break;
+        }
+      }
+      if (mpvTrack == null) return;
+      if (secondary) {
+        await _showRemoteContainerSecondaryTrackViaPlayer(
+          controller,
+          mpvTrack,
+          label: row.title,
+        );
+      } else if (mpvTrack.isTextSubtitle) {
+        await _showRemoteContainerTrackViaPlayer(
+          controller,
+          mpvTrack,
+          label: row.title,
+          remember: true,
+          userInitiated: true,
+        );
+      } else {
+        await _showRemoteContainerGraphicTrackViaPlayer(
+          controller,
+          mpvTrack,
+          label: row.title,
+          remember: true,
+          userInitiated: true,
+        );
+      }
+      return;
+    }
+
+    final RemoteVideoEmbeddedSubtitleTrack? ext =
+        _remoteEmbeddedTrackByStreamIndex(track.ordinalOrIndex);
+    if (ext == null) return;
+    if (secondary) {
+      await _applyRemoteEmbeddedSecondarySubtitle(controller, ext);
+    } else {
+      await _applyRemoteEmbeddedSubtitle(
+        controller,
+        ext,
+        remember: true,
+        userInitiated: true,
+      );
+    }
+  }
+
+  Future<bool> _showRemoteContainerTrackViaPlayer(
+    VideoPlayerController controller,
+    MpvTrackInfo track, {
+    String? label,
+    bool remember = true,
+    bool userInitiated = true,
+  }) async {
+    if (!_remoteStreamIsOriginalContainer || track.containerOrdinal == null) {
+      return false;
+    }
+    if (userInitiated) _remoteSubtitleUserSelected = true;
+    final int seq = _episodeLoadSeq;
+    final String source =
+        '$kRemoteContainerSubtitlePrefix${track.containerOrdinal}';
+    final String displayLabel =
+        label ??
+        subtitleLanguageDisplayName(
+          track.lang,
+          fallbackTitle: track.title,
+          unknownLabel: t.video_subtitle_language_unknown,
+        );
+    final bool shown = await controller.selectEmbeddedTextTrackViaPlayer(
+      track.containerOrdinal!,
+    );
+    if (!shown || !mounted || seq != _episodeLoadSeq) return shown;
+    _rebuild(() => _currentSubtitleSource = source);
+    _bumpSubtitleMenuRevision();
+    if (remember) {
+      final (String subUid, int subEp) = _remotePositionKeyForIndex(
+        _currentEpisode,
+      );
+      _rememberRemoteSubtitleSource(subUid, subEp, source);
+    }
+    final bool showDecodedToast = shouldShowRemotePlayerDecodedSubtitleToast(
+      isStremioClient: _effectiveRemoteClient is StremioVideoClient,
+      isContainerTrack: true,
+    );
+    if (showDecodedToast) {
+      _showOsd(t.video_subtitle_remote_player_decoded(label: displayLabel));
+    } else if (userInitiated) {
+      _showOsd(t.video_subtitle_switched(label: displayLabel));
+    }
+    return true;
+  }
+
+  Future<bool> _showRemoteContainerGraphicTrackViaPlayer(
+    VideoPlayerController controller,
+    MpvTrackInfo track, {
+    String? label,
+    bool remember = true,
+    bool userInitiated = true,
+  }) async {
+    if (!_remoteStreamIsOriginalContainer || track.containerOrdinal == null) {
+      return false;
+    }
+    if (userInitiated) _remoteSubtitleUserSelected = true;
+    final int seq = _episodeLoadSeq;
+    final String source =
+        '$kRemoteContainerSubtitlePrefix${track.containerOrdinal}';
+    final String displayLabel =
+        label ??
+        subtitleLanguageDisplayName(
+          track.lang,
+          fallbackTitle: track.title,
+          unknownLabel: t.video_subtitle_language_unknown,
+        );
+    final bool shown = await controller.selectEmbeddedGraphicTrack(
+      track.containerOrdinal!,
+    );
+    if (!shown || !mounted || seq != _episodeLoadSeq) return shown;
+    _rebuild(() => _currentSubtitleSource = source);
+    _bumpSubtitleMenuRevision();
+    if (remember) {
+      final (String subUid, int subEp) = _remotePositionKeyForIndex(
+        _currentEpisode,
+      );
+      _rememberRemoteSubtitleSource(subUid, subEp, source);
+    }
+    _showOsd(
+      t.video_subtitle_graphic_shown(label: displayLabel),
+      severity: ToastSeverity.warning,
+    );
+    return true;
+  }
+
+  Future<bool> _showRemoteContainerSecondaryTrackViaPlayer(
+    VideoPlayerController controller,
+    MpvTrackInfo track, {
+    String? label,
+  }) async {
+    if (!_remoteStreamIsOriginalContainer ||
+        !track.isTextSubtitle ||
+        track.containerOrdinal == null) {
+      return false;
+    }
+    final int seq = _episodeLoadSeq;
+    final String source =
+        '$kRemoteContainerSubtitlePrefix${track.containerOrdinal}';
+    final String displayLabel =
+        label ??
+        subtitleLanguageDisplayName(
+          track.lang,
+          fallbackTitle: track.title,
+          unknownLabel: t.video_subtitle_language_unknown,
+        );
+    final bool shown = await controller
+        .selectEmbeddedSecondaryTextTrackViaPlayer(track.containerOrdinal!);
+    if (!shown || !mounted || seq != _episodeLoadSeq) return shown;
+    _rebuild(() => _currentSecondarySubtitleSource = source);
+    _bumpSubtitleMenuRevision();
+    final (String uid, _) = _remotePositionKeyForIndex(_currentEpisode);
+    unawaited(
+      _saveReviewableChoice(_ReviewChoiceKind.secondarySubtitle, () async {
+        final int nowMs = await _stampRemoteStringPref(
+          videoRemoteSecondarySubtitlePrefKey(uid),
+          videoRemoteSecondarySubtitleAtPrefKey(uid),
+          source,
+        );
+        _pushRemotePlayback(
+          uid,
+          VideoPlaybackSyncState(
+            secondarySubtitleSource: source,
+            secondarySubtitleAt: nowMs,
+          ),
+        );
+      }),
+    );
+    final bool showDecodedToast = shouldShowRemotePlayerDecodedSubtitleToast(
+      isStremioClient: _effectiveRemoteClient is StremioVideoClient,
+      isContainerTrack: true,
+    );
+    if (showDecodedToast) {
+      _showOsd(t.video_subtitle_remote_player_decoded(label: displayLabel));
+    } else {
+      _showOsd(t.video_subtitle_switched(label: displayLabel));
+    }
+    return true;
   }
 
   // ── BUG-2590 / 2648 远端直出容器的内嵌文本轨：libmpv 解码回流 ────────────────
@@ -2373,13 +2681,22 @@ extension _VideoSubtitle on _VideoFushiPageState {
     }
     if (!shown || !mounted || seq != _episodeLoadSeq) return shown;
     _rebuild(() => _currentSubtitleSource = source);
+    _bumpSubtitleMenuRevision();
     if (remember) {
       final (String subUid, int subEp) = _remotePositionKeyForIndex(
         _currentEpisode,
       );
       _rememberRemoteSubtitleSource(subUid, subEp, source);
     }
-    _showOsd(t.video_subtitle_remote_player_decoded(label: label));
+    final bool showDecodedToast = shouldShowRemotePlayerDecodedSubtitleToast(
+      isStremioClient: _effectiveRemoteClient is StremioVideoClient,
+      isContainerTrack: false,
+    );
+    if (showDecodedToast) {
+      _showOsd(t.video_subtitle_remote_player_decoded(label: label));
+    } else if (remember) {
+      _showOsd(t.video_subtitle_switched(label: label));
+    }
     return true;
   }
 
@@ -2438,6 +2755,7 @@ extension _VideoSubtitle on _VideoFushiPageState {
     // 见 [_resolveDeferredYoutubeCaptions]）；仍回填 cue 使「YouTube 字幕」行可再手选。
     _remoteSubtitleUserDismissed = true;
     _rebuild(() => _currentSubtitleSource = null);
+    _bumpSubtitleMenuRevision();
     // 持久化「显式关闭」（off: 哨兵）：重进 _loadRemoteEpisode 时保持关闭，不再自动加载
     // host 默认字幕（否则用户每次进影片都要重新关一遍）。
     final (String subUid, int subEp) = _remotePositionKeyForIndex(
@@ -2584,6 +2902,7 @@ extension _VideoSubtitle on _VideoFushiPageState {
     if (!shown || !mounted || seq != _episodeLoadSeq) return shown;
     final String source = _remoteEmbeddedSubtitleSource(track);
     _rebuild(() => _currentSecondarySubtitleSource = source);
+    _bumpSubtitleMenuRevision();
     final (String uid, _) = _remotePositionKeyForIndex(_currentEpisode);
     unawaited(
       _saveReviewableChoice(_ReviewChoiceKind.secondarySubtitle, () async {
@@ -2601,7 +2920,15 @@ extension _VideoSubtitle on _VideoFushiPageState {
         );
       }),
     );
-    _showOsd(t.video_subtitle_remote_player_decoded(label: label));
+    final bool showDecodedToast = shouldShowRemotePlayerDecodedSubtitleToast(
+      isStremioClient: _effectiveRemoteClient is StremioVideoClient,
+      isContainerTrack: false,
+    );
+    if (showDecodedToast) {
+      _showOsd(t.video_subtitle_remote_player_decoded(label: label));
+    } else {
+      _showOsd(t.video_subtitle_switched(label: label));
+    }
     return true;
   }
 
@@ -2663,6 +2990,7 @@ extension _VideoSubtitle on _VideoFushiPageState {
     controller.clearSecondaryCues();
     if (!mounted) return;
     _rebuild(() => _currentSecondarySubtitleSource = null);
+    _bumpSubtitleMenuRevision();
     final (String uid, _) = _remotePositionKeyForIndex(_currentEpisode);
     unawaited(
       _saveReviewableChoice(_ReviewChoiceKind.secondarySubtitle, () async {
@@ -5185,6 +5513,7 @@ extension _VideoSubtitle on _VideoFushiPageState {
   void _showSubtitleLoadingOverlay({required VideoSubtitlePickOrigin origin}) {
     if (_subtitleLoadingShown || !mounted) return;
     _rebuild(() => _subtitleLoadingShown = true);
+    _bumpSubtitleMenuRevision();
     if (origin.opensPlayerSettings(
       subtitlePanelOpen:
           _videoSidePanel.value?.kind == _VideoSidePanelKind.subtitle,
@@ -5199,6 +5528,7 @@ extension _VideoSubtitle on _VideoFushiPageState {
     if (!_subtitleLoadingShown) return;
     if (mounted) {
       _rebuild(() => _subtitleLoadingShown = false);
+      _bumpSubtitleMenuRevision();
       _focusOwnership.reclaimAfterFrame(FocusReclaimCause.overlayClosed);
     }
   }

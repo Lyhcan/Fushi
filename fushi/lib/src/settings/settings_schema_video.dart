@@ -23,6 +23,8 @@ import 'package:fushi/src/media/video/video_mpv_config.dart';
 import 'package:fushi/src/media/video/video_orientation_policy.dart'
     show VideoEntryOrientation;
 import 'package:fushi/src/media/video/video_resume.dart';
+import 'package:fushi/src/media/video/stremio/stremio_subtitle_tracks.dart'
+    show VideoSubtitleSourcePriority;
 import 'package:fushi/src/media/video/video_settings_actions.dart';
 import 'package:fushi/src/media/video/video_settings_cli.dart';
 import 'package:fushi/src/media/video/video_settings_cli_ops.dart'
@@ -395,6 +397,20 @@ SettingsDestination buildVideoDestination() {
         presentation: SettingsSectionPresentation.collapsed,
         title: t.video_setting_mpv_group_audio,
         items: <SettingsItem>[
+          SettingsTextItem(
+            id: 'video.audio.preferred_languages',
+            title: t.video_setting_audio_preferred_languages,
+            subtitle: t.video_setting_audio_preferred_languages_hint,
+            icon: FushiIcons.language,
+            placeholder: 'jpn, eng',
+            value: (SettingsContext c) =>
+                c.appModel.videoAudioPreferredLanguages,
+            resetValue: (SettingsContext c) => '',
+            onChanged: (SettingsContext c, String value) async {
+              await c.appModel.setVideoAudioPreferredLanguages(value);
+              c.refresh();
+            },
+          ),
           SettingsSegmentedItem<String>(
             id: 'video.audio.channels',
             title: t.video_setting_mpv_channels,
@@ -2666,6 +2682,40 @@ SettingsDestination buildVideoSubtitleDestination() {
               await c.appModel.setVideoSubtitlePreferredLanguages(value);
               c.refresh();
             },
+          ),
+          SettingsSegmentedItem<VideoSubtitleSourcePriority>(
+            id: 'video.subtitle.source_priority',
+            title: t.video_setting_subtitle_source_priority,
+            subtitleBuilder: (SettingsContext c) =>
+                c.appModel.videoSubtitleSourcePriority ==
+                    VideoSubtitleSourcePriority.externalFirst
+                ? t.video_setting_subtitle_source_priority_external_first_hint
+                : t.video_setting_subtitle_source_priority_embedded_first_hint,
+            icon: FushiIcons.subtitles,
+            controlBelow: true,
+            video: VideoPlacement(
+              group: VideoGroup.subtitle,
+              order: 45,
+              section: t.section_video_subtitle_behavior,
+            ),
+            options: <SettingsSegmentOption<VideoSubtitleSourcePriority>>[
+              SettingsSegmentOption<VideoSubtitleSourcePriority>(
+                value: VideoSubtitleSourcePriority.externalFirst,
+                label: t.video_setting_subtitle_source_priority_external_first,
+              ),
+              SettingsSegmentOption<VideoSubtitleSourcePriority>(
+                value: VideoSubtitleSourcePriority.embeddedFirst,
+                label: t.video_setting_subtitle_source_priority_embedded_first,
+              ),
+            ],
+            selected: (SettingsContext c) =>
+                c.appModel.videoSubtitleSourcePriority,
+            onChanged:
+                (SettingsContext c, VideoSubtitleSourcePriority value) async {
+                  await c.appModel.setVideoSubtitleSourcePriority(value);
+                  c.refresh();
+                },
+            defaultValue: VideoSubtitleSourcePriority.externalFirst,
           ),
           SettingsTextItem(
             id: 'video.subtitle.secondary_preferred_languages',

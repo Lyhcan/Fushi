@@ -844,6 +844,7 @@ class AnimeSourceTorrentVideoException implements Exception {
   const AnimeSourceTorrentVideoException({
     required this.magnetUri,
     required this.title,
+    this.fileIndex,
   });
 
   /// 扩展给的原始磁链（Aniyomi 约定可能带 `index=` 文件下标，原样保留）。
@@ -851,6 +852,9 @@ class AnimeSourceTorrentVideoException implements Exception {
 
   /// 下载任务的默认标题（作品名 + 集名）。
   final String title;
+
+  /// Optional torrent file index (`&so=<idx>`) when targeting one episode.
+  final int? fileIndex;
 
   @override
   String toString() =>

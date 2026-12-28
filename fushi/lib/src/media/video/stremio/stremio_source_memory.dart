@@ -22,6 +22,8 @@ import 'dart:collection';
 import 'dart:convert';
 
 import 'package:fushi/src/media/video/stremio/stremio_stream_resolver.dart';
+import 'package:fushi/src/media/video/stremio/stremio_subtitle_tracks.dart'
+    show normalizeSubtitleLanguageCode;
 import 'package:fushi/src/media/video/stremio/stremio_prefs.dart'
     show StremioPrefReader, StremioPrefWriter;
 import 'package:fushi_core/fushi_core.dart' show FushiDatabase;
@@ -151,16 +153,25 @@ class StremioSourceMemory {
   /// Title and season entries, least recently recorded first.
   final LinkedHashMap<String, StremioRememberedSource> _entries =
       LinkedHashMap<String, StremioRememberedSource>();
+
+  /// Title and season remembered audio languages (`canonical -> timestamp`).
+  final LinkedHashMap<String, ({String lang, int savedAtMs})> _audioLangs =
+      LinkedHashMap<String, ({String lang, int savedAtMs})>();
   StremioRememberedSource? _global;
   Future<void> _tail = Future<void>.value();
 
   /// Number of title / season entries (not counting the global one).
   int get length => _entries.length;
 
-  bool get isEmpty => _entries.isEmpty && _global == null;
+  bool get isEmpty =>
+      _entries.isEmpty && _audioLangs.isEmpty && _global == null;
 
   bool _expired(StremioRememberedSource source) =>
       _now().millisecondsSinceEpoch - source.savedAtMs >
+      kStremioSourceMemoryTtl.inMilliseconds;
+
+  bool _expiredAt(int savedAtMs) =>
+      _now().millisecondsSinceEpoch - savedAtMs >
       kStremioSourceMemoryTtl.inMilliseconds;
 
   /// Reads the stored memory, dropping expired and malformed entries and
@@ -173,6 +184,7 @@ class StremioSourceMemory {
       raw = null;
     }
     _entries.clear();
+    _audioLangs.clear();
     _global = null;
     if (raw == null || raw.isEmpty) return;
     final Object? decoded;
@@ -200,6 +212,24 @@ class StremioSourceMemory {
         if (source == null || _expired(source)) continue;
         _entries.remove(key);
         _entries[key] = source;
+      }
+    }
+    final Object? audioList = decoded['audioLangs'];
+    if (audioList is Map) {
+      for (final MapEntry<Object?, Object?> entry in audioList.entries) {
+        final Object? key = entry.key;
+        final Object? value = entry.value;
+        if (key is! String || key.isEmpty || key.length > _kMaxKeyLength) {
+          continue;
+        }
+        if (key.contains('://') || value is! Map) continue;
+        final String? lang = normalizeSubtitleLanguageCode(
+          value['l']?.toString(),
+        );
+        final Object? savedAt = value['t'];
+        if (lang == null || savedAt is! int || savedAt <= 0) continue;
+        if (_expiredAt(savedAt)) continue;
+        _audioLangs[key] = (lang: lang, savedAtMs: savedAt);
       }
     }
     _trim();
@@ -263,9 +293,62 @@ class StremioSourceMemory {
     return _persist();
   }
 
+  /// Returns the remembered canonical audio language for [metaId] (season
+  /// entry first, then title entry), or `null` when absent or expired.
+  String? lookupAudioLanguage(String metaId, {int? season}) {
+    final String id = metaId.trim();
+    if (id.isEmpty) return null;
+    if (season != null) {
+      final ({String lang, int savedAtMs})? perSeason =
+          _audioLangs[stremioSeasonMemoryKey(id, season)];
+      if (perSeason != null && !_expiredAt(perSeason.savedAtMs)) {
+        return perSeason.lang;
+      }
+    }
+    final ({String lang, int savedAtMs})? perTitle =
+        _audioLangs[stremioTitleMemoryKey(id)];
+    if (perTitle != null && !_expiredAt(perTitle.savedAtMs)) {
+      return perTitle.lang;
+    }
+    return null;
+  }
+
+  /// Remembers a user-chosen audio language for [metaId] (and [season]).
+  /// Refuses unknown / `und` / empty values so they never poison future
+  /// episodes.
+  Future<void> recordAudioLanguage(
+    String metaId,
+    String? rawLanguage, {
+    int? season,
+  }) {
+    final String? lang = normalizeSubtitleLanguageCode(rawLanguage);
+    final String id = metaId.trim();
+    if (lang == null ||
+        id.isEmpty ||
+        id.length > _kMaxKeyLength - 16 ||
+        id.contains('://')) {
+      return Future<void>.value();
+    }
+    final ({String lang, int savedAtMs}) record = (
+      lang: lang,
+      savedAtMs: _now().millisecondsSinceEpoch,
+    );
+    if (season != null) {
+      final String seasonKey = stremioSeasonMemoryKey(id, season);
+      _audioLangs.remove(seasonKey);
+      _audioLangs[seasonKey] = record;
+    }
+    final String titleKey = stremioTitleMemoryKey(id);
+    _audioLangs.remove(titleKey);
+    _audioLangs[titleKey] = record;
+    _trim();
+    return _persist();
+  }
+
   /// Forgets everything and stores the empty memory.
   Future<void> clear() {
     _entries.clear();
+    _audioLangs.clear();
     _global = null;
     return _persist();
   }
@@ -279,6 +362,9 @@ class StremioSourceMemory {
     while (_entries.length > kStremioSourceMemoryMaxEntries) {
       _entries.remove(_entries.keys.first);
     }
+    while (_audioLangs.length > kStremioSourceMemoryMaxEntries) {
+      _audioLangs.remove(_audioLangs.keys.first);
+    }
   }
 
   Future<void> _persist() {
@@ -290,6 +376,12 @@ class StremioSourceMemory {
             in _entries.entries)
           <String, Object?>{'k': e.key, ...e.value.toJson()},
       ],
+      if (_audioLangs.isNotEmpty)
+        'audioLangs': <String, Object?>{
+          for (final MapEntry<String, ({String lang, int savedAtMs})> e
+              in _audioLangs.entries)
+            e.key: <String, Object?>{'l': e.value.lang, 't': e.value.savedAtMs},
+        },
     });
     final Future<void> write = _tail.then((_) async {
       try {

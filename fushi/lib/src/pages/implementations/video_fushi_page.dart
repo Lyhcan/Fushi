@@ -640,6 +640,19 @@ import 'package:fushi_engine/media/video/subtitle/video_subtitle_language_resolv
 import 'package:fushi_engine/media/video/anime_source_video_path.dart';
 import 'package:fushi/src/media/video/online/anime_source_video_client.dart';
 import 'package:fushi/src/media/video/remote_subtitle_catalog.dart';
+import 'package:fushi/src/media/video/stremio/stremio_subtitle_fetch.dart'
+    show
+        decodeStremioSubtitleBytes,
+        detectSubtitleFormatFromContent,
+        stripSubtitleLeadingBomAndWhitespace;
+import 'package:fushi/src/media/video/stremio/stremio_subtitle_tracks.dart'
+    hide normalizeSubtitleLanguageCode;
+import 'package:fushi/src/media/video/stremio/stremio_video_client.dart'
+    show
+        StremioExternalSubtitleMeta,
+        StremioProgressiveSubtitleSnapshot,
+        StremioVideoClient;
+import 'package:fushi/src/media/video/video_audio_track_selection.dart';
 import 'package:fushi/src/media/video/online/anime_source_library.dart';
 import 'package:fushi/src/media/video/online/video_online_sources_gate.dart';
 import 'package:fushi/src/utils/components/fushi_motion_tokens.dart';
@@ -4069,6 +4082,120 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
   /// 服务器抽不出内嵌文本轨时，决定能否把轨交给 libmpv 自绘（转码 HLS 不带轨）。
   bool _remoteStreamIsOriginalContainer = false;
 
+  /// Subtitle tracks discovered directly from libmpv `track-list` JSON when
+  /// playing a remote original container whose client did not pre-list
+  /// container tracks (Stremio). Keyed with `container:<ordinal>`.
+  List<MpvTrackInfo> _remoteContainerSubtitleTracks = const <MpvTrackInfo>[];
+
+  /// Monotonic counter bumped whenever the open Subtitles panel must refresh
+  /// its track list live (including inside the fullscreen route, where parent
+  /// `setState` does not rebuild `params.controls`).
+  final ValueNotifier<int> _subtitleMenuRevision = ValueNotifier<int>(0);
+
+  /// Cached value of `videoSubtitleSourcePriority` to detect changes inside
+  /// `_onSubtitlePrefsChanged` and refresh the open Subtitles panel live.
+  VideoSubtitleSourcePriority _lastSubtitleSourcePriorityPref =
+      VideoSubtitleSourcePriority.externalFirst;
+
+  /// Parsed libmpv audio track metadata (`track-list` JSON) for clean labels,
+  /// language inference, and avoiding Commentary / AD tracks.
+  List<MpvTrackInfo> _mpvAudioTrackInfos = const <MpvTrackInfo>[];
+
+  /// Active progressive subtitle subscription for Stremio addons.
+  StreamSubscription<StremioProgressiveSubtitleSnapshot>? _stremioSubtitleSub;
+
+  /// Active libmpv track discovery subscription for remote original containers.
+  StreamSubscription<Tracks>? _remoteTracksDiscoverSub;
+
+  /// Active audio track sync subscription so the menu checkmark tracks mpv.
+  StreamSubscription<Track>? _audioTrackSyncSub;
+
+  /// Addon/SDH/Forced metadata for Stremio external subtitle indices.
+  Map<int, StremioExternalSubtitleMeta> _stremioSubtitleMetaByIndex =
+      const <int, StremioExternalSubtitleMeta>{};
+
+  /// Whether the progressive Stremio subtitle addon query has finished.
+  bool _stremioAddonsSubtitlesDone = true;
+
+  /// True once the user manually picked a subtitle track in the CURRENT
+  /// episode (reset on episode switch / dispose).
+  bool _remoteSubtitleUserSelected = false;
+
+  /// Best auto-selection tier already applied in the current episode (1..8).
+  int? _remoteAutoSelectedSubtitleTier;
+
+  /// External subtitle sourceKeys that failed download or parsed 0 cues during
+  /// automatic selection in the current episode.
+  final Set<String> _remoteAutoFailedSubtitleKeys = <String>{};
+
+  /// True while an automatic external subtitle download/retry loop is active.
+  bool _remoteAutoSelectingExternal = false;
+
+  /// Re-run flag set if a newer subtitle snapshot or container track list
+  /// arrived while an automatic external retry loop was in flight.
+  bool _remoteAutoSelectionPendingRecheck = false;
+
+  /// True when the active remote original container needs libmpv `track-list`
+  /// discovery (never for Jellyfin/Emby/Interconnect when container tracks are
+  /// already listed, and never for YouTube/HLS).
+  bool get _shouldDiscoverRemoteContainerSubtitles =>
+      _isRemote &&
+      _remoteStreamIsOriginalContainer &&
+      !_remoteEmbeddedSubtitleTracks.any(
+        (RemoteVideoEmbeddedSubtitleTrack t) => !t.isExternalFile,
+      );
+
+  /// Bumps [_subtitleMenuRevision] so any open Subtitles panel (including in
+  /// fullscreen route) rebuilds its track list immediately without closing.
+  void _bumpSubtitleMenuRevision() {
+    if (!mounted) return;
+    _subtitleMenuRevision.value = _subtitleMenuRevision.value + 1;
+  }
+
+  /// Refreshes the live Subtitles menu when the user switches subtitle source
+  /// priority inside Settings or the player's Subtitles panel.
+  void _onSubtitlePrefsChanged() {
+    if (!mounted) return;
+    final VideoSubtitleSourcePriority next =
+        appModel.videoSubtitleSourcePriority;
+    if (next == _lastSubtitleSourcePriorityPref) return;
+    _lastSubtitleSourcePriorityPref = next;
+    _bumpSubtitleMenuRevision();
+  }
+
+  /// Cancels progressive subtitle / track discovery subscriptions and resets
+  /// per-episode selection state. Called on episode switch and in [dispose].
+  void _resetRemoteSubtitleDiscoveryState() {
+    unawaited(_stremioSubtitleSub?.cancel());
+    _stremioSubtitleSub = null;
+    unawaited(_remoteTracksDiscoverSub?.cancel());
+    _remoteTracksDiscoverSub = null;
+    unawaited(_audioTrackSyncSub?.cancel());
+    _audioTrackSyncSub = null;
+    _remoteContainerSubtitleTracks = const <MpvTrackInfo>[];
+    _mpvAudioTrackInfos = const <MpvTrackInfo>[];
+    _stremioSubtitleMetaByIndex = const <int, StremioExternalSubtitleMeta>{};
+    _stremioAddonsSubtitlesDone = true;
+    _remoteSubtitleUserSelected = false;
+    _remoteSubtitleUserDismissed = false;
+    _remoteAutoSelectedSubtitleTier = null;
+    _remoteAutoFailedSubtitleKeys.clear();
+    _remoteAutoSelectingExternal = false;
+    _remoteAutoSelectionPendingRecheck = false;
+  }
+
+  List<String> _effectivePreferredAudioLanguages() {
+    final RemoteVideoClient? client = _effectiveRemoteClient;
+    final String? remembered = client is StremioVideoClient
+        ? client.rememberedAudioLanguageFor(_activeBookUid)
+        : null;
+    return resolveEffectiveAudioPreferredLanguages(
+      seriesRememberedLang: remembered,
+      audioPreferredLanguagesPref: appModel.videoAudioPreferredLanguages,
+      defaultContentLanguage: appModel.defaultContentLanguage,
+    );
+  }
+
   /// 服务器元数据说当前远端流是 DV P5 类（BUG-2691），开片时交给控制器。
   bool _remoteSourceRequiresDolbyVisionReshape = false;
 
@@ -4604,6 +4731,8 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     // 拍板台 P9AS-fvjJh：播放中在快捷设置里开关「竖屏时显示字幕列表」立即换版式。
     _portraitSubtitleListPref = appModel.videoPortraitSubtitleList;
     appModel.prefsRepo.addListener(_onPortraitPrefsChanged);
+    _lastSubtitleSourcePriorityPref = appModel.videoSubtitleSourcePriority;
+    appModel.prefsRepo.addListener(_onSubtitlePrefsChanged);
     _liveChatShowAuthorPref = appModel.videoLiveChatShowAuthor;
     appModel.prefsRepo.addListener(_onLiveChatPrefsChanged);
     _touchGestureConfig = ValueNotifier<VideoTouchGestureConfig>(
@@ -5717,6 +5846,15 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
       info = _effectiveRemoteInfo!;
       streamEpisodeIndex = index;
     }
+    // Reset progressive subtitle / container discovery / manual-pick flags
+    // immediately on every episode switch so nothing leaks across episodes.
+    _resetRemoteSubtitleDiscoveryState();
+    _bumpSubtitleMenuRevision();
+    // Stremio releases change numeric audio track IDs across episodes; clear
+    // numeric track ID so series audio language cascade runs cleanly.
+    if (_effectiveRemoteClient is StremioVideoClient) {
+      _currentAudioTrackId = null;
+    }
     // TODO-2837 远端副字幕（播放偏好同步泛化批）：来源与独立调轴按 uid 做本地带戳
     // 值 vs host 下发值的逐字段 LWW。_applyLoad 内 setSecondaryDelayMs 应用调轴、
     // _restoreSecondarySubtitle 远端分支重放来源。
@@ -5850,7 +5988,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
       // 新偏好挑，用户在菜单里显式选择才记住。此前远端完全不看服务器默认标记，内嵌轨
       // 又只能手选，服务器标了默认的内嵌字幕起播从不显示。
       final RemoteVideoEmbeddedSubtitleTrack? startupTrack =
-          persistedSub == null
+          persistedSub == null && client is! StremioVideoClient
           ? pickRemoteStartupSubtitleTrack(
               _remoteEmbeddedSubtitleTracks,
               preferences: parseSubtitleLanguagePreferences(
@@ -5954,6 +6092,10 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
               severity: ToastSeverity.warning,
             );
           }
+        } else if (startupSub.startsWith(kRemoteContainerSubtitlePrefix)) {
+          // Persisted MKV container track (`container:<ordinal>`): deferred
+          // until after `_applyLoad` + libmpv `track-list` discovery.
+          subtitleResolved = true;
         } else if (startupSub.startsWith(SubtitleSource.embeddedPrefix)) {
           // 远端内嵌轨选择重放（互联完整支持批次）：此前 `embedded:<n>` 不重放、
           // 重进落回 host 默认字幕（选内嵌轨的用户每次进影片都要重选一遍）。向
@@ -6136,6 +6278,62 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
         setState(() => _currentSubtitleSource = restoredPrimarySource);
       }
       final VideoPlayerController? loadedController = _controller;
+      if (seq == _episodeLoadSeq &&
+          mounted &&
+          !_failed &&
+          loadedController != null) {
+        if (_shouldDiscoverRemoteContainerSubtitles) {
+          _startRemoteContainerTrackDiscovery(
+            loadedController,
+            seq,
+            persistedSub: persistedSub,
+          );
+        }
+        if (client is StremioVideoClient) {
+          _stremioAddonsSubtitlesDone = false;
+          _stremioSubtitleSub = client
+              .watchProgressiveSubtitles(
+                info.id,
+                preferredLanguages: parseSubtitleLanguagePreferences(
+                  appModel.videoSubtitlePreferredLanguages,
+                ),
+              )
+              .listen(
+                (StremioProgressiveSubtitleSnapshot snapshot) {
+                  if (!mounted || seq != _episodeLoadSeq) return;
+                  setState(() {
+                    _remoteEmbeddedSubtitleTracks = snapshot.tracks;
+                    _stremioSubtitleMetaByIndex = snapshot.metaByStreamIndex;
+                    _stremioAddonsSubtitlesDone = snapshot.done;
+                  });
+                  _bumpSubtitleMenuRevision();
+                  if (!_failed && identical(_controller, loadedController)) {
+                    unawaited(
+                      _maybeAutoSelectUnifiedRemoteSubtitle(
+                        loadedController,
+                        seq,
+                        persistedSub: persistedSub,
+                      ),
+                    );
+                  }
+                },
+                onError: (Object _) {
+                  if (!mounted || seq != _episodeLoadSeq) return;
+                  setState(() => _stremioAddonsSubtitlesDone = true);
+                  _bumpSubtitleMenuRevision();
+                  if (!_failed && identical(_controller, loadedController)) {
+                    unawaited(
+                      _maybeAutoSelectUnifiedRemoteSubtitle(
+                        loadedController,
+                        seq,
+                        persistedSub: persistedSub,
+                      ),
+                    );
+                  }
+                },
+              );
+        }
+      }
       if (playerRenderedTrack != null &&
           loadedController != null &&
           seq == _episodeLoadSeq &&
@@ -6413,6 +6611,281 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
         debugPrint('[VideoFushiPage] remote playback upload failed: $e');
       }
     }());
+  }
+
+  List<StremioSubtitleCatalogTrack> _containerSubtitleCatalogTracks() =>
+      <StremioSubtitleCatalogTrack>[
+        for (final MpvTrackInfo t in _remoteContainerSubtitleTracks)
+          if (t.containerOrdinal != null)
+            StremioSubtitleCatalogTrack(
+              sourceKey: '$kRemoteContainerSubtitlePrefix${t.containerOrdinal}',
+              isEmbeddedContainer: true,
+              isText: t.isTextSubtitle,
+              ordinalOrIndex: t.containerOrdinal!,
+              rawLanguage: t.lang,
+              title: t.title,
+              codec: t.codec,
+              isDefault: t.isDefault,
+              isHearingImpaired: t.isHearingImpaired,
+              isForced: t.isForced,
+            ),
+      ];
+
+  List<StremioSubtitleCatalogTrack>
+  _externalSubtitleCatalogTracks() => <StremioSubtitleCatalogTrack>[
+    for (final RemoteVideoEmbeddedSubtitleTrack t
+        in _remoteEmbeddedSubtitleTracks)
+      StremioSubtitleCatalogTrack(
+        sourceKey: '${SubtitleSource.embeddedPrefix}${t.streamIndex}',
+        isEmbeddedContainer: false,
+        isText: t.isText,
+        ordinalOrIndex: t.streamIndex,
+        rawLanguage:
+            _stremioSubtitleMetaByIndex[t.streamIndex]?.rawLang ?? t.language,
+        title: _stremioSubtitleMetaByIndex[t.streamIndex]?.title ?? t.title,
+        codec: t.codec,
+        addonName: _stremioSubtitleMetaByIndex[t.streamIndex]?.addonLabel,
+        addonId: _stremioSubtitleMetaByIndex[t.streamIndex]?.addonId,
+        isDefault: t.isDefault,
+        isHearingImpaired:
+            _stremioSubtitleMetaByIndex[t.streamIndex]?.hearingImpaired ??
+            false,
+        isForced: _stremioSubtitleMetaByIndex[t.streamIndex]?.forced ?? false,
+        isOfficial:
+            _stremioSubtitleMetaByIndex[t.streamIndex]?.official ?? false,
+      ),
+  ];
+
+  void _startRemoteContainerTrackDiscovery(
+    VideoPlayerController controller,
+    int seq, {
+    required String? persistedSub,
+  }) {
+    unawaited(_remoteTracksDiscoverSub?.cancel());
+    bool persistedRestored = false;
+    Future<void> refresh() async {
+      if (!mounted ||
+          seq != _episodeLoadSeq ||
+          !identical(_controller, controller)) {
+        return;
+      }
+      final List<MpvTrackInfo> all = await controller.readMpvTrackList();
+      if (!mounted ||
+          seq != _episodeLoadSeq ||
+          !identical(_controller, controller)) {
+        return;
+      }
+      final List<MpvTrackInfo> subs = extractContainerSubtitleTracksFromMpv(
+        all,
+      );
+      final List<MpvTrackInfo> audio = <MpvTrackInfo>[
+        for (final MpvTrackInfo t in all)
+          if (t.type == 'audio') t,
+      ];
+      setState(() {
+        _remoteContainerSubtitleTracks = subs;
+        if (audio.isNotEmpty) _mpvAudioTrackInfos = audio;
+      });
+      _bumpSubtitleMenuRevision();
+      if (!persistedRestored &&
+          persistedSub != null &&
+          persistedSub.startsWith(kRemoteContainerSubtitlePrefix)) {
+        final int? ordinal = int.tryParse(
+          persistedSub.substring(kRemoteContainerSubtitlePrefix.length),
+        );
+        if (ordinal != null) {
+          for (final MpvTrackInfo track in subs) {
+            if (track.containerOrdinal == ordinal) {
+              persistedRestored = true;
+              await _showRemoteContainerTrackViaPlayer(
+                controller,
+                track,
+                remember: false,
+                userInitiated: false,
+              );
+              return;
+            }
+          }
+        }
+      }
+      await _maybeAutoSelectUnifiedRemoteSubtitle(
+        controller,
+        seq,
+        persistedSub: persistedSub,
+      );
+    }
+
+    unawaited(refresh());
+    _remoteTracksDiscoverSub = controller.tracksStream?.listen((Tracks _) {
+      unawaited(refresh());
+    });
+  }
+
+  Future<void> _maybeAutoSelectUnifiedRemoteSubtitle(
+    VideoPlayerController controller,
+    int seq, {
+    required String? persistedSub,
+  }) async {
+    bool isCancelled() =>
+        !mounted ||
+        seq != _episodeLoadSeq ||
+        _failed ||
+        !identical(_controller, controller) ||
+        persistedSub != null ||
+        _remoteSubtitleUserDismissed ||
+        _remoteSubtitleUserSelected;
+
+    if (isCancelled()) return;
+    if (_remoteAutoSelectingExternal) {
+      _remoteAutoSelectionPendingRecheck = true;
+      return;
+    }
+    final bool isUnified =
+        _effectiveRemoteClient is StremioVideoClient ||
+        _remoteContainerSubtitleTracks.isNotEmpty;
+    if (!isUnified) return;
+
+    final List<String> prefs = parseSubtitleLanguagePreferences(
+      appModel.videoSubtitlePreferredLanguages,
+    );
+    final VideoSubtitleSourcePriority priority =
+        appModel.videoSubtitleSourcePriority;
+    final List<StremioSubtitleCatalogTrack> containerTracks =
+        _containerSubtitleCatalogTracks();
+    final List<StremioSubtitleCatalogTrack> externalTracks =
+        _externalSubtitleCatalogTracks();
+    final UnifiedAutoSubtitleDecision decision = pickUnifiedAutoSubtitleTrack(
+      containerTracks: containerTracks,
+      externalTracks: externalTracks,
+      preferredLanguages: prefs,
+      addonsDone: _stremioAddonsSubtitlesDone,
+      priority: priority,
+      excludedSourceKeys: _remoteAutoFailedSubtitleKeys,
+    );
+    final StremioSubtitleCatalogTrack? chosen = decision.track;
+    final int? tier = decision.tier;
+    if (chosen == null || tier == null) return;
+    if (_remoteAutoSelectedSubtitleTier != null &&
+        tier >= _remoteAutoSelectedSubtitleTier!) {
+      return;
+    }
+
+    if (chosen.isEmbeddedContainer) {
+      final bool applied = await _applyContainerCatalogSubtitleTrack(
+        controller,
+        chosen,
+      );
+      if (applied && !isCancelled()) {
+        _remoteAutoSelectedSubtitleTier = tier;
+        _bumpSubtitleMenuRevision();
+      }
+      return;
+    }
+
+    final List<StremioSubtitleCatalogTrack> candidates =
+        rankExternalSubtitleRetryCandidates(
+          primary: chosen,
+          externalTracks: externalTracks,
+          preferredLanguages: prefs,
+          excludedSourceKeys: _remoteAutoFailedSubtitleKeys,
+          maxAttempts: 3,
+        );
+    if (candidates.isEmpty) return;
+
+    _remoteAutoSelectingExternal = true;
+    _remoteAutoSelectionPendingRecheck = false;
+    bool selectedExternal = false;
+    try {
+      for (final StremioSubtitleCatalogTrack candidate in candidates) {
+        if (isCancelled()) return;
+        final RemoteVideoEmbeddedSubtitleTrack? ext =
+            _remoteEmbeddedTrackByStreamIndex(candidate.ordinalOrIndex);
+        if (ext == null) {
+          _remoteAutoFailedSubtitleKeys.add(candidate.sourceKey);
+          continue;
+        }
+        final bool ok = await _applyRemoteEmbeddedSubtitle(
+          controller,
+          ext,
+          remember: false,
+          userInitiated: false,
+          suppressErrorToast: true,
+          allowPlayerFallbackOnEmpty: false,
+          showLoadingOverlay: false,
+        );
+        if (isCancelled()) return;
+        if (ok) {
+          _remoteAutoSelectedSubtitleTier = tier;
+          selectedExternal = true;
+          _bumpSubtitleMenuRevision();
+          return;
+        }
+        _remoteAutoFailedSubtitleKeys.add(candidate.sourceKey);
+      }
+
+      // All external candidates (up to 3) failed: fall back automatically to
+      // the best embedded MKV track in the preferred language.
+      if (!selectedExternal && !isCancelled()) {
+        final StremioSubtitleCatalogTrack? fallback =
+            pickBestEmbeddedContainerFallbackTrack(
+              containerTracks: _containerSubtitleCatalogTracks(),
+              preferredLanguages: prefs,
+              addonsDone: _stremioAddonsSubtitlesDone,
+            );
+        if (fallback != null) {
+          final bool applied = await _applyContainerCatalogSubtitleTrack(
+            controller,
+            fallback,
+          );
+          if (applied && !isCancelled()) {
+            _remoteAutoSelectedSubtitleTier =
+                priority == VideoSubtitleSourcePriority.externalFirst ? 3 : 1;
+            _bumpSubtitleMenuRevision();
+          }
+        }
+      }
+    } finally {
+      _remoteAutoSelectingExternal = false;
+      final bool recheck = _remoteAutoSelectionPendingRecheck;
+      _remoteAutoSelectionPendingRecheck = false;
+      if (recheck && !selectedExternal && !isCancelled()) {
+        unawaited(
+          _maybeAutoSelectUnifiedRemoteSubtitle(
+            controller,
+            seq,
+            persistedSub: persistedSub,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<bool> _applyContainerCatalogSubtitleTrack(
+    VideoPlayerController controller,
+    StremioSubtitleCatalogTrack chosen,
+  ) async {
+    MpvTrackInfo? mpvTrack;
+    for (final MpvTrackInfo t in _remoteContainerSubtitleTracks) {
+      if (t.containerOrdinal == chosen.ordinalOrIndex) {
+        mpvTrack = t;
+        break;
+      }
+    }
+    if (mpvTrack == null) return false;
+    if (mpvTrack.isTextSubtitle) {
+      return _showRemoteContainerTrackViaPlayer(
+        controller,
+        mpvTrack,
+        remember: false,
+        userInitiated: false,
+      );
+    }
+    return _showRemoteContainerGraphicTrackViaPlayer(
+      controller,
+      mpvTrack,
+      remember: false,
+      userInitiated: false,
+    );
   }
 
   /// 远端起播音轨：本地带戳选择严格新于 host → 本地；否则跟随 host 下发
@@ -7332,14 +7805,26 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     bool primeAlignment = false,
   }) async {
     try {
-      final SubtitleFormat? format = subtitleFormatForPath(path);
-      if (format == null) return const <AudioCue>[];
-      final String text = primeAlignment
-          ? await _readSubtitleTextForLoad(path)
-          : await readTextWithEncoding(File(path));
+      final Uint8List rawBytes = await File(path).readAsBytes();
+      final Uint8List bytes = decodeStremioSubtitleBytes(rawBytes);
+      if (primeAlignment) {
+        _loadAlignmentHint = (
+          path: path,
+          aligned: isSubtitleAlignmentProductBytes(bytes),
+        );
+      }
+      final String text = await decodeTextBytes(bytes);
+      final String cleanedText = stripSubtitleLeadingBomAndWhitespace(text);
+      final SubtitleFormat? byPath = subtitleFormatForPath(path);
+      final SubtitleFormat format = byPath != null
+          ? detectSubtitleFormatFromContent(cleanedText)
+          : (_isRemote
+                ? detectSubtitleFormatFromContent(cleanedText)
+                : SubtitleFormat.srt);
+      if (byPath == null && !_isRemote) return const <AudioCue>[];
       return await parseSubtitleContentAsync(
         format,
-        content: text,
+        content: cleanedText,
         bookUid: bookUid,
       );
     } catch (e) {
@@ -7561,6 +8046,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
         preferredSubtitleLanguages: parseSubtitleLanguagePreferences(
           appModel.videoSubtitlePreferredLanguages,
         ),
+        preferredAudioLanguages: _effectivePreferredAudioLanguages(),
         subtitleLanguageTag: _subtitleLanguageTag,
       );
     } catch (e, stack) {
@@ -8566,6 +9052,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     // 先停帧探针：它会把残留的最后一窗打掉。退页前那一秒往往正是要看的那一窗（卡死
     // / 黑闪就发生在退出之前），丢掉它等于丢掉现场。必须排在任何拆页步骤之前。
     _frameProbe.stop();
+    _resetRemoteSubtitleDiscoveryState();
     _playlistStillExists.dispose();
     // 播放列表是进程内共享的（换页后的新页接着用），只摘本页的监听。
     _youtubePlaylist?.removeListener(_onYoutubePlaylistChanged);
@@ -8616,8 +9103,10 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     }
     WidgetsBinding.instance.removeObserver(this);
     appModel.prefsRepo.removeListener(_onPortraitPrefsChanged);
+    appModel.prefsRepo.removeListener(_onSubtitlePrefsChanged);
     appModel.prefsRepo.removeListener(_onLiveChatPrefsChanged);
     appModel.prefsRepo.removeListener(_onTouchGesturePrefsChanged);
+    _subtitleMenuRevision.dispose();
     _immersiveLocked.removeListener(_touchGestureCancelSignal.poke);
     _videoSidePanel.removeListener(_touchGestureCancelSignal.poke);
     _episodeListVisible.removeListener(_touchGestureCancelSignal.poke);
@@ -14855,6 +15344,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
       appModel: appModel,
       initialMagnet: torrent.magnetUri,
       initialTitle: torrent.title,
+      initialFileIndex: torrent.fileIndex,
     );
   }
 

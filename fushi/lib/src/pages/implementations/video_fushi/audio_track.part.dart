@@ -31,11 +31,107 @@ extension _VideoAudioTrack on _VideoFushiPageState {
   /// 目标轨一出现就切，换片 / 卸载 / 期间用户自己选了轨即放弃（返回 null）。
   Future<void> _restoreAudioTrack(VideoPlayerController controller) async {
     if (controller.isBlurayNavigationSession) return;
+    final int generation = _episodeLoadSeq;
+    _startAudioTrackSync(controller, generation);
     final String? wantId = _currentAudioTrackId;
-    if (wantId == null || wantId.isEmpty) return;
-    final AudioTrack? track = await controller.waitForAudioTrack(wantId);
-    if (track == null || !mounted || _controller != controller) return;
-    await controller.selectAudioTrack(track);
+    if (wantId != null && wantId.isNotEmpty) {
+      final AudioTrack? track = await controller.waitForAudioTrack(wantId);
+      if (track == null ||
+          !mounted ||
+          _controller != controller ||
+          generation != _episodeLoadSeq) {
+        return;
+      }
+      await controller.selectAudioTrack(track);
+      await _syncActiveAudioTrackId(controller, generation);
+      return;
+    }
+
+    // Post-open enrichment & auto-selection (fixes HTTP/Debrid releases where
+    // the language is only in `title`, and avoids Commentary / AD tracks).
+    if (controller.audioTracks.isEmpty) {
+      await controller.waitForAudioTracksReady();
+      if (!mounted ||
+          _controller != controller ||
+          generation != _episodeLoadSeq) {
+        return;
+      }
+    }
+    final List<MpvTrackInfo> all = await controller.readMpvTrackList();
+    if (!mounted ||
+        _controller != controller ||
+        generation != _episodeLoadSeq) {
+      return;
+    }
+    final List<MpvTrackInfo> audioInfos = <MpvTrackInfo>[
+      for (final MpvTrackInfo t in all)
+        if (t.type == 'audio') t,
+    ];
+    if (audioInfos.isNotEmpty) {
+      _rebuild(() => _mpvAudioTrackInfos = audioInfos);
+    }
+
+    final ({bool hasAid, bool hasAlang}) rawOverrides =
+        inspectMpvRawConfAudioOverrides(
+          VideoMpvConfig.decode(appModel.videoMpvConfig).rawConf,
+        );
+    if (!rawOverrides.hasAid &&
+        !rawOverrides.hasAlang &&
+        audioInfos.length > 1 &&
+        controller.audioTracks.length > 1) {
+      final List<String> preferred = _effectivePreferredAudioLanguages();
+      final MpvTrackInfo? best = pickBestAudioTrack(audioInfos, preferred);
+      if (best != null) {
+        final String? currentAid =
+            await controller.readNativeAid() ?? controller.activeAudioTrackId;
+        if (!mounted ||
+            _controller != controller ||
+            generation != _episodeLoadSeq) {
+          return;
+        }
+        if (shouldSwitchAudioTrack(
+          totalAudioTracks: audioInfos.length,
+          best: best,
+          currentAid: currentAid,
+        )) {
+          for (final AudioTrack track in controller.audioTracks) {
+            if (track.id == best.id) {
+              await controller.selectAudioTrack(track);
+              break;
+            }
+          }
+        }
+      }
+    }
+    await _syncActiveAudioTrackId(controller, generation);
+  }
+
+  void _startAudioTrackSync(VideoPlayerController controller, int generation) {
+    unawaited(_audioTrackSyncSub?.cancel());
+    _audioTrackSyncSub = controller.trackStream?.listen((Track _) {
+      unawaited(_syncActiveAudioTrackId(controller, generation));
+    });
+  }
+
+  Future<void> _syncActiveAudioTrackId(
+    VideoPlayerController controller,
+    int generation,
+  ) async {
+    if (!mounted ||
+        _controller != controller ||
+        generation != _episodeLoadSeq) {
+      return;
+    }
+    final String? activeId =
+        controller.activeAudioTrackId ?? await controller.readNativeAid();
+    if (!mounted ||
+        _controller != controller ||
+        generation != _episodeLoadSeq) {
+      return;
+    }
+    if (activeId != null && activeId != _currentAudioTrackId) {
+      _rebuild(() => _currentAudioTrackId = activeId);
+    }
   }
 
   /// 选中某音轨：切轨 + 持久化 id（换集复用）+ SnackBar。
@@ -48,16 +144,29 @@ extension _VideoAudioTrack on _VideoFushiPageState {
     final int generation = _episodeLoadSeq;
     await controller.selectAudioTrack(track);
     if (!mounted || generation != _episodeLoadSeq) return;
+    final String displayLabel = _formattedAudioTrackLabel(track);
     // 网页档：音轨 id 是站点的（每部作品各自一套），不落库 / 不进互联；站点自己会把选择带到下一
     // 集。用户亲手选过之后不再按语言偏好替他改（P1-5）。
     if (_webMode) {
       _webAudioUserChosen = true;
       _rebuild(() => _currentAudioTrackId = track.id);
-      _showOsd(
-        t.video_audio_track_switched(
-          label: _trackLabel(track.title, track.language, track.id),
-        ),
+      _showOsd(t.video_audio_track_switched(label: displayLabel));
+      return;
+    }
+    // Stremio series audio language memory: ONLY persist when the user picks
+    // a track with a VALID identified language (NEVER `und` / empty).
+    final RemoteVideoClient? remoteClient = _effectiveRemoteClient;
+    if (remoteClient is StremioVideoClient) {
+      final MpvTrackInfo? info = _mpvAudioTrackInfoForId(track.id);
+      final String? inferredLang = inferAudioTrackLanguage(
+        lang: info?.lang ?? track.language,
+        title: info?.title ?? track.title,
       );
+      if (isValidRememberableAudioLanguage(inferredLang)) {
+        unawaited(remoteClient.recordAudioLanguageFor(bookUid, inferredLang));
+      }
+      _rebuild(() => _currentAudioTrackId = track.id);
+      _showOsd(t.video_audio_track_switched(label: displayLabel));
       return;
     }
     // 同系列音轨记忆（schema v52）：合集内选音轨写系列级，全系列共享（换集/从书架
@@ -103,11 +212,7 @@ extension _VideoAudioTrack on _VideoFushiPageState {
     });
     if (!mounted || generation != _episodeLoadSeq) return;
     _rebuild(() => _currentAudioTrackId = track.id);
-    _showOsd(
-      t.video_audio_track_switched(
-        label: _trackLabel(track.title, track.language, track.id),
-      ),
-    );
+    _showOsd(t.video_audio_track_switched(label: displayLabel));
   }
 
   /// 弹音轨切换（顶栏 ♪ 按钮 / 右键菜单共用）。TODO-1351：音轨切换收进设置面板的
@@ -132,23 +237,29 @@ extension _VideoAudioTrack on _VideoFushiPageState {
         if (tracks.isEmpty) {
           return FushiListTileControl(
             dense: true,
-            leading: const FushiIcon(Icons.audiotrack),
+            leading: const FushiIcon(FushiIcons.audio),
             title: Text(t.video_audio_track_empty),
             enabled: false,
           );
         }
+        final String? activeId =
+            _currentAudioTrackId ?? controller.activeAudioTrackId;
         return Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
             for (final AudioTrack track in tracks)
               FushiListTileControl(
                 dense: true,
-                leading: const FushiIcon(Icons.audiotrack),
-                title: Text(_trackLabel(track.title, track.language, track.id)),
-                selected: _currentAudioTrackId == track.id,
+                leading: const FushiIcon(FushiIcons.audio),
+                title: Text(
+                  _formattedAudioTrackLabel(track),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                selected: activeId == track.id,
                 selectedColor: selectedFg,
-                trailing: _currentAudioTrackId == track.id
-                    ? FushiIcon(Icons.check, color: selectedFg)
+                trailing: activeId == track.id
+                    ? FushiIcon(FushiIcons.check, color: selectedFg)
                     : null,
                 onTap: () => unawaited(_selectAudioTrack(controller, track)),
               ),
@@ -158,9 +269,44 @@ extension _VideoAudioTrack on _VideoFushiPageState {
     );
   }
 
-  String _trackLabel(String? title, String? language, String id) {
-    if ((title ?? '').isNotEmpty) return title!;
-    if ((language ?? '').isNotEmpty) return language!;
-    return id;
+  MpvTrackInfo? _mpvAudioTrackInfoForId(String id) {
+    for (final MpvTrackInfo info in _mpvAudioTrackInfos) {
+      if (info.id == id) return info;
+    }
+    return null;
   }
+
+  String _formattedAudioTrackLabel(AudioTrack track) {
+    final MpvTrackInfo? info = _mpvAudioTrackInfoForId(track.id);
+    int? trackNumber = info?.containerOrdinal != null
+        ? info!.containerOrdinal! + 1
+        : null;
+    if (trackNumber == null) {
+      final List<AudioTrack>? tracks = _controller?.audioTracks;
+      if (tracks != null) {
+        final int idx = tracks.indexWhere((AudioTrack t) => t.id == track.id);
+        if (idx >= 0) trackNumber = idx + 1;
+      }
+    }
+    return formatAudioTrackLabel(
+      lang: info?.lang ?? track.language,
+      title: info?.title ?? track.title,
+      channelLayout: info?.channelLayout ?? track.channels,
+      channels: info?.channels ?? track.channelscount,
+      isVisualImpaired: info?.isVisualImpaired ?? false,
+      fallbackId: track.id,
+      trackNumber: trackNumber,
+      genericTrackPrefix: t.video_audio_track_generic,
+      unknownLabel: t.video_subtitle_language_unknown,
+    );
+  }
+
+  String _trackLabel(String? title, String? language, String id) =>
+      formatAudioTrackLabel(
+        lang: language,
+        title: title,
+        fallbackId: id,
+        genericTrackPrefix: t.video_audio_track_generic,
+        unknownLabel: t.video_subtitle_language_unknown,
+      );
 }

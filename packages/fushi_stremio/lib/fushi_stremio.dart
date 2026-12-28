@@ -735,13 +735,222 @@ final class StremioClient {
       });
   Future<List<StremioStream>> streams(String type, String videoId) async =>
       (await resolveStreams(type, videoId)).streams;
-  Future<List<StremioSubtitle>> subtitles(String type, String videoId) => _read(
+  _Json _subtitleFields(
+    String type,
+    String videoId, {
+    String? imdbId,
+    int? season,
+    int? episode,
+    String? canonicalId,
+    Map<String, Object?> extra = const {},
+  }) => {
+    'type': type,
+    'id': videoId,
+    if (imdbId != null && imdbId.trim().isNotEmpty) 'imdbId': imdbId.trim(),
+    if (season != null && season >= 0) 'season': season,
+    if (episode != null && episode > 0) 'episode': episode,
+    if (canonicalId != null && canonicalId.trim().isNotEmpty)
+      'canonicalId': canonicalId.trim(),
+    if (extra.isNotEmpty) 'extra': extra,
+  };
+
+  Stream<StremioSubtitleResult> watchSubtitles(
+    String type,
+    String videoId, {
+    String? imdbId,
+    int? season,
+    int? episode,
+    String? canonicalId,
+    Map<String, Object?> extra = const {},
+  }) {
+    late final StreamController<StremioSubtitleResult> controller;
+    final owner = Object();
+    var cancelled = false;
+    var finished = false;
+    int? activeJobId;
+    controller = StreamController<StremioSubtitleResult>(
+      onListen: () {
+        unawaited(() async {
+          try {
+            final start = await _read(
+              'subtitles_start',
+              _subtitleFields(
+                type,
+                videoId,
+                imdbId: imdbId,
+                season: season,
+                episode: episode,
+                canonicalId: canonicalId,
+                extra: extra,
+              ),
+              (v) => v as _Json,
+              cancelOwner: owner,
+              isCancelled: () => cancelled,
+            );
+            final jobId = (start['job'] as num?)?.toInt() ?? 0;
+            activeJobId = jobId;
+            if (cancelled || controller.isClosed) {
+              if (jobId > 0) unawaited(_abortJob(jobId));
+              return;
+            }
+            final providers = List<StremioProviderStatus>.from(
+              _rows(start['providers']).map(StremioProviderStatus._),
+            );
+            final subtitles = <StremioSubtitle>[];
+            if (jobId == 0) {
+              controller.add(
+                StremioSubtitleResult(
+                  subtitles: const [],
+                  providers: List.unmodifiable(providers),
+                  done: true,
+                ),
+              );
+              return;
+            }
+            controller.add(
+              StremioSubtitleResult(
+                subtitles: const [],
+                providers: List.unmodifiable(providers),
+                done: false,
+              ),
+            );
+            while (!cancelled && !controller.isClosed) {
+              final next = await _read(
+                'subtitles_next',
+                {'job': jobId},
+                (v) => v as _Json,
+                cancelOwner: owner,
+                isCancelled: () => cancelled,
+              );
+              if (cancelled || controller.isClosed) break;
+              if (next['done'] == true) {
+                for (var i = 0; i < providers.length; i++) {
+                  if (providers[i].status == 'loading') {
+                    providers[i] = StremioProviderStatus(
+                      id: providers[i].id,
+                      name: providers[i].name,
+                      status: 'timeout',
+                      count: 0,
+                      error: 'timeout',
+                      index: providers[i].index,
+                    );
+                  }
+                }
+                controller.add(
+                  StremioSubtitleResult(
+                    subtitles: List.unmodifiable(subtitles),
+                    providers: List.unmodifiable(providers),
+                    done: true,
+                  ),
+                );
+                break;
+              }
+              final provJson = next['provider'] as _Json?;
+              if (provJson != null) {
+                final updated = StremioProviderStatus._(provJson);
+                final pos = updated.index != null
+                    ? providers.indexWhere((p) => p.index == updated.index)
+                    : providers.indexWhere(
+                        (p) => p.id == updated.id && p.status == 'loading',
+                      );
+                if (pos >= 0) {
+                  providers[pos] = updated;
+                } else {
+                  providers.add(updated);
+                }
+              }
+              subtitles.addAll(
+                _rows(
+                  next['subtitles'],
+                ).map(StremioSubtitle._).where((sub) => sub.url.isNotEmpty),
+              );
+              controller.add(
+                StremioSubtitleResult(
+                  subtitles: List.unmodifiable(subtitles),
+                  providers: List.unmodifiable(providers),
+                  done: false,
+                ),
+              );
+            }
+          } catch (e, st) {
+            if (!cancelled && !controller.isClosed) {
+              controller.addError(e, st);
+            }
+          } finally {
+            finished = true;
+            if (!controller.isClosed) await controller.close();
+          }
+        }());
+      },
+      onCancel: () {
+        cancelled = true;
+        if (!finished) {
+          _cancelStream(owner, activeJobId);
+        }
+      },
+    );
+    return controller.stream;
+  }
+
+  Future<StremioSubtitleResult> resolveSubtitles(
+    String type,
+    String videoId, {
+    String? imdbId,
+    int? season,
+    int? episode,
+    String? canonicalId,
+    Map<String, Object?> extra = const {},
+  }) => _read(
     'subtitles',
-    {'type': type, 'id': videoId},
-    (v) => List<StremioSubtitle>.unmodifiable(
-      _rows(v).map(StremioSubtitle._).where((sub) => sub.url.isNotEmpty),
+    _subtitleFields(
+      type,
+      videoId,
+      imdbId: imdbId,
+      season: season,
+      episode: episode,
+      canonicalId: canonicalId,
+      extra: extra,
     ),
+    (v) {
+      if (v is List) {
+        return StremioSubtitleResult(
+          subtitles: List<StremioSubtitle>.unmodifiable(
+            _rows(v).map(StremioSubtitle._).where((sub) => sub.url.isNotEmpty),
+          ),
+          providers: const [],
+        );
+      }
+      final map = v as _Json;
+      return StremioSubtitleResult(
+        subtitles: List<StremioSubtitle>.unmodifiable(
+          _rows(
+            map['subtitles'],
+          ).map(StremioSubtitle._).where((sub) => sub.url.isNotEmpty),
+        ),
+        providers: List<StremioProviderStatus>.unmodifiable(
+          _rows(map['providers']).map(StremioProviderStatus._),
+        ),
+      );
+    },
   );
+
+  Future<List<StremioSubtitle>> subtitles(
+    String type,
+    String videoId, {
+    String? imdbId,
+    int? season,
+    int? episode,
+    String? canonicalId,
+    Map<String, Object?> extra = const {},
+  }) async => (await resolveSubtitles(
+    type,
+    videoId,
+    imdbId: imdbId,
+    season: season,
+    episode: episode,
+    canonicalId: canonicalId,
+    extra: extra,
+  )).subtitles;
 
   Future<Set<String>> watchedVideoIds(MediaItem item) =>
       _schedule('watched_videos', () async {

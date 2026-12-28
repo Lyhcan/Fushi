@@ -45,6 +45,8 @@ import 'package:fushi_engine/media/video/media_server/media_server_client_identi
 import 'package:fushi_engine/media/video/disc/legacy_disc_stream_rows.dart';
 import 'package:fushi_engine/media/video/video_member_file.dart';
 import 'package:fushi/src/media/video/video_resume.dart';
+import 'package:fushi/src/media/video/stremio/stremio_subtitle_tracks.dart'
+    show VideoSubtitleSourcePriority;
 import 'package:fushi/src/media/video/airing_calendar_loader.dart'
     show AiringCalendarHost;
 import 'package:fushi_engine/media/video/video_local_files.dart'
@@ -8174,11 +8176,24 @@ class AppModel
   /// 是否尊重 .ass 字幕自带样式（TODO-1105；默认 true）。
   bool get videoRespectAssStyle => prefsRepo.videoRespectAssStyle;
 
+  /// Preferred audio track languages (blank follows [defaultContentLanguage]).
+  String get videoAudioPreferredLanguages =>
+      prefsRepo.videoAudioPreferredLanguages;
+  Future<void> setVideoAudioPreferredLanguages(String value) =>
+      prefsRepo.setVideoAudioPreferredLanguages(value);
+
   /// 主 / 副字幕轨默认语言偏好原文（反馈 Fz9HXThdSW）。
   String get videoSubtitlePreferredLanguages =>
       prefsRepo.videoSubtitlePreferredLanguages;
   Future<void> setVideoSubtitlePreferredLanguages(String value) =>
       prefsRepo.setVideoSubtitlePreferredLanguages(value);
+
+  /// Subtitle source priority for Stremio / remote MKV auto-selection.
+  VideoSubtitleSourcePriority get videoSubtitleSourcePriority =>
+      prefsRepo.videoSubtitleSourcePriority;
+  Future<void> setVideoSubtitleSourcePriority(
+    VideoSubtitleSourcePriority value,
+  ) => prefsRepo.setVideoSubtitleSourcePriority(value);
   String get videoSecondarySubtitlePreferredLanguages =>
       prefsRepo.videoSecondarySubtitlePreferredLanguages;
   Future<void> setVideoSecondarySubtitlePreferredLanguages(String value) =>

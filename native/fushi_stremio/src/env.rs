@@ -171,17 +171,44 @@ pub fn build_addon_resource_url(
     valid_url(&next).then_some(next)
 }
 
-pub async fn fetch_addon_json(
+pub enum AddonFetchError {
+    Status(u16),
+    Network,
+    Malformed,
+}
+
+impl AddonFetchError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Status(_) | Self::Network => "network",
+            Self::Malformed => "malformed",
+        }
+    }
+}
+
+pub async fn fetch_addon_json_detailed(
     url: &Url,
     accept_language: Option<&str>,
-) -> crate::Result<serde_json::Value> {
+) -> std::result::Result<serde_json::Value, AddonFetchError> {
     #[cfg(test)]
     if let Ok(fixture) = FIXTURE.try_with(|f| *f) {
-        let uri: http::Uri = url.as_str().parse().map_err(|_| "network")?;
-        return Ok(fixture(&uri, serde_json::Value::Null));
+        let uri: http::Uri = url.as_str().parse().map_err(|_| AddonFetchError::Network)?;
+        let value = fixture(&uri, serde_json::Value::Null);
+        if let Some(obj) = value.as_object() {
+            if let Some(delay_ms) = obj.get("__fixture_delay_ms").and_then(|v| v.as_u64()) {
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            }
+            if let Some(status) = obj.get("__fixture_status").and_then(|v| v.as_u64()) {
+                return Err(AddonFetchError::Status(status as u16));
+            }
+            if let Some(body) = obj.get("__fixture_body") {
+                return Ok(body.clone());
+            }
+        }
+        return Ok(value);
     }
     if !valid_url(url) {
-        return Err("network");
+        return Err(AddonFetchError::Network);
     }
     let mut req = HTTP.with(|c| c.get(url.clone()));
     if let Some(lang) = accept_language.and_then(sanitize_accept_language) {
@@ -189,18 +216,27 @@ pub async fn fetch_addon_json(
             req = req.header(ACCEPT_LANGUAGE, val);
         }
     }
-    let mut response = req.send().await.map_err(|_| "network")?;
+    let mut response = req.send().await.map_err(|_| AddonFetchError::Network)?;
     if !response.status().is_success() {
-        return Err("network");
+        return Err(AddonFetchError::Status(response.status().as_u16()));
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| "network")? {
+    while let Some(chunk) = response.chunk().await.map_err(|_| AddonFetchError::Network)? {
         if bytes.len() + chunk.len() > 8 * 1024 * 1024 {
-            return Err("network");
+            return Err(AddonFetchError::Network);
         }
         bytes.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&bytes).map_err(|_| "malformed")
+    serde_json::from_slice(&bytes).map_err(|_| AddonFetchError::Malformed)
+}
+
+pub async fn fetch_addon_json(
+    url: &Url,
+    accept_language: Option<&str>,
+) -> crate::Result<serde_json::Value> {
+    fetch_addon_json_detailed(url, accept_language)
+        .await
+        .map_err(|e| e.code())
 }
 
 impl Env for Host {

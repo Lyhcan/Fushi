@@ -75,9 +75,47 @@ class _FakePlayback implements StremioPlayback {
       (await resolveStreams(type, videoId)).streams;
 
   @override
-  Future<List<StremioSubtitle>> subtitles(String type, String videoId) async {
+  Future<List<StremioSubtitle>> subtitles(
+    String type,
+    String videoId, {
+    String? imdbId,
+    int? season,
+    int? episode,
+    String? canonicalId,
+    Map<String, Object?> extra = const <String, Object?>{},
+  }) async {
     calls.add('subtitles');
     return subtitleList;
+  }
+
+  Map<String, Object?>? lastWatchSubtitlesArgs;
+
+  @override
+  Stream<StremioSubtitleResult> watchSubtitles(
+    String type,
+    String videoId, {
+    String? imdbId,
+    int? season,
+    int? episode,
+    String? canonicalId,
+    Map<String, Object?> extra = const <String, Object?>{},
+  }) {
+    calls.add('watchSubtitles');
+    lastWatchSubtitlesArgs = <String, Object?>{
+      'type': type,
+      'videoId': videoId,
+      'imdbId': imdbId,
+      'season': season,
+      'episode': episode,
+      'extra': extra,
+    };
+    return Stream<StremioSubtitleResult>.value(
+      StremioSubtitleResult(
+        subtitles: subtitleList,
+        providers: const <StremioProviderStatus>[],
+        done: true,
+      ),
+    );
   }
 
   @override
@@ -449,12 +487,15 @@ void main() {
       expect(core.streamRequests, hasLength(1));
     });
 
-    test('streams are asked for before subtitles', () async {
+    test('streams are returned without waiting for subtitle addons', () async {
       core.streamList = const <StremioStream>[
         StremioStream(name: 'secure', url: 'https://cdn.example/b.mkv'),
       ];
-      await client.remoteVideoStreamUrls(idOf('tt1:1:1'));
-      expect(core.calls, <String>['streams', 'subtitles']);
+      final String id = idOf('tt1:1:1');
+      await client.remoteVideoStreamUrls(id);
+      expect(core.calls, <String>['streams']);
+      await client.watchProgressiveSubtitles(id).toList();
+      expect(core.calls, <String>['streams', 'watchSubtitles']);
     });
 
     test('streams listed by the title itself play without an addon', () async {
@@ -680,12 +721,16 @@ void main() {
           ),
           StremioSubtitle(id: '2', lang: 'por', url: 'http://localhost/b.srt'),
         ];
+        final String id = idOf('tt1:1:1');
         final RemoteVideoStreamUrls urls = await client.remoteVideoStreamUrls(
-          idOf('tt1:1:1'),
+          id,
         );
-        expect(urls.embeddedSubtitleTracks, hasLength(1));
-        expect(urls.embeddedSubtitleTracks.single.language, 'en');
-        expect(urls.embeddedSubtitleTracks.single.isExternalFile, isTrue);
+        expect(urls.embeddedSubtitleTracks, isEmpty);
+        final StremioProgressiveSubtitleSnapshot snapshot =
+            (await client.watchProgressiveSubtitles(id).toList()).last;
+        expect(snapshot.tracks, hasLength(1));
+        expect(snapshot.tracks.single.language, 'en');
+        expect(snapshot.tracks.single.isExternalFile, isTrue);
       },
     );
   });
@@ -972,5 +1017,88 @@ void main() {
         expect(urls.streamUrl, 'https://cdn.example/ep2_beta.mkv');
       },
     );
+
+    test(
+      'returns stream immediately and forwards imdbId/season/episode/extra to watchSubtitles',
+      () async {
+        core.streamList = const <StremioStream>[
+          StremioStream(
+            name: 'Direct 1080p',
+            url: 'https://cdn.example/ep1.mkv',
+            filename: 'Show.S01E01.mkv',
+            videoSize: 123456789,
+            videoHash: 'abcdef1234567890',
+            subtitles: <StremioSubtitle>[
+              StremioSubtitle(
+                id: 'inline-en',
+                lang: 'eng',
+                url: 'https://cdn.example/inline.srt',
+                addonName: 'Inline',
+              ),
+            ],
+          ),
+        ];
+        core.subtitleList = const <StremioSubtitle>[
+          StremioSubtitle(
+            id: 'addon-pt',
+            lang: 'pob',
+            url: 'https://subs.example/pt.srt',
+            addonName: 'OpenSubtitles v3',
+          ),
+        ];
+        final String id = idOf('tt1:1:1');
+        final RemoteVideoStreamUrls urls = await client.remoteVideoStreamUrls(
+          id,
+        );
+        expect(urls.streamUrl, 'https://cdn.example/ep1.mkv');
+        expect(core.calls, <String>['streams']);
+        expect(urls.embeddedSubtitleTracks, hasLength(1));
+
+        final List<StremioProgressiveSubtitleSnapshot> snapshots = await client
+            .watchProgressiveSubtitles(
+              id,
+              preferredLanguages: <String>['pt-br'],
+            )
+            .toList();
+        expect(snapshots, isNotEmpty);
+        expect(snapshots.last.done, isTrue);
+        expect(snapshots.last.tracks, hasLength(2));
+        expect(core.lastWatchSubtitlesArgs?['imdbId'], 'tt1');
+        expect(core.lastWatchSubtitlesArgs?['season'], 1);
+        expect(core.lastWatchSubtitlesArgs?['episode'], 1);
+        expect(
+          (core.lastWatchSubtitlesArgs?['extra'] as Map?)?['videoHash'],
+          'abcdef1234567890',
+        );
+        expect(
+          (core.lastWatchSubtitlesArgs?['extra'] as Map?)?['videoSize'],
+          123456789,
+        );
+        expect(
+          (core.lastWatchSubtitlesArgs?['extra'] as Map?)?['filename'],
+          'Show.S01E01.mkv',
+        );
+      },
+    );
+
+    test('magnet failure preserves fileIndex', () async {
+      core.streamList = const <StremioStream>[
+        StremioStream(
+          name: 'Pack',
+          magnet: 'magnet:?xt=urn:btih:$_hash&so=4',
+          fileIndex: 4,
+        ),
+      ];
+      await expectLater(
+        client.remoteVideoStreamUrls(idOf('tt1:1:1')),
+        throwsA(
+          isA<AnimeSourceTorrentVideoException>().having(
+            (AnimeSourceTorrentVideoException e) => e.fileIndex,
+            'fileIndex',
+            4,
+          ),
+        ),
+      );
+    });
   });
 }

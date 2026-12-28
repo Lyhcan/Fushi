@@ -104,6 +104,119 @@ void main() {
     expect(result.providers.single.status, 'error');
     expect(result.providers.single.error, 'network');
   });
+  test(
+    'imdb_id, subtitle metadata, and torrent sources/fileIdx are preserved',
+    () {
+      final item = MediaItem.fromJson({
+        'id': 'tmdb:1399',
+        'imdb_id': 'tt0944947',
+        'type': 'series',
+        'name': 'Show',
+        'videos': [
+          {
+            'id': 'tmdb:1399:1:2',
+            'imdbId': 'tt0944947',
+            'title': 'Ep 2',
+            'season': 1,
+            'episode': 2,
+          },
+        ],
+      });
+      expect(item.imdbId, 'tt0944947');
+      expect(item.videos.single.imdbId, 'tt0944947');
+
+      final itemCamel = MediaItem.fromJson({
+        'id': 'kitsu:42',
+        'imdbId': 'tt1234567',
+        'type': 'anime',
+        'name': 'Anime',
+      });
+      expect(itemCamel.imdbId, 'tt1234567');
+
+      final sub = StremioSubtitle.fromJson({
+        'id': 'sub-1',
+        'lang': 'eng',
+        'url': 'https://dl.example/sub.srt',
+        'addonId': 'org.os.v3',
+        'addonName': 'OpenSubtitles v3',
+        'title': 'English SDH',
+        'hearingImpaired': true,
+        'forced': true,
+      });
+      expect(sub.addonId, 'org.os.v3');
+      expect(sub.addonName, 'OpenSubtitles v3');
+      expect(sub.title, 'English SDH');
+      expect(sub.hearingImpaired, isTrue);
+      expect(sub.forced, isTrue);
+
+      final subAlt = StremioSubtitle.fromJson({
+        'id': 'sub-2',
+        'lang': 'pob',
+        'url': 'https://dl.example/sub2.srt',
+        'name': 'Brazilian Portuguese',
+        'sdh': true,
+      });
+      expect(subAlt.title, 'Brazilian Portuguese');
+      expect(subAlt.hearingImpaired, isTrue);
+      expect(subAlt.forced, isFalse);
+
+      const subResult = StremioSubtitleResult(
+        subtitles: [],
+        providers: [
+          StremioProviderStatus(
+            id: 'org.os.v3',
+            name: 'OpenSubtitles v3',
+            status: 'ok',
+            count: 0,
+          ),
+        ],
+        done: false,
+      );
+      expect(subResult.done, isFalse);
+      expect(subResult.providers.single.name, 'OpenSubtitles v3');
+
+      final torrent = StremioStream.fromJson({
+        'infoHash': 'b' * 40,
+        'fileIdx': 5,
+        'announce': [
+          'tracker:udp://t1.example:80/announce',
+          'tracker:https://t2.example/announce',
+        ],
+        'sources': [
+          'tracker:udp://t1.example:80/announce', // duplicate
+          'tracker:http://t3.example/announce',
+          'dht:${'c' * 40}', // ignored
+          'ftp://bad.example/announce', // ignored
+        ],
+        'behaviorHints': {
+          'filename': 'Movie.2025.1080p.mkv',
+          'videoSize': 1234567890,
+          'videoHash': 'deadbeef01234567',
+        },
+      });
+      expect(torrent.fileIndex, 5);
+      expect(torrent.videoSize, 1234567890);
+      expect(torrent.videoHash, 'deadbeef01234567');
+      final magnetUri = Uri.parse(torrent.magnet!);
+      expect(magnetUri.queryParameters['xt'], 'urn:btih:${'b' * 40}');
+      expect(magnetUri.queryParametersAll['tr'], [
+        'udp://t1.example:80/announce',
+        'https://t2.example/announce',
+        'http://t3.example/announce',
+      ]);
+      expect(magnetUri.queryParameters['so'], '5');
+
+      final noFileIdx = StremioStream.fromJson({
+        'infoHash': 'd' * 40,
+        'fileIdx': -1,
+        'behaviorHints': {'videoSize': 0, 'videoHash': '   '},
+      });
+      expect(noFileIdx.fileIndex, isNull);
+      expect(noFileIdx.videoSize, isNull);
+      expect(noFileIdx.videoHash, isNull);
+      expect(noFileIdx.magnet, isNot(contains('&so=')));
+    },
+  );
   test('catalog capability helpers match Harbor rules', () {
     final usableAddon = StremioAddon.fromJson({
       'id': 'org.usable',

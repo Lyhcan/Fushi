@@ -27,6 +27,7 @@ import 'package:fushi/src/media/video/stremio/stremio_strings.dart';
 import 'package:fushi/src/media/video/stremio/stremio_stream_resolver.dart';
 import 'package:fushi/src/media/video/stremio/stremio_stream_safety.dart';
 import 'package:fushi/src/media/video/stremio/stremio_subtitle_fetch.dart';
+import 'package:fushi/src/media/video/stremio/stremio_subtitle_tracks.dart';
 import 'package:fushi/src/sync/remote_cover_fetcher.dart';
 import 'package:fushi/src/sync/remote_video_client.dart';
 import 'package:fushi_engine/media/collections/collection_season_groups.dart'
@@ -47,8 +48,43 @@ import 'package:http/http.dart' as http;
 /// across sessions: `stremio:<type>:<videoId>`.
 const String kStremioVideoIdPrefix = 'stremio:';
 
-/// Most subtitle tracks offered for one video (addons can return hundreds).
-const int kStremioMaxSubtitleTracks = 48;
+/// Metadata kept alongside each validated Stremio external subtitle track so
+/// the player can render clean 2-line rows and rank HI/Forced accurately.
+final class StremioExternalSubtitleMeta {
+  const StremioExternalSubtitleMeta({
+    required this.addonLabel,
+    this.addonId,
+    this.title,
+    this.rawLang,
+    this.canonicalLang,
+    this.hearingImpaired = false,
+    this.forced = false,
+    this.official = false,
+  });
+
+  final String addonLabel;
+  final String? addonId;
+  final String? title;
+  final String? rawLang;
+  final String? canonicalLang;
+  final bool hearingImpaired;
+  final bool forced;
+  final bool official;
+}
+
+/// Snapshot emitted by [StremioVideoClient.watchProgressiveSubtitles] as each
+/// subtitle addon replies. Track indices remain stable across updates.
+final class StremioProgressiveSubtitleSnapshot {
+  const StremioProgressiveSubtitleSnapshot({
+    required this.tracks,
+    required this.metaByStreamIndex,
+    required this.done,
+  });
+
+  final List<RemoteVideoEmbeddedSubtitleTrack> tracks;
+  final Map<int, StremioExternalSubtitleMeta> metaByStreamIndex;
+  final bool done;
+}
 
 /// Official `stremio-core` `advance_to_video` writes `time_offset = 1` (1 ms)
 /// as a Continue Watching sentinel pointing at the next episode. Positions at
@@ -83,7 +119,24 @@ abstract interface class StremioPlayback {
   /// Streams plus which addons answered (see [StremioProviderStatus]).
   Future<StremioStreamResult> resolveStreams(String type, String videoId);
   Future<List<StremioStream>> streams(String type, String videoId);
-  Future<List<StremioSubtitle>> subtitles(String type, String videoId);
+  Future<List<StremioSubtitle>> subtitles(
+    String type,
+    String videoId, {
+    String? imdbId,
+    int? season,
+    int? episode,
+    String? canonicalId,
+    Map<String, Object?> extra = const <String, Object?>{},
+  });
+  Stream<StremioSubtitleResult> watchSubtitles(
+    String type,
+    String videoId, {
+    String? imdbId,
+    int? season,
+    int? episode,
+    String? canonicalId,
+    Map<String, Object?> extra = const <String, Object?>{},
+  });
   Future<void> progress(
     MediaItem item,
     String videoId,
@@ -118,8 +171,42 @@ final class StremioClientPlayback implements StremioPlayback {
       _client.streams(type, videoId);
 
   @override
-  Future<List<StremioSubtitle>> subtitles(String type, String videoId) =>
-      _client.subtitles(type, videoId);
+  Future<List<StremioSubtitle>> subtitles(
+    String type,
+    String videoId, {
+    String? imdbId,
+    int? season,
+    int? episode,
+    String? canonicalId,
+    Map<String, Object?> extra = const <String, Object?>{},
+  }) => _client.subtitles(
+    type,
+    videoId,
+    imdbId: imdbId,
+    season: season,
+    episode: episode,
+    canonicalId: canonicalId,
+    extra: extra,
+  );
+
+  @override
+  Stream<StremioSubtitleResult> watchSubtitles(
+    String type,
+    String videoId, {
+    String? imdbId,
+    int? season,
+    int? episode,
+    String? canonicalId,
+    Map<String, Object?> extra = const <String, Object?>{},
+  }) => _client.watchSubtitles(
+    type,
+    videoId,
+    imdbId: imdbId,
+    season: season,
+    episode: episode,
+    canonicalId: canonicalId,
+    extra: extra,
+  );
 
   @override
   Future<void> progress(
@@ -163,6 +250,7 @@ class StremioVideoClient
     Set<String> initialWatchedVideoIds = const <String>{},
     this.sourceMemory,
     this.autoPickEnabled = false,
+    this.preferredSubtitleLanguages = const <String>[],
   }) : _stremio = stremio,
        _ownsHttpClient = httpClient == null,
        _http = httpClient ?? createAppHttpIoClient() {
@@ -191,6 +279,9 @@ class StremioVideoClient
   /// Whether next-episode switches apply [sourceMemory] automatically.
   final bool autoPickEnabled;
 
+  /// User's preferred subtitle languages for fair-share quota selection.
+  final List<String> preferredSubtitleLanguages;
+
   /// The title this client plays.
   final MediaItem item;
 
@@ -215,9 +306,22 @@ class StremioVideoClient
   _Resolved? _current;
 
   /// Subtitle tracks per player id, kept so a later track pick finds them even
-  /// after the next episode resolved its own streams.
-  final Map<String, List<_SubtitleTrack>> _tracksById =
-      <String, List<_SubtitleTrack>>{};
+  /// after the next episode resolved its own streams. Map is `streamIndex -> track`
+  /// with monotonic indices per episode so late addon updates never shift IDs.
+  final Map<String, Map<int, _SubtitleTrack>> _tracksById =
+      <String, Map<int, _SubtitleTrack>>{};
+
+  /// Stable URL -> streamIndex allocation per player id.
+  final Map<String, Map<String, int>> _trackIndexByUrlById =
+      <String, Map<String, int>>{};
+
+  /// Display/selection metadata per player id and streamIndex.
+  final Map<String, Map<int, StremioExternalSubtitleMeta>> _metaById =
+      <String, Map<int, StremioExternalSubtitleMeta>>{};
+
+  /// Latest raw addon subtitles received per player id.
+  final Map<String, List<StremioSubtitle>> _addonSubtitlesById =
+      <String, List<StremioSubtitle>>{};
 
   /// Chosen stream per player id (headers and URL scope subtitle requests).
   final Map<String, _Candidate> _chosenById = <String, _Candidate>{};
@@ -452,47 +556,206 @@ class StremioVideoClient
         video.streams,
         fetched,
       );
-      final List<StremioSubtitle> addonSubtitles = await _subtitlesOrEmpty(
+      resolved = _resolve(
+        id,
         video,
-      ).timeout(kSubtitleWait, onTimeout: () => const <StremioSubtitle>[]);
-      resolved = _resolve(id, video, streams, addonSubtitles, providers);
+        streams,
+        const <StremioSubtitle>[],
+        providers,
+      );
     }
 
+    // Choose the stream candidate FIRST, then return immediately with only the
+    // stream's inline subtitles. Slow subtitle addons are fetched asynchronously
+    // via [watchProgressiveSubtitles] so playback never stalls.
     final _Candidate? chosen = _pickCandidate(id, video, resolved);
     if (chosen == null) throw resolved.failure;
     _current = resolved;
     _chosenById[id] = chosen;
-    final List<_SubtitleTrack> tracks = _tracksFor(
-      chosen,
-      resolved.addonSubtitles,
-    );
-    _tracksById[id] = tracks;
+    final List<StremioSubtitle> existingAddons = reuse
+        ? (_addonSubtitlesById[id] ?? const <StremioSubtitle>[])
+        : const <StremioSubtitle>[];
+    if (!reuse) {
+      _tracksById.remove(id);
+      _trackIndexByUrlById.remove(id);
+      _metaById.remove(id);
+      _addonSubtitlesById.remove(id);
+    }
+    final StremioProgressiveSubtitleSnapshot initialSnapshot =
+        _mergeAndStoreSubtitles(
+          id,
+          chosen,
+          existingAddons,
+          preferredLanguages: preferredSubtitleLanguages,
+          done: false,
+        );
     return RemoteVideoStreamUrls(
       streamUrl: chosen.uri.toString(),
-      embeddedSubtitleTracks: <RemoteVideoEmbeddedSubtitleTrack>[
-        for (int i = 0; i < tracks.length; i++)
-          RemoteVideoEmbeddedSubtitleTrack(
-            streamIndex: i,
-            codec: tracks[i].extension,
-            language: tracks[i].language,
-            title: tracks[i].title,
-            url: tracks[i].uri.toString(),
-            fileName: tracks[i].fileName,
-            isExternalFile: true,
-          ),
-      ],
+      embeddedSubtitleTracks: initialSnapshot.tracks,
       streamIsOriginalContainer: !_isHls(chosen.uri),
     );
   }
 
-  Future<List<StremioSubtitle>> _subtitlesOrEmpty(StremioVideo video) async {
-    try {
-      return await _stremio.subtitles(item.type, video.id);
-    } on StremioException {
-      // Addon subtitles are optional: a failing subtitle addon must not stop
-      // the video from playing.
-      return const <StremioSubtitle>[];
+  /// Watches addon subtitles progressively for the currently chosen stream of
+  /// [id], sending `imdbId`, `season`, `episode`, and `extra` (`videoHash`,
+  /// `videoSize`, `filename`). Cancelling the subscription cancels the native
+  /// job immediately.
+  Stream<StremioProgressiveSubtitleSnapshot> watchProgressiveSubtitles(
+    String id, {
+    List<String>? preferredLanguages,
+  }) {
+    final StremioVideo? video = _videoForPlayerId(id);
+    final _Candidate? chosen = _chosenById[id];
+    if (video == null || chosen == null) {
+      return Stream<StremioProgressiveSubtitleSnapshot>.value(
+        const StremioProgressiveSubtitleSnapshot(
+          tracks: <RemoteVideoEmbeddedSubtitleTrack>[],
+          metaByStreamIndex: <int, StremioExternalSubtitleMeta>{},
+          done: true,
+        ),
+      );
     }
+    final List<String> prefs = preferredLanguages ?? preferredSubtitleLanguages;
+    final String? imdbId = _resolveImdbId(item, video);
+    final Map<String, Object?> extra = <String, Object?>{
+      if (chosen.stream.videoHash != null &&
+          chosen.stream.videoHash!.trim().isNotEmpty)
+        'videoHash': chosen.stream.videoHash!.trim(),
+      if (chosen.stream.videoSize != null && chosen.stream.videoSize! > 0)
+        'videoSize': chosen.stream.videoSize,
+      if (chosen.stream.filename != null &&
+          chosen.stream.filename!.trim().isNotEmpty)
+        'filename': chosen.stream.filename!.trim(),
+    };
+
+    late final StreamController<StremioProgressiveSubtitleSnapshot> controller;
+    StreamSubscription<StremioSubtitleResult>? sub;
+    controller = StreamController<StremioProgressiveSubtitleSnapshot>(
+      onListen: () {
+        try {
+          sub = _stremio
+              .watchSubtitles(
+                item.type,
+                video.id,
+                imdbId: imdbId,
+                season: video.season,
+                episode: video.episode,
+                extra: extra,
+              )
+              .listen(
+                (StremioSubtitleResult event) {
+                  if (controller.isClosed) return;
+                  final _Candidate? active = _chosenById[id];
+                  if (active == null) return;
+                  _addonSubtitlesById[id] = event.subtitles;
+                  final StremioProgressiveSubtitleSnapshot snapshot =
+                      _mergeAndStoreSubtitles(
+                        id,
+                        active,
+                        event.subtitles,
+                        preferredLanguages: prefs,
+                        done: event.done,
+                      );
+                  controller.add(snapshot);
+                  if (event.done) {
+                    unawaited(controller.close());
+                  }
+                },
+                onError: (Object _) {
+                  if (controller.isClosed) return;
+                  final _Candidate? active = _chosenById[id];
+                  if (active != null) {
+                    controller.add(
+                      _mergeAndStoreSubtitles(
+                        id,
+                        active,
+                        _addonSubtitlesById[id] ?? const <StremioSubtitle>[],
+                        preferredLanguages: prefs,
+                        done: true,
+                      ),
+                    );
+                  }
+                  unawaited(controller.close());
+                },
+                onDone: () {
+                  if (!controller.isClosed) {
+                    final _Candidate? active = _chosenById[id];
+                    if (active != null) {
+                      controller.add(
+                        _mergeAndStoreSubtitles(
+                          id,
+                          active,
+                          _addonSubtitlesById[id] ?? const <StremioSubtitle>[],
+                          preferredLanguages: prefs,
+                          done: true,
+                        ),
+                      );
+                    }
+                    unawaited(controller.close());
+                  }
+                },
+              );
+        } on Object {
+          final _Candidate? active = _chosenById[id];
+          if (active != null) {
+            controller.add(
+              _mergeAndStoreSubtitles(
+                id,
+                active,
+                _addonSubtitlesById[id] ?? const <StremioSubtitle>[],
+                preferredLanguages: prefs,
+                done: true,
+              ),
+            );
+          }
+          unawaited(controller.close());
+        }
+      },
+      onCancel: () async {
+        await sub?.cancel();
+        sub = null;
+      },
+    );
+    return controller.stream;
+  }
+
+  /// Display / selection metadata for a previously emitted external subtitle.
+  StremioExternalSubtitleMeta? subtitleMetaFor(
+    String playerId,
+    int streamIndex,
+  ) => _metaById[playerId]?[streamIndex];
+
+  /// Remembered audio language for [playerId]'s series/season, or `null`.
+  String? rememberedAudioLanguageFor(String playerId) {
+    final StremioSourceMemory? memory = sourceMemory;
+    if (memory == null) return null;
+    final StremioVideo? video = _videoForPlayerId(playerId);
+    return memory.lookupAudioLanguage(item.id, season: video?.season);
+  }
+
+  /// Records a valid user-chosen audio language for [playerId]'s series/season.
+  /// Unknown / `und` / empty values are ignored safely inside [StremioSourceMemory].
+  Future<void> recordAudioLanguageFor(String playerId, String? rawLanguage) {
+    final StremioSourceMemory? memory = sourceMemory;
+    if (memory == null) return Future<void>.value();
+    final StremioVideo? video = _videoForPlayerId(playerId);
+    return memory.recordAudioLanguage(
+      item.id,
+      rawLanguage,
+      season: video?.season,
+    );
+  }
+
+  static String? _resolveImdbId(MediaItem item, StremioVideo video) {
+    for (final String? raw in <String?>[video.imdbId, item.imdbId]) {
+      final String trimmed = (raw ?? '').trim();
+      if (trimmed.isNotEmpty) return trimmed;
+    }
+    for (final String candidate in <String>[video.id, item.id]) {
+      final Match? match = RegExp(r'^(tt\d+)\b').firstMatch(candidate.trim());
+      if (match != null) return match.group(1);
+    }
+    return null;
   }
 
   _Resolved _resolve(
@@ -506,6 +769,7 @@ class StremioVideoClient
     final List<_Candidate> cleartext = <_Candidate>[];
     final List<_Candidate> candidates = <_Candidate>[];
     String? magnet;
+    int? magnetFileIndex;
     bool externalSeen = false;
     StremioRejection? firstRejection;
     for (final StremioStream stream in streams) {
@@ -523,7 +787,10 @@ class StremioVideoClient
           );
           (uri.scheme == 'https' ? secure : cleartext).add(candidate);
         case StremioStreamKind.magnet:
-          magnet ??= classified.magnetUri;
+          if (magnet == null) {
+            magnet = classified.magnetUri;
+            magnetFileIndex = classified.fileIndex;
+          }
         case StremioStreamKind.external:
           externalSeen = true;
         case StremioStreamKind.refused:
@@ -545,6 +812,7 @@ class StremioVideoClient
         failure = AnimeSourceTorrentVideoException(
           magnetUri: magnet,
           title: _videoTitleForTorrent(video),
+          fileIndex: magnetFileIndex,
         );
       } else if (firstRejection != null) {
         failure = RemoteVideoStreamRefusedException(
@@ -669,23 +937,81 @@ class StremioVideoClient
 
   // ── subtitles ────────────────────────────────────────────────────────────
 
-  List<_SubtitleTrack> _tracksFor(
+  StremioProgressiveSubtitleSnapshot _mergeAndStoreSubtitles(
+    String playerId,
     _Candidate chosen,
-    List<StremioSubtitle> addonSubtitles,
-  ) {
-    final Set<String> seen = <String>{};
-    final List<_SubtitleTrack> tracks = <_SubtitleTrack>[];
-    for (final StremioSubtitle sub in <StremioSubtitle>[
-      ...chosen.stream.subtitles,
-      ...addonSubtitles,
-    ]) {
-      if (tracks.length >= kStremioMaxSubtitleTracks) break;
-      final StremioAssessment assessment = assessStremioSubtitleUrl(sub.url);
-      final Uri? uri = assessment.uri;
-      if (uri == null || !seen.add(uri.toString())) continue;
-      tracks.add(_SubtitleTrack.from(sub, uri, ordinal: tracks.length));
+    List<StremioSubtitle> addonSubtitles, {
+    required List<String> preferredLanguages,
+    required bool done,
+  }) {
+    final List<SelectedStremioExternalSubtitle> selected =
+        selectStremioExternalSubtitles(
+          inlineSubtitles: chosen.stream.subtitles,
+          addonSubtitles: addonSubtitles,
+          preferredLanguages: preferredLanguages,
+          maxTracks: kStremioMaxSubtitleTracks,
+        );
+    final Map<String, int> indexByUrl = _trackIndexByUrlById.putIfAbsent(
+      playerId,
+      () => <String, int>{},
+    );
+    final Map<int, _SubtitleTrack> tracksByIndex = _tracksById.putIfAbsent(
+      playerId,
+      () => <int, _SubtitleTrack>{},
+    );
+    final Map<int, StremioExternalSubtitleMeta> metaByIndex = _metaById
+        .putIfAbsent(playerId, () => <int, StremioExternalSubtitleMeta>{});
+
+    final List<RemoteVideoEmbeddedSubtitleTrack> output =
+        <RemoteVideoEmbeddedSubtitleTrack>[];
+    final Map<int, StremioExternalSubtitleMeta> snapshotMeta =
+        <int, StremioExternalSubtitleMeta>{};
+
+    for (final SelectedStremioExternalSubtitle sel in selected) {
+      final String key = sel.uri.toString();
+      final int streamIndex = indexByUrl.putIfAbsent(
+        key,
+        () => indexByUrl.length,
+      );
+      final _SubtitleTrack track = _SubtitleTrack.from(
+        sel.subtitle,
+        sel.uri,
+        ordinal: streamIndex,
+        canonicalLanguage: sel.canonicalLanguage,
+      );
+      tracksByIndex[streamIndex] = track;
+      final StremioExternalSubtitleMeta meta = StremioExternalSubtitleMeta(
+        addonLabel: sel.addonLabel,
+        addonId: sel.subtitle.addonId,
+        title: sel.subtitle.title,
+        rawLang: sel.subtitle.lang,
+        canonicalLang: sel.canonicalLanguage,
+        hearingImpaired: sel.hearingImpaired,
+        forced: sel.forced,
+        official: sel.official,
+      );
+      metaByIndex[streamIndex] = meta;
+      snapshotMeta[streamIndex] = meta;
+      output.add(
+        RemoteVideoEmbeddedSubtitleTrack(
+          streamIndex: streamIndex,
+          codec: track.extension,
+          language: sel.canonicalLanguage ?? track.language,
+          title: sel.subtitle.title ?? sel.addonLabel,
+          url: key,
+          fileName: track.fileName,
+          isExternalFile: true,
+        ),
+      );
     }
-    return tracks;
+
+    return StremioProgressiveSubtitleSnapshot(
+      tracks: List<RemoteVideoEmbeddedSubtitleTrack>.unmodifiable(output),
+      metaByStreamIndex: Map<int, StremioExternalSubtitleMeta>.unmodifiable(
+        snapshotMeta,
+      ),
+      done: done,
+    );
   }
 
   @override
@@ -696,20 +1022,21 @@ class StremioVideoClient
     int episodeIndex = 0,
     void Function(double progress)? onProgress,
   }) async {
-    final List<_SubtitleTrack> tracks =
-        _tracksById[id] ?? const <_SubtitleTrack>[];
+    final Map<int, _SubtitleTrack> tracks =
+        _tracksById[id] ?? const <int, _SubtitleTrack>{};
     final _Candidate? chosen = _chosenById[id];
     if (chosen == null) return;
     final int index = embeddedStreamIndex ?? 0;
     if (embeddedStreamIndex == null && tracks.isEmpty) return;
-    if (index < 0 || index >= tracks.length) {
+    final _SubtitleTrack? track = tracks[index];
+    if (track == null) {
       // A menu entry from a stream that is no longer current: report it rather
       // than parsing an empty file as a subtitle.
-      throw RangeError.index(index, tracks, 'subtitle track');
+      throw RangeError.index(index, tracks.values.toList(), 'subtitle track');
     }
     await fetchStremioSubtitle(
       client: _http,
-      uri: tracks[index].uri,
+      uri: track.uri,
       dest: dest,
       timeout: subtitleTimeout,
       headersFor: (Uri hop) => stremioSubtitleRequestHeaders(
@@ -911,13 +1238,15 @@ final class _SubtitleTrack {
     StremioSubtitle sub,
     Uri uri, {
     required int ordinal,
+    String? canonicalLanguage,
   }) {
     final String path = uri.path.toLowerCase();
     final int dot = path.lastIndexOf('.');
     final String ext = dot >= 0 && _extensions.contains(path.substring(dot + 1))
         ? path.substring(dot + 1)
         : 'srt';
-    final String? language = normalizeStremioSubtitleLanguage(sub.lang);
+    final String? language =
+        canonicalLanguage ?? normalizeStremioSubtitleLanguage(sub.lang);
     final String safeLang = (language ?? 'und').replaceAll(
       RegExp(r'[^A-Za-z0-9\-]'),
       '_',
@@ -925,7 +1254,7 @@ final class _SubtitleTrack {
     return _SubtitleTrack(
       uri: uri,
       language: language,
-      title: sub.lang.trim().isEmpty ? null : sub.lang.trim(),
+      title: sub.title ?? (sub.lang.trim().isEmpty ? null : sub.lang.trim()),
       extension: ext,
       fileName: 'stremio_${safeLang}_$ordinal.$ext',
     );
@@ -933,53 +1262,15 @@ final class _SubtitleTrack {
 }
 
 /// Stremio subtitle languages are ISO 639-2 codes (`eng`, `jpn`, `por`); the
-/// player's language preferences are two-letter codes. Unknown values are kept
-/// as given (lower-cased) so a preference can still match by name.
+/// player's language preferences are canonicalized codes. Unknown values
+/// return `null` when empty or `und`.
 String? normalizeStremioSubtitleLanguage(String raw) {
+  final String? canonical = normalizeSubtitleLanguageCode(raw);
+  if (canonical != null) return canonical;
   final String lang = raw.trim().toLowerCase();
-  if (lang.isEmpty) return null;
-  return _iso639Two[lang] ?? lang;
+  if (lang.isEmpty || lang == 'und' || lang == 'unknown') return null;
+  return lang;
 }
-
-const Map<String, String> _iso639Two = <String, String>{
-  'eng': 'en',
-  'jpn': 'ja',
-  'zho': 'zh',
-  'chi': 'zh',
-  'zht': 'zh',
-  'kor': 'ko',
-  'spa': 'es',
-  'por': 'pt',
-  'pob': 'pt',
-  'fra': 'fr',
-  'fre': 'fr',
-  'deu': 'de',
-  'ger': 'de',
-  'ita': 'it',
-  'rus': 'ru',
-  'ara': 'ar',
-  'tur': 'tr',
-  'vie': 'vi',
-  'tha': 'th',
-  'ind': 'id',
-  'nld': 'nl',
-  'dut': 'nl',
-  'pol': 'pl',
-  'swe': 'sv',
-  'nor': 'no',
-  'dan': 'da',
-  'fin': 'fi',
-  'heb': 'he',
-  'hin': 'hi',
-  'ukr': 'uk',
-  'ces': 'cs',
-  'cze': 'cs',
-  'ell': 'el',
-  'gre': 'el',
-  'hun': 'hu',
-  'ron': 'ro',
-  'rum': 'ro',
-};
 
 /// Streams listed by the title's metadata first (the metadata addon chose them
 /// explicitly), then the ones the stream addons returned; one entry per

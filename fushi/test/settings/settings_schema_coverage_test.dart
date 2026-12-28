@@ -1541,6 +1541,10 @@ const Map<String, String> kCoveredElsewhere = <String, String>{
   'video/Preserve pitch when speeding':
       'test/media/video/video_mpv_config_test.dart',
   'video/Channels': 'test/media/video/video_mpv_config_test.dart',
+  'video/Preferred audio languages':
+      'test/media/video/video_audio_track_selection_test.dart',
+  'video/Subtitle source priority':
+      'test/media/video/stremio/stremio_subtitle_tracks_test.dart + test/media/video/stremio/stremio_preferences_and_memory_test.dart',
   'video/Normalize downmix loudness':
       'test/media/video/video_mpv_config_test.dart',
   // 直通：下发值由 mpv 配置测试咬住；真正的码流直通要接功放 / 回音壁才能验。

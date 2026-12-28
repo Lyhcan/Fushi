@@ -95,6 +95,7 @@ Future<void> showManualDownloadTaskDialog({
   DiscoveryMediaKind? initialDiscoveryKind,
   String? initialMagnet,
   String? initialTitle,
+  int? initialFileIndex,
 }) async {
   // 互联 host 代下载（设计 §3.3）：有已配对 host 宣告 downloads 能力时，本机没配
   // 下载后端也能打开对话框，把磁链交给 host。探测失败按「没有远端」处理。
@@ -111,6 +112,7 @@ Future<void> showManualDownloadTaskDialog({
       initialDiscoveryKind: initialDiscoveryKind,
       initialMagnet: initialMagnet,
       initialTitle: initialTitle,
+      initialFileIndex: initialFileIndex,
     );
   } finally {
     if (remoteClient == null) remote.close();
@@ -125,6 +127,7 @@ Future<void> _showManualDownloadTaskDialogWith({
   required DiscoveryMediaKind? initialDiscoveryKind,
   required String? initialMagnet,
   required String? initialTitle,
+  required int? initialFileIndex,
 }) async {
   // 「下载执行设备」偏好指向的 host 优先（并作为对话框的默认落点）；没设 / 连不上
   // 时退回「第一台宣告能力的 host」——对话框里有下拉，用户看得见投给了谁。
@@ -174,6 +177,7 @@ Future<void> _showManualDownloadTaskDialogWith({
         initialDiscoveryKind: initialDiscoveryKind,
         initialMagnet: initialMagnet,
         initialTitle: initialTitle,
+        initialFileIndex: initialFileIndex,
       ),
     );
     return;
@@ -220,6 +224,7 @@ Future<void> _showManualDownloadTaskDialogWith({
       initialDiscoveryKind: initialDiscoveryKind,
       initialMagnet: torrentPath == null ? initialMagnet : null,
       initialTitle: initialTitle,
+      initialFileIndex: torrentPath == null ? initialFileIndex : null,
     ),
   );
   if (torrentPaths.isEmpty) {
@@ -252,6 +257,7 @@ class ManualDownloadTaskDialog extends StatefulWidget {
     this.initialDiscoveryKind,
     this.initialMagnet,
     this.initialTitle,
+    this.initialFileIndex,
     super.key,
   });
 
@@ -261,6 +267,9 @@ class ManualDownloadTaskDialog extends StatefulWidget {
 
   /// 预填标题（覆盖磁链 `dn` 的自动预填；用户仍可改）。
   final String? initialTitle;
+
+  /// Optional target file index for magnet links (`&so=<idx>`).
+  final int? initialFileIndex;
 
   /// 拖入 / 外部指定的种子文件：开框后立刻读取并预填，与点「选 .torrent 文件」
   /// 选中同一个文件的结果完全一致。读不到或不是合法 metainfo 给同一条
@@ -557,7 +566,12 @@ class _ManualDownloadTaskDialogState extends State<ManualDownloadTaskDialog> {
           metainfo: _metainfo,
           // 全选 = null（整颗 torrent）；否则只下勾选的文件。
           selectedFileIndexes: _metainfo == null
-              ? null
+              ? (widget.initialFileIndex != null &&
+                        widget.initialFileIndex! >= 0 &&
+                        _magnetController.text.trim() ==
+                            (widget.initialMagnet?.trim() ?? '')
+                    ? <int>{widget.initialFileIndex!}
+                    : null)
               : _fileSelection?.submission,
           discoveryKind: _discoveryKind,
           mediaKind: _mediaKind,

@@ -53,6 +53,8 @@ import 'package:fushi/src/media/video/stremio/stremio_video_client.dart';
 import 'package:fushi/src/models/app_model.dart';
 import 'package:fushi/src/models/store_compliance.dart';
 import 'package:fushi/src/pages/implementations/manual_download_task_dialog.dart';
+import 'package:fushi_engine/media/video/subtitle/subtitle_language_preference.dart'
+    show parseSubtitleLanguagePreferences;
 import 'package:fushi/src/pages/implementations/video_fushi_page.dart';
 import 'package:fushi/src/utils/adaptive/adaptive_platform.dart'
     show isGlassDesign;
@@ -1002,6 +1004,7 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
           appModel: widget.appModel,
           initialMagnet: magnet,
           initialTitle: title,
+          initialFileIndex: chosen.fileIndex,
         );
       case StremioStreamKind.external:
       case StremioStreamKind.refused:
@@ -1023,6 +1026,9 @@ class _StremioMediaDetailPageState extends State<StremioMediaDetailPage> {
       initialWatchedVideoIds: _watchedVideoIds,
       sourceMemory: widget.sourceMemory,
       autoPickEnabled: widget.autoPickEnabled,
+      preferredSubtitleLanguages: parseSubtitleLanguagePreferences(
+        widget.appModel.videoSubtitlePreferredLanguages,
+      ),
     );
     final List<RemoteVideoInfo> members = videoClient.remoteVideos;
     final int index = members.indexWhere(
