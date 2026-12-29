@@ -359,6 +359,7 @@ extension _VideoControlsPopover on _VideoFushiPageState {
   }
 
   Widget _buildVideoControlPopoverOverlay(VideoPlayerController controller) {
+    if (_inPictureInPicture) return const SizedBox.shrink();
     return Positioned.fill(
       child: ValueListenableBuilder<_VideoControlPopoverKind?>(
         valueListenable: _videoControlPopover,

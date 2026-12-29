@@ -274,6 +274,9 @@ public class MainActivity extends AudioServiceActivity {
     protected void onNewIntent(@NonNull Intent intent) {
         super.onNewIntent(intent);
         moveTaskToBackCoordinator.onNewIntent();
+        if (pictureInPictureChannelHandler != null) {
+            pictureInPictureChannelHandler.onNewIntent();
+        }
         if (!ExternalVideoChannel.offer(this, intent)) {
             OpenWithChannel.offer(this, intent);
         }
@@ -671,7 +674,27 @@ public class MainActivity extends AudioServiceActivity {
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        if (pictureInPictureChannelHandler != null) {
+            pictureInPictureChannelHandler.onStart();
+        }
+    }
+
+    @Override
+    public void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (pictureInPictureChannelHandler != null) {
+            pictureInPictureChannelHandler.onUserLeaveHint(
+                    moveTaskToBackCoordinator.hasPending());
+        }
+    }
+
+    @Override
     protected void onStop() {
+        if (pictureInPictureChannelHandler != null) {
+            pictureInPictureChannelHandler.onStop();
+        }
         super.onStop();
         moveTaskToBackCoordinator.onStop();
     }
@@ -800,6 +823,9 @@ public class MainActivity extends AudioServiceActivity {
     protected void onResume() {
         super.onResume();
         moveTaskToBackCoordinator.onResume();
+        if (pictureInPictureChannelHandler != null) {
+            pictureInPictureChannelHandler.onResume();
+        }
         // BUG-3602/3603：截屏 OCR 的宿主 Activity 被 ROM 静默丢弃、或 screenOcrFinished
         // 在主界面销毁期间没送到时，应用内悬浮球会一直藏着；回到前台时按真实状态收尾。
         FloatingBallChannel.onHostResumed();
@@ -1636,6 +1662,9 @@ public class MainActivity extends AudioServiceActivity {
                                 || ("moveTaskToBack".equals(call.method)
                                         && Boolean.TRUE.equals(call.argument("waitUntilStopped")));
                 if (waitUntilStopped) {
+                    if (pictureInPictureChannelHandler != null) {
+                        pictureInPictureChannelHandler.disableAutoEnterSync();
+                    }
                     final boolean inMultiWindow =
                             Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
                                     && isInMultiWindowMode();
@@ -1644,6 +1673,9 @@ public class MainActivity extends AudioServiceActivity {
                             () -> moveTaskToBack(true),
                             result::success);
                 } else if ("moveTaskToBack".equals(call.method)) {
+                    if (pictureInPictureChannelHandler != null) {
+                        pictureInPictureChannelHandler.disableAutoEnterSync();
+                    }
                     moveTaskToBack(true);
                     result.success(null);
                 } else {

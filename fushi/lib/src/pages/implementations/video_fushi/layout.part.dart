@@ -449,6 +449,7 @@ extension _VideoLayout on _VideoFushiPageState {
           );
         }
         final VideoControlLayout layout = _controlLayoutNotifier.value;
+        final bool inPip = _inPictureInPicture;
         final ({
           MaterialVideoControlsThemeData mobile,
           MaterialDesktopVideoControlsThemeData desktop,
@@ -631,49 +632,56 @@ extension _VideoLayout on _VideoFushiPageState {
                         ),
                         // 进度条章节刻度层（TODO-432）：叠在 seek bar 同一几何上画每章一条竖线。
                         // IgnorePointer 纯视觉、不拦 seek bar 拖动；随控制条显隐、仅有章节时画。
-                        _buildChapterMarkersOverlay(controller),
+                        if (!inPip) _buildChapterMarkersOverlay(controller),
                         // 视频最下方那条主题色细进度条（开关 + 小窗档的唯一进度
                         // 指示）。排在控制条之后 = 画在 scrim 之上；纯装饰、
                         // IgnorePointer，不抢 seek bar 的命中区。
                         _buildVideoSlimProgressBar(controller),
                         // MD3 Expressive 双击快进 / 快退涟漪（纯视觉；Apple 不发事件）。
-                        Positioned.fill(
-                          child: VideoM3eDoubleTapRipple(
-                            events: _doubleTapRipple,
+                        if (!inPip)
+                          Positioned.fill(
+                            child: VideoM3eDoubleTapRipple(
+                              events: _doubleTapRipple,
+                            ),
                           ),
-                        ),
                         // mini 档自绘 chrome：顶部拖动带 + 退出钮、居中大三键。
                         // 非 mini 档两者都返回 SizedBox.shrink()，零开销。
                         _buildMiniWindowTopChrome(),
                         _buildMiniWindowCenterControls(controller),
                         Positioned.fill(
-                          child: _hdrGraphicsWhiteLevel(
-                            controller,
-                            VideoDanmakuOverlay(
-                              // TODO-1376：送屏蔽过滤后的可见弹幕 + 当前样式（字号/透明度/速度/区域）。
-                              items: _danmakuVisibleItems,
-                              enabled: appModel.videoDanmakuEnabled,
-                              maxActive: appModel.videoDanmakuMaxActive,
-                              positionMs: () => controller.subtitleClockMs ?? 0,
-                              // 播放器时钟 ~200ms 才更新，overlay 内按帧插值需知道是否在播放
-                              // 与当前速率，才能平滑外推且暂停时冻结、倍速时同步。
-                              isPlaying: () => controller.isPlaying,
-                              speed: () => controller.speed,
-                              playbackListenable: controller,
-                              positionListenable:
-                                  controller.positionMsListenable,
-                              style: _danmakuStyle,
+                          child: Offstage(
+                            offstage: inPip,
+                            child: _hdrGraphicsWhiteLevel(
+                              controller,
+                              VideoDanmakuOverlay(
+                                // TODO-1376：送屏蔽过滤后的可见弹幕 + 当前样式（字号/透明度/速度/区域）。
+                                items: _danmakuVisibleItems,
+                                enabled: !inPip && appModel.videoDanmakuEnabled,
+                                maxActive: appModel.videoDanmakuMaxActive,
+                                positionMs: () =>
+                                    controller.subtitleClockMs ?? 0,
+                                // 播放器时钟 ~200ms 才更新，overlay 内按帧插值需知道是否在播放
+                                // 与当前速率，才能平滑外推且暂停时冻结、倍速时同步。
+                                isPlaying: () => controller.isPlaying,
+                                speed: () => controller.speed,
+                                playbackListenable: controller,
+                                positionListenable:
+                                    controller.positionMsListenable,
+                                style: _danmakuStyle,
+                              ),
                             ),
                           ),
                         ),
                         Positioned.fill(
                           // 竖屏学习版式里当前句已在画面下方大字显示（可点查词），画面
                           // 上不再叠同一句；没有文字字幕（只有图形字幕）时照常显示。
+                          // Android 系统画中画里强制隐藏字幕（保持小窗纯净只有视频）。
                           child: Offstage(
                             offstage:
-                                _portraitLayoutKind(context) !=
-                                    VideoPortraitLayoutKind.none &&
-                                controller.cues.isNotEmpty,
+                                inPip ||
+                                (_portraitLayoutKind(context) !=
+                                        VideoPortraitLayoutKind.none &&
+                                    controller.cues.isNotEmpty),
                             child: _hdrGraphicsWhiteLevel(
                               controller,
                               // video-36f：字幕样式是 notifier，滑条拖动只重建这一层。
@@ -849,42 +857,45 @@ extension _VideoLayout on _VideoFushiPageState {
                         _buildTouchGestureSurface(controller),
                         // 图形字幕的模糊 / 隐藏遮蔽（与文本字幕同一个三态开关与显形门；
                         // 非图形字幕零尺寸）。挂在 OCR 查词层之下，暂停时的可点字在上面。
-                        Positioned.fill(
-                          child: VideoGraphicSubtitleObscureLayer(
-                            controller: controller,
-                            fit: videoFitModeToBoxFit(_videoFitMode),
-                            obscure:
-                                switch (appModel.videoSubtitleObscureMode) {
-                                  VideoSubtitleObscureMode.none =>
-                                    GraphicSubtitleObscure.none,
-                                  VideoSubtitleObscureMode.blur =>
-                                    GraphicSubtitleObscure.blur,
-                                  VideoSubtitleObscureMode.hide =>
-                                    GraphicSubtitleObscure.hide,
-                                },
-                            revealOnInteraction:
-                                appModel.videoSubtitleObscureReveal,
-                            lookupPopupVisible: _hasVisiblePopup,
-                            // aJqIVUPxnd：与文本字幕同一条门（仅移动端控制条）。
-                            touchControlsVisible: _isDesktopVideoControls
-                                ? null
-                                : _videoControlsVisible,
-                            // 网络流图形轨：与逐句时间表同一份抽取输入（同一个在途任务，
-                            // 整条流只读一遍）；本地文件由遮蔽层按路径推导。
-                            regionInput:
-                                controller.activeGraphicSubtitleRemoteInput,
-                            // 控制器已到手的位图时间表（逐句时间表同一份）：互联播放
-                            // 时 client 不读整片，按位图糊只能用它从 host 下回来的整轨。
-                            regionTrack: controller.graphicSubtitleRegionTrack,
+                        if (!inPip)
+                          Positioned.fill(
+                            child: VideoGraphicSubtitleObscureLayer(
+                              controller: controller,
+                              fit: videoFitModeToBoxFit(_videoFitMode),
+                              obscure:
+                                  switch (appModel.videoSubtitleObscureMode) {
+                                    VideoSubtitleObscureMode.none =>
+                                      GraphicSubtitleObscure.none,
+                                    VideoSubtitleObscureMode.blur =>
+                                      GraphicSubtitleObscure.blur,
+                                    VideoSubtitleObscureMode.hide =>
+                                      GraphicSubtitleObscure.hide,
+                                  },
+                              revealOnInteraction:
+                                  appModel.videoSubtitleObscureReveal,
+                              lookupPopupVisible: _hasVisiblePopup,
+                              // aJqIVUPxnd：与文本字幕同一条门（仅移动端控制条）。
+                              touchControlsVisible: _isDesktopVideoControls
+                                  ? null
+                                  : _videoControlsVisible,
+                              // 网络流图形轨：与逐句时间表同一份抽取输入（同一个在途任务，
+                              // 整条流只读一遍）；本地文件由遮蔽层按路径推导。
+                              regionInput:
+                                  controller.activeGraphicSubtitleRemoteInput,
+                              // 控制器已到手的位图时间表（逐句时间表同一份）：互联播放
+                              // 时 client 不读整片，按位图糊只能用它从 host 下回来的整轨。
+                              regionTrack:
+                                  controller.graphicSubtitleRegionTrack,
+                            ),
                           ),
-                        ),
                         // 图形字幕（PGS / VobSub / DVB）没有 cue：暂停时对画面做 OCR，
                         // 识别出的字原位铺可点区域查词（非图形字幕 / 播放中零尺寸）。
-                        Positioned.fill(
-                          child: _buildGraphicSubtitleOcrOverlay(controller),
-                        ),
+                        if (!inPip)
+                          Positioned.fill(
+                            child: _buildGraphicSubtitleOcrOverlay(controller),
+                          ),
                         // 图形字幕整轨转文字的进度卡（没在跑时零尺寸）。
-                        _buildGraphicSubtitleOcrProgressOverlay(),
+                        if (!inPip) _buildGraphicSubtitleOcrProgressOverlay(),
                         // 进度条 hover 缩略图预览层（TODO-669）：桌面 hover seek bar 时在指针
                         // 上方弹缩略图 + 时间戳。纯视觉 IgnorePointer（不拦 seek bar 拖动），
                         // hover 位置经 fork onHoverPosition → [_onSeekBarHover] 取得。
@@ -892,7 +903,7 @@ extension _VideoLayout on _VideoFushiPageState {
                         // 用户正在 hover 进度条找画面，预览是此刻的焦点；排在字幕前面时
                         // 底部字幕（控制条可见时恰好抬到进度条上方）把缩略图压在下面。
                         // IgnorePointer，挪层不改任何命中。
-                        _buildThumbnailPreviewOverlay(controller),
+                        if (!inPip) _buildThumbnailPreviewOverlay(controller),
                         _buildOsdOverlay(),
                         // 在线视频后台制卡 / 看完再制卡的右上角角标（无任务时零尺寸）。
                         _buildMineQueueBadgeOverlay(),
@@ -917,7 +928,8 @@ extension _VideoLayout on _VideoFushiPageState {
                         // 浮条调轴（反馈 JsICLVdq0i）：画面顶部的紧凑调轴浮条。非模式态零尺寸。
                         _buildSubtitleDelayBar(),
                         // 字幕遮布编辑框 + 顶部横幅（非编辑态零尺寸）。
-                        ..._buildSubtitleMaskEditOverlays(controller),
+                        if (!inPip)
+                          ..._buildSubtitleMaskEditOverlays(controller),
                         _buildLevelHudOverlay(),
                         _buildVideoSideActionRail(controller),
                         // 竖屏学习版式里控件只盖视频那一条，设置 / 速度等侧栏挂到整页
@@ -926,26 +938,28 @@ extension _VideoLayout on _VideoFushiPageState {
                         if (_portraitLayoutKind(context) ==
                             VideoPortraitLayoutKind.none)
                           _buildVideoSidePanelOverlay(controller),
-                        if (_portraitLayoutKind(context) ==
-                            VideoPortraitLayoutKind.none)
+                        if (!inPip &&
+                            _portraitLayoutKind(context) ==
+                                VideoPortraitLayoutKind.none)
                           _buildTouchGestureEditorOverlay(),
                         _buildVideoControlPopoverOverlay(controller),
-                        ValueListenableBuilder<bool>(
-                          valueListenable: _videoControlEditMode,
-                          builder: (BuildContext _, bool editing, __) {
-                            if (!editing) return const SizedBox.shrink();
-                            return Positioned.fill(
-                              child: VideoControlLayoutEditOverlay(
-                                layout: layout,
-                                onLayoutChanged: _setVideoControlLayout,
-                                onClose: _hideVideoControlEditOverlay,
-                                // TODO-554：触屏保留「设置」按钮入口不可移除。
-                                isTouchControls: !_isDesktopVideoControls,
-                                customActionBindings: _customActionBindings,
-                              ),
-                            );
-                          },
-                        ),
+                        if (!inPip)
+                          ValueListenableBuilder<bool>(
+                            valueListenable: _videoControlEditMode,
+                            builder: (BuildContext _, bool editing, __) {
+                              if (!editing) return const SizedBox.shrink();
+                              return Positioned.fill(
+                                child: VideoControlLayoutEditOverlay(
+                                  layout: layout,
+                                  onLayoutChanged: _setVideoControlLayout,
+                                  onClose: _hideVideoControlEditOverlay,
+                                  // TODO-554：触屏保留「设置」按钮入口不可移除。
+                                  isTouchControls: !_isDesktopVideoControls,
+                                  customActionBindings: _customActionBindings,
+                                ),
+                              );
+                            },
+                          ),
                         // TODO-318：光标隐藏统一胜出层放 Stack 最顶（front-most），隐藏时其
                         // cursor:none 胜过下方所有 chrome 的 click cursor；桌面才挂（移动端无 OS 光标）。
                         if (_isDesktopVideoControls) _buildCursorOverlay(),
@@ -1069,6 +1083,7 @@ extension _VideoLayout on _VideoFushiPageState {
       // 遮挡 media_kit MouseRegion 触发 onExit → 收 rail → 重新 onEnter 的闪烁振荡。
       child: ListenableBuilder(
         listenable: Listenable.merge(<Listenable>[
+          _miniSurface,
           _videoControlsVisible,
           _railHovered,
           _immersiveLocked,
@@ -1082,6 +1097,9 @@ extension _VideoLayout on _VideoFushiPageState {
         builder: (BuildContext context, __) {
           final bool controlsVisible = _videoControlsVisible.value;
           final bool railHovered = _railHovered.value;
+          if (_miniWindowSurface != VideoMiniSurface.none) {
+            return const SizedBox.shrink();
+          }
           if (_videoSidePanel.value != null) {
             return const SizedBox.shrink();
           }
@@ -1383,6 +1401,12 @@ extension _VideoLayout on _VideoFushiPageState {
     return ValueListenableBuilder<VideoMiniSurface>(
       valueListenable: _miniSurface,
       builder: (BuildContext context, VideoMiniSurface surface, __) {
+        if (surface == VideoMiniSurface.pictureInPicture) {
+          // Android 系统画中画：隐藏所有推挤式侧栏与选集横轨（保留可见性状态，
+          // 还原全屏时自动恢复），避免 minPanelWidth=240 在 ~240×135 dp 小窗触发溢出。
+          _portraitVideoBottom = 0;
+          return _webMode ? _wrapWebVideoSurface(video) : video;
+        }
         // 拍板台 P9AS-fvjJh：手机 / 平板竖屏看横版视频 → 竖屏学习版式（视频贴顶、
         // 当前句 + 页签在下）。竖版视频、关了「竖屏时显示字幕列表」、小窗都走下面
         // 的普通布局（画面铺满、字幕压在画面上、右侧竖排按钮）。
@@ -1471,7 +1495,9 @@ extension _VideoLayout on _VideoFushiPageState {
   /// 效果；「完成」退出。非模式态零尺寸。布局（缩放层必须在对齐外面，否则浮条被
   /// 撑成盖住画面的大板）见 [VideoTopFloatBarLayer]。
   Widget _buildSubtitleDelayBar() {
-    if (!_subtitleDelayBarActive) return const SizedBox.shrink();
+    if (_inPictureInPicture || !_subtitleDelayBarActive) {
+      return const SizedBox.shrink();
+    }
     return VideoTopFloatBarLayer(
       scale: _videoUiScale,
       surfaceKey: const ValueKey<String>('video-subtitle-delay-bar'),
@@ -1636,7 +1662,9 @@ extension _VideoLayout on _VideoFushiPageState {
   /// 挂在 chrome 层（OSD 之后），不参与字幕 overlay 的指针面。圆角走
   /// [FushiBorderRadius] 共享 token、面色用非分档 surfaceContainer（MD3 守卫纪律）。
   Widget _buildSubtitleDragAdjustBanner() {
-    if (!_subtitleDragAdjustActive) return const SizedBox.shrink();
+    if (_inPictureInPicture || !_subtitleDragAdjustActive) {
+      return const SizedBox.shrink();
+    }
     final ColorScheme cs = _videoChromeColorScheme(context);
     final TextStyle? labelStyle = Theme.of(
       context,

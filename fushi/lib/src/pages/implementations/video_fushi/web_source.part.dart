@@ -17,6 +17,7 @@ bool videoWebBackendSupportsControlItem(
     case VideoControlItem.frameForward:
     case VideoControlItem.clipExport:
     case VideoControlItem.danmaku:
+    case VideoControlItem.pictureInPicture:
       return false;
     case VideoControlItem.audioTrack:
       return hasSiteAudioTracks;

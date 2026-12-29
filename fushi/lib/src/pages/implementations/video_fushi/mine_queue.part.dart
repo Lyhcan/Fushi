@@ -156,6 +156,7 @@ extension _VideoMineQueuePart on _VideoFushiPageState {
   /// 「循环当前句」常驻标记（Ix4j5SKUth）：右上角、与制卡队列角标同一锚点，角标在时
   /// 让到它下面一格。点它关闭循环。
   Widget _buildLoopCueBadgeOverlay(VideoPlayerController controller) {
+    if (_inPictureInPicture) return const SizedBox.shrink();
     return Positioned.fill(
       child: SafeArea(
         child: AnimatedBuilder(
@@ -195,6 +196,7 @@ extension _VideoMineQueuePart on _VideoFushiPageState {
   }
 
   Widget _buildMineQueueBadgeOverlay() {
+    if (_inPictureInPicture) return const SizedBox.shrink();
     return Positioned.fill(
       child: SafeArea(
         child: AnimatedBuilder(

@@ -1,6 +1,8 @@
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:flutter/services.dart';
@@ -201,6 +203,36 @@ SettingsDestination buildVideoDestination() {
                 settingsContext.appModel.videoSlimProgressBar,
             onChanged: (SettingsContext settingsContext, bool value) async {
               await settingsContext.appModel.setVideoSlimProgressBar(value);
+            },
+            defaultValue: false,
+          ),
+          SettingsSwitchItem(
+            id: 'video.playback.auto_enter_pip',
+            title: t.video_setting_auto_enter_pip,
+            subtitle: t.video_setting_auto_enter_pip_hint,
+            icon: FushiIcons.pictureInPicture,
+            visible: (_) => defaultTargetPlatform == TargetPlatform.android,
+            video: VideoPlacement(group: VideoGroup.playback, order: 45),
+            value: (SettingsContext settingsContext) =>
+                settingsContext.appModel.videoAutoEnterPip,
+            onChanged: (SettingsContext settingsContext, bool value) async {
+              await settingsContext.appModel.setVideoAutoEnterPip(value);
+            },
+            defaultValue: true,
+          ),
+          SettingsSwitchItem(
+            id: 'video.playback.back_enters_pip_while_playing',
+            title: t.video_setting_back_enters_pip_while_playing,
+            subtitle: t.video_setting_back_enters_pip_while_playing_hint,
+            icon: FushiIcons.pictureInPicture,
+            visible: (_) => defaultTargetPlatform == TargetPlatform.android,
+            video: VideoPlacement(group: VideoGroup.playback, order: 46),
+            value: (SettingsContext settingsContext) =>
+                settingsContext.appModel.videoBackEntersPipWhilePlaying,
+            onChanged: (SettingsContext settingsContext, bool value) async {
+              await settingsContext.appModel.setVideoBackEntersPipWhilePlaying(
+                value,
+              );
             },
             defaultValue: false,
           ),

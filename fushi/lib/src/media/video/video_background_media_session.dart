@@ -415,8 +415,100 @@ class VideoMediaSessionControls {
 abstract interface class VideoAudioFocus {
   /// 配置成「影片播放」并激活（Android 申请音频焦点）。
   Future<void> activate();
+
+  /// 释放音频焦点（退出 PiP 或页面销毁时调用）。
+  Future<void> deactivate();
+
   Stream<AudioInterruptionEvent> get interruptions;
   Stream<void> get becomingNoisy;
+}
+
+/// PiP 期间独立的音频焦点与拔耳机监听租约（不依赖 `videoBackgroundPlay` 开关）。
+///
+/// 进入 PiP 且正在播放时 [engage]，退出 PiP / 销毁时 [release]；从 PiP 点「🎧」
+/// 切到后台音频时使用 `release(deactivateFocus: false)`，让 [VideoBackgroundMediaSession]
+/// 无缝接管系统音频焦点。
+class VideoPipAudioFocusLease {
+  VideoPipAudioFocusLease({VideoAudioFocus? focus})
+    : _focus = focus ?? SystemVideoAudioFocus();
+
+  final VideoAudioFocus _focus;
+  final List<StreamSubscription<Object?>> _subs =
+      <StreamSubscription<Object?>>[];
+  VideoMediaSessionTarget? _target;
+  bool _resumeAfterInterruption = false;
+
+  bool get active => _target != null;
+
+  Future<void> engage(VideoMediaSessionTarget target) async {
+    if (identical(_target, target)) return;
+    await _cancelSubscriptions();
+    _target = target;
+    _resumeAfterInterruption = false;
+    _subs.addAll(<StreamSubscription<Object?>>[
+      _focus.interruptions.listen(_onInterruption),
+      _focus.becomingNoisy.listen((_) {
+        _resumeAfterInterruption = false;
+        if (target.isPlaying) unawaited(target.pause());
+      }),
+    ]);
+    try {
+      await _focus.activate();
+    } catch (e) {
+      debugPrint('[Fushi] PiP audio focus failed (non-fatal): $e');
+    }
+  }
+
+  /// 用户在 PiP 上亲手切换了播放态：打断结束后不再替用户自动续播。
+  void noteUserToggle() {
+    _resumeAfterInterruption = false;
+  }
+
+  Future<void> release({bool deactivateFocus = true}) async {
+    if (_target == null && !deactivateFocus) return;
+    _target = null;
+    _resumeAfterInterruption = false;
+    await _cancelSubscriptions();
+    if (!deactivateFocus) return;
+    try {
+      await _focus.deactivate();
+    } catch (e) {
+      debugPrint('[Fushi] PiP audio focus release failed (non-fatal): $e');
+    }
+  }
+
+  Future<void> _cancelSubscriptions() async {
+    if (_subs.isEmpty) return;
+    final List<StreamSubscription<Object?>> pending =
+        List<StreamSubscription<Object?>>.of(_subs);
+    _subs.clear();
+    for (final StreamSubscription<Object?> sub in pending) {
+      await sub.cancel();
+    }
+  }
+
+  void _onInterruption(AudioInterruptionEvent event) {
+    final VideoMediaSessionTarget? target = _target;
+    if (target == null) return;
+    if (event.begin) {
+      switch (event.type) {
+        case AudioInterruptionType.duck:
+          return;
+        case AudioInterruptionType.pause:
+        case AudioInterruptionType.unknown:
+          if (target.isPlaying) {
+            _resumeAfterInterruption =
+                event.type == AudioInterruptionType.pause;
+            unawaited(target.pause());
+          }
+      }
+      return;
+    }
+    if (event.type == AudioInterruptionType.pause && _resumeAfterInterruption) {
+      unawaited(target.play());
+    }
+    _resumeAfterInterruption = false;
+  }
 }
 
 /// 真实系统音频会话（audio_session 插件）。只在移动端被用到（后台继续放声音只对
@@ -442,6 +534,12 @@ class SystemVideoAudioFocus implements VideoAudioFocus {
       ),
     );
     await session.setActive(true);
+  }
+
+  @override
+  Future<void> deactivate() async {
+    final AudioSession session = await AudioSession.instance;
+    await session.setActive(false);
   }
 
   @override

@@ -114,6 +114,8 @@ int? videoControlItemBarPriority(VideoControlItem item) {
     case VideoControlItem.danmaku:
     case VideoControlItem.ocrFrame:
     case VideoControlItem.touchGestures:
+    case VideoControlItem.pictureInPicture:
+    case VideoControlItem.goToHome:
       return 35;
     case VideoControlItem.clipExport:
     case VideoControlItem.statistics:

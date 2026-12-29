@@ -11,6 +11,7 @@ import 'package:fushi/src/media/video/video_exit_flush.dart'
 import 'package:fushi/src/models/app_model.dart';
 import 'package:fushi/src/models/module_id.dart';
 import 'package:fushi/src/pages/implementations/video_fushi_page.dart';
+import 'package:fushi/src/platform/mobile/android_picture_in_picture.dart';
 import 'package:fushi/src/utils/components/fushi_icon_button.dart';
 import 'package:fushi/src/utils/components/glass/fushi_glass_controls.dart';
 import 'package:fushi/src/utils/components/glass/fushi_icon.dart';
@@ -204,6 +205,7 @@ class _ExternalVideoLaunchPageState extends State<ExternalVideoLaunchPage> {
   @override
   void initState() {
     super.initState();
+    unawaited(AndroidPictureInPicture.disarmAutoEnter());
     _mediaNavigation.register(
       this,
       _closeForExternalNavigation,
@@ -318,6 +320,7 @@ class _ExternalVideoLaunchPageState extends State<ExternalVideoLaunchPage> {
     if (_leaving || !mounted) return;
     _leaving = true;
     _resolveGeneration++;
+    unawaited(AndroidPictureInPicture.disarmAutoEnter());
     _mediaNavigation.unregister(this);
     setState(() {});
     final NavigatorState nav = Navigator.of(context);

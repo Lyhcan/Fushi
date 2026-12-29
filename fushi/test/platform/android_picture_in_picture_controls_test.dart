@@ -467,4 +467,236 @@ void main() {
       expect(AndroidPictureInPicture.isActive, isTrue, reason: '同步读得到当前值');
     });
   });
+
+  group('Auto-PiP 与三键动作（PiP-a）', () {
+    testWidgets('PiP 外武装 Auto-PiP 只发一次，tick 不重复，解除时再发一次', (
+      WidgetTester tester,
+    ) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      try {
+        final _FakePlayback playback = _FakePlayback()..playing = true;
+        bool armed = true;
+        bool hasNext = false;
+        const PictureInPictureRect rect = PictureInPictureRect(
+          left: 0,
+          top: 50,
+          right: 1080,
+          bottom: 658,
+        );
+
+        await tester.pumpWidget(
+          AndroidPictureInPicturePlaybackSync(
+            playback: playback,
+            isPlaying: () => playback.playing,
+            aspectRatio: () => playback.aspectRatio,
+            autoEnterEnabled: () => armed,
+            sourceRectHint: () => rect,
+            playPauseLabel: 'Play / pause',
+            onPlayPause: () => playback.toggles++,
+            backgroundAudioLabel: 'Audio only',
+            onBackgroundAudio: () {},
+            hasNext: () => hasNext,
+            nextLabel: 'Next',
+            onNext: () {},
+          ),
+        );
+        await tester.pump();
+        expect(updates(), hasLength(1));
+        expect(updates().single['autoEnter'], isTrue);
+        expect(updates().single['hasNext'], isFalse);
+        expect(updates().single.containsKey('nextLabel'), isFalse);
+        expect(updates().single['backgroundAudioLabel'], 'Audio only');
+        expect(updates().single['sourceRectHint'], rect.toMap());
+
+        // 进度 tick：零新增通道调用。
+        playback.tick();
+        playback.tick();
+        await tester.pump();
+        expect(updates(), hasLength(1));
+
+        // 队列新增下一集：发送一次更新带上 nextLabel。
+        hasNext = true;
+        playback.tick();
+        await tester.pump();
+        expect(updates(), hasLength(2));
+        expect(updates().last['hasNext'], isTrue);
+        expect(updates().last['nextLabel'], 'Next');
+
+        // 暂停 / 解除武装：发一次 autoEnter=false，后续 tick 零调用。
+        armed = false;
+        playback
+          ..playing = false
+          ..tick();
+        await tester.pump();
+        expect(updates(), hasLength(3));
+        expect(updates().last['autoEnter'], isFalse);
+
+        playback.tick();
+        await tester.pump();
+        expect(updates(), hasLength(3));
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
+
+    testWidgets('backgroundAudio 与 next 只派发给最后挂载的同步器', (
+      WidgetTester tester,
+    ) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      try {
+        final _FakePlayback playback = _FakePlayback();
+        int oldBg = 0;
+        int newBg = 0;
+        int oldNext = 0;
+        int newNext = 0;
+
+        await tester.pumpWidget(
+          Column(
+            children: <Widget>[
+              AndroidPictureInPicturePlaybackSync(
+                playback: playback,
+                isPlaying: () => playback.playing,
+                aspectRatio: () => playback.aspectRatio,
+                playPauseLabel: 'Play',
+                onPlayPause: () {},
+                backgroundAudioLabel: 'BG',
+                onBackgroundAudio: () => oldBg++,
+                hasNext: () => true,
+                nextLabel: 'Next',
+                onNext: () => oldNext++,
+              ),
+              AndroidPictureInPicturePlaybackSync(
+                playback: playback,
+                isPlaying: () => playback.playing,
+                aspectRatio: () => playback.aspectRatio,
+                playPauseLabel: 'Play',
+                onPlayPause: () {},
+                backgroundAudioLabel: 'BG',
+                onBackgroundAudio: () => newBg++,
+                hasNext: () => true,
+                nextLabel: 'Next',
+                onNext: () => newNext++,
+              ),
+            ],
+          ),
+        );
+        await tester.pump();
+
+        AndroidPictureInPicture.debugHandleAction('backgroundAudio');
+        AndroidPictureInPicture.debugHandleAction('next');
+        await tester.pump();
+
+        expect(oldBg, 0);
+        expect(oldNext, 0);
+        expect(newBg, 1);
+        expect(newNext, 1);
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
+
+    testWidgets(
+      'MediaQuery size change resyncs sourceRectHint post-frame; unchanged geometry dedups',
+      (WidgetTester tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        try {
+          final _FakePlayback playback = _FakePlayback()..playing = true;
+          PictureInPictureRect currentRect = const PictureInPictureRect(
+            left: 210,
+            top: 0,
+            right: 2130,
+            bottom: 1080,
+          );
+
+          Widget buildWithMedia(Size size, double dpr) {
+            return MediaQuery(
+              data: MediaQueryData(size: size, devicePixelRatio: dpr),
+              child: AndroidPictureInPicturePlaybackSync(
+                playback: playback,
+                isPlaying: () => playback.playing,
+                aspectRatio: () => playback.aspectRatio,
+                autoEnterEnabled: () => true,
+                sourceRectHint: () => currentRect,
+                playPauseLabel: 'Play / pause',
+                onPlayPause: () {},
+              ),
+            );
+          }
+
+          await tester.pumpWidget(buildWithMedia(const Size(780, 360), 3.0));
+          expect(updates(), hasLength(1));
+          expect(updates().single['sourceRectHint'], currentRect.toMap());
+
+          // Re-pumping with identical geometry must not emit another update.
+          await tester.pumpWidget(buildWithMedia(const Size(780, 360), 3.0));
+          expect(updates(), hasLength(1));
+
+          // Simulating rotation updates MediaQuery size and posts a new rect.
+          currentRect = const PictureInPictureRect(
+            left: 0,
+            top: 866,
+            right: 1080,
+            bottom: 1474,
+          );
+          await tester.pumpWidget(buildWithMedia(const Size(360, 780), 3.0));
+          expect(updates(), hasLength(2));
+          expect(updates().last['sourceRectHint'], currentRect.toMap());
+        } finally {
+          debugDefaultTargetPlatformOverride = null;
+        }
+      },
+    );
+
+    testWidgets(
+      'initState + didChangeDependencies coalesce to one post-frame read and unmount sends only disarm',
+      (WidgetTester tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        try {
+          final _FakePlayback playback = _FakePlayback()..playing = true;
+          int sourceRectCalls = 0;
+
+          await tester.pumpWidget(
+            MediaQuery(
+              data: const MediaQueryData(
+                size: Size(780, 360),
+                devicePixelRatio: 3.0,
+              ),
+              child: AndroidPictureInPicturePlaybackSync(
+                playback: playback,
+                isPlaying: () => playback.playing,
+                aspectRatio: () => playback.aspectRatio,
+                autoEnterEnabled: () => true,
+                sourceRectHint: () {
+                  sourceRectCalls++;
+                  return const PictureInPictureRect(
+                    left: 210,
+                    top: 0,
+                    right: 2130,
+                    bottom: 1080,
+                  );
+                },
+                playPauseLabel: 'Play / pause',
+                onPlayPause: () {},
+              ),
+            ),
+          );
+          expect(sourceRectCalls, 1);
+          expect(updates(), hasLength(1));
+
+          // Unmount: only the synchronous disarm update should fire; no extra
+          // post-frame sourceRectHint read should occur.
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump();
+
+          expect(tester.takeException(), isNull);
+          expect(sourceRectCalls, 1);
+          expect(updates(), hasLength(2));
+          expect(updates().last['autoEnter'], isFalse);
+          expect(updates().last.containsKey('sourceRectHint'), isFalse);
+        } finally {
+          debugDefaultTargetPlatformOverride = null;
+        }
+      },
+    );
+  });
 }

@@ -1324,8 +1324,14 @@ const Set<String> kKnownPreferenceKeys = <String>{
   'video_anime4k_prompt_shown',
   'video_asbplayer_config',
   'video_audio_preferred_languages',
+  // bool（默认 true）：Android 播放中最小化或切出 app 时自动进入系统画中画；
+  // 暂停中按常规切到后台。仅 Android 消费（device-local? 可移植布尔）。
+  'video_auto_enter_pip',
   'video_auto_play_next',
   'video_auto_scrape',
+  // bool（默认 false）：Android 播放中按返回键进入系统画中画而非关闭视频；
+  // 暂停中按常规关闭。
+  'video_back_enters_pip_while_playing',
   // bool（默认 false，拍板台 42UUu_kcwD）：手机 / 平板切出 app 或锁屏后视频的声音
   // 继续播（画面轨 `vid=no` 挂起、回前台恢复）；关着 = 进后台即暂停、回来续播
   // （BUG-2544）。桌面最小化本来就不暂停，不读这个键。

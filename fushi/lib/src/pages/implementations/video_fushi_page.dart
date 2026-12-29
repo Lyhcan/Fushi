@@ -2900,6 +2900,10 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
   /// 「竖屏时显示字幕列表」上次看到的值：偏好仓库每次通知都比一下，真变了才重建。
   bool _portraitSubtitleListPref = true;
 
+  /// 「自动进入画中画」上次看到的值：真变了才递增 [_pipSyncSignal] 立即更新原生参数。
+  bool _autoEnterPipPref = true;
+  final ValueNotifier<int> _pipSyncSignal = ValueNotifier<int>(0);
+
   /// 竖屏查词卡是否拉满到视频下沿（否则半屏）。
   bool _portraitLookupExpanded = false;
 
@@ -3447,6 +3451,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
   bool _sourceReviewPlayPending = false;
   bool _disposedDuringSourceReview = false;
   bool _exitingToCaller = false;
+  bool _exitingToHome = false;
   final ValueNotifier<bool> _blockPointerDuringCallerExit = ValueNotifier<bool>(
     false,
   );
@@ -4471,7 +4476,13 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
   /// 系统画中画进出的订阅。系统可以在 app 完全没参与的情况下把 PiP 关掉（用户点
   /// 关闭、或系统回收），所以 [_miniSurface] 的 PiP 分支**必须**由这条回程驱动，
   /// 不能只在自己调 enter 时自说自话地置位。
-  StreamSubscription<bool>? _pictureInPictureSub;
+  StreamSubscription<PictureInPictureModeChange>? _pictureInPictureSub;
+
+  /// PiP 被用户点 X 关闭时的短暂标记（防止随后的 `paused` 误触发后台音频或自动续播）。
+  bool _pipDismissed = false;
+
+  /// PiP 期间独立的音频焦点与拔耳机监听租约（不依赖 `videoBackgroundPlay`）。
+  VideoPipAudioFocusLease? _pipAudioFocusLease;
 
   /// mini 档自绘 chrome 当前是否被唤出（顶部拖动带 + 退出钮、居中大三键）。
   ///
@@ -4747,6 +4758,8 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     // 拍板台 P9AS-fvjJh：播放中在快捷设置里开关「竖屏时显示字幕列表」立即换版式。
     _portraitSubtitleListPref = appModel.videoPortraitSubtitleList;
     appModel.prefsRepo.addListener(_onPortraitPrefsChanged);
+    _autoEnterPipPref = appModel.videoAutoEnterPip;
+    appModel.prefsRepo.addListener(_onPipPrefsChanged);
     _lastSubtitleSourcePriorityPref = appModel.videoSubtitleSourcePriority;
     appModel.prefsRepo.addListener(_onSubtitlePrefsChanged);
     _liveChatShowAuthorPref = appModel.videoLiveChatShowAuthor;
@@ -4832,6 +4845,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
         // [VideoFushiPage.shouldPauseForBackground]。
         if (state == AppLifecycleState.paused) _pauseForBackground();
       case AppLifecycleState.resumed:
+        _pipDismissed = false;
         // 拍板台 42UUu_kcwD-media：后台放声音那段结束——让出系统媒体会话、字幕字数
         // 恢复计数。排在重启采样与计时门之前，回前台的时长按前台口径记。
         _leaveBackgroundAudio();
@@ -4899,8 +4913,15 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
   /// 回前台也就不会被凭空播起来。fire-and-forget：pause 失败（player 已释放）没有
   /// 需要回滚的状态，最坏是回前台多发一次无害的 play。
   void _pauseForBackground() {
+    if (_exitingToCaller || _backgroundAudioActive || _pipDismissed) return;
     final VideoPlayerController? controller = _controller;
     if (controller == null) return;
+    // 在 PiP 中收到 onStop/paused（例如用户点了 PiP 的 X 关闭键）：立即暂停，
+    // 绝不置 _pausedForBackground，也绝不启动后台音频（即使 videoBackgroundPlay 为 true）。
+    if (_miniWindowSurface == VideoMiniSurface.pictureInPicture) {
+      unawaited(controller.pause());
+      return;
+    }
     if (!VideoFushiPage.shouldPauseForBackground(
       isPlaying: controller.isPlaying,
       hasNativePlayer: controller.hasNativePlayer,
@@ -9082,6 +9103,10 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     // 音乐接手时只拆自己的监听）。
     _backgroundMediaSession?.dispose();
     _backgroundMediaSession = null;
+    if (_pipAudioFocusLease != null) {
+      unawaited(_pipAudioFocusLease!.release());
+      _pipAudioFocusLease = null;
+    }
     // 反馈 kEFPY4cuKZ：离开这部作品 = 撤掉它的作品级配置覆盖层。
     WorkProfileScope.instance.leave(this);
     _playbackRouteMark.dispose();
@@ -9125,6 +9150,8 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     }
     WidgetsBinding.instance.removeObserver(this);
     appModel.prefsRepo.removeListener(_onPortraitPrefsChanged);
+    appModel.prefsRepo.removeListener(_onPipPrefsChanged);
+    _pipSyncSignal.dispose();
     appModel.prefsRepo.removeListener(_onSubtitlePrefsChanged);
     appModel.prefsRepo.removeListener(_onLiveChatPrefsChanged);
     appModel.prefsRepo.removeListener(_onTouchGesturePrefsChanged);
@@ -9448,6 +9475,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
   // 按钮应继续可见可用（用户：「字幕列表只是侧边栏，左边的按钮应该还可以换出」）。仅真正盖在
   // 控制条之上的 overlay（[_videoSidePanel] 设置 / 音轨 / 倍速等）和编辑态才压制。
   bool get _videoSideActionRailStronglySuppressed =>
+      _miniSurface.value != VideoMiniSurface.none ||
       _videoSidePanel.value != null ||
       _videoControlEditMode.value ||
       _touchGestureEditorSession.value != null;
@@ -10610,6 +10638,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     // 正片阶段「返回」回盘菜单，不退整个会话（全屏那一级在全屏路由里先退过了）。
     if (_discSessionShowBarOnBack()) return;
     if (_discSessionReturnToMenuOnBack()) return;
+    if (_tryEnterPipOnBack()) return;
     _exitVideoPage();
   }
 
@@ -10618,6 +10647,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
   /// 路由弹掉，pop 到的才是本页）。
   void _exitVideoPage() {
     if (_exitingToCaller) return;
+    if (isMobilePlatform) unawaited(AndroidPictureInPicture.disarmAutoEnter());
     final NavigatorState nav = Navigator.of(context);
     final VideoPlayerController? controller = _controller;
     final int? remotePositionMs = controller?.positionMs;
@@ -10685,9 +10715,74 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     );
   }
 
+  /// 直接回到 Fushi 主页（控制条按钮 [VideoControlItem.goToHome]）：
+  /// 永不调用 `moveTaskToBack` / `exitExternalVideoToCaller`，确保外部调用（如
+  /// Flow Tube）时停留在 Fushi 主页。若栈底压着 EPUB / 漫画，则立即移掉视频路由
+  /// 后经 `ExternalMediaNavigation.closeActive()` 保存并退出该阅读器，再回到根路由。
+  void _goToFushiHome() {
+    if (_exitingToCaller || _exitingToHome) return;
+    _exitingToHome = true;
+    if (isMobilePlatform) {
+      unawaited(AndroidPictureInPicture.disarmAutoEnter());
+    }
+    _releasePipAudioFocus(deactivateFocus: true);
+    if (_backgroundAudioActive) {
+      _leaveBackgroundAudio();
+    }
+    final VideoPlayerController? controller = _controller;
+    final int? remotePositionMs = controller?.positionMs;
+    final RemoteVideoInfo? remoteInfo = _effectiveRemoteInfo;
+    final RemoteVideoClient? remoteClient = _effectiveRemoteClient;
+    final int remoteGeneration = _remotePlaybackGeneration;
+    _releaseRemotePlayback(
+      info: remoteInfo,
+      client: remoteClient,
+      generation: remoteGeneration,
+    );
+    unawaited(controller?.pause());
+    ExternalMediaNavigation.instance.unregister(this);
+    _releaseVideoDisplayClaim();
+    persistInBackground(
+      persist: () => _remoteTeardown.track(
+        () => _flushPositionAndReportRemotePlaybackStopped(
+          controller: controller,
+          info: remoteInfo,
+          client: remoteClient,
+          positionMs: remotePositionMs,
+          generation: remoteGeneration,
+        ),
+      ),
+      onPersistError: (Object error, StackTrace stack) => ErrorLogService
+          .instance
+          .log('VideoFushiPage.goToHomeFlushPosition', error, stack),
+    );
+    final NavigatorState nav = Navigator.of(context);
+    final ModalRoute<dynamic>? route = ModalRoute.of(context);
+    if (ExternalMediaNavigation.instance.hasActive &&
+        route != null &&
+        route.isActive) {
+      nav.removeRoute(route);
+      unawaited(
+        ExternalMediaNavigation.instance.closeActive().whenComplete(() {
+          if (nav.mounted) {
+            nav.popUntil((Route<dynamic> r) => r.isFirst);
+          }
+        }),
+      );
+      return;
+    }
+    if (nav.mounted) {
+      nav.popUntil((Route<dynamic> r) => r.isFirst);
+    }
+  }
+
   void _releaseNativeResourcesAfterCallerStop() {
     _backgroundMediaSession?.dispose();
     _backgroundMediaSession = null;
+    if (_pipAudioFocusLease != null) {
+      unawaited(_pipAudioFocusLease!.release());
+      _pipAudioFocusLease = null;
+    }
     if (_pendingController != null &&
         !identical(_pendingController, _controller)) {
       unawaited(_pendingController!.releaseNativePlayer());
@@ -10745,6 +10840,11 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     }
     while (_dismissTopForegroundLayer()) {}
     _cancelAutoAdvanceCountdown();
+    if (isMobilePlatform) unawaited(AndroidPictureInPicture.disarmAutoEnter());
+    if (_pipAudioFocusLease != null) {
+      unawaited(_pipAudioFocusLease!.release());
+      _pipAudioFocusLease = null;
+    }
     final VideoPlayerController? controller = _controller;
     try {
       await controller?.pause();
@@ -12491,6 +12591,8 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
       case VideoControlItem.danmaku:
       case VideoControlItem.ocrFrame:
       case VideoControlItem.touchGestures:
+      case VideoControlItem.pictureInPicture:
+      case VideoControlItem.goToHome:
       case VideoControlItem.statistics:
       case VideoControlItem.studyTimer:
       // 自定义「快捷键」按钮就是一个普通图标按钮：图标 / tooltip 由绑定动作决定
@@ -12689,10 +12791,13 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
       case VideoControlItem.screenshot:
       case VideoControlItem.ocrFrame:
       case VideoControlItem.touchGestures:
+      case VideoControlItem.goToHome:
       case VideoControlItem.clipExport:
       case VideoControlItem.subtitleTrack:
       case VideoControlItem.audioTrack:
         return true;
+      case VideoControlItem.pictureInPicture:
+        return _miniWindowAvailable;
       case VideoControlItem.customAction1:
       case VideoControlItem.customAction2:
       case VideoControlItem.customAction3:
@@ -12977,6 +13082,10 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
         return FushiIcons.ocr;
       case VideoControlItem.touchGestures:
         return FushiIcons.touch;
+      case VideoControlItem.pictureInPicture:
+        return FushiIcons.pictureInPicture;
+      case VideoControlItem.goToHome:
+        return FushiIcons.home;
       case VideoControlItem.statistics:
         return FushiIcons.statistics;
       // 图标按手动暂停旗换（[_studyClockManualPaused] 在 [_videoChromeToneListenable] 里）。
@@ -13088,6 +13197,10 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
         return t.video_control_ocr_frame;
       case VideoControlItem.touchGestures:
         return t.video_settings_cat_gestures;
+      case VideoControlItem.pictureInPicture:
+        return t.video_control_picture_in_picture;
+      case VideoControlItem.goToHome:
+        return t.video_control_go_to_home;
       case VideoControlItem.statistics:
         return t.video_stats_title;
       // 文案是「按下去会怎样」（同小说计时键）。
@@ -13256,6 +13369,12 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
           sourceSlot: sourceSlot,
           initialCategory: settings_dest.VideoGroup.gestures.name,
         );
+        break;
+      case VideoControlItem.pictureInPicture:
+        unawaited(_toggleVideoMiniWindow());
+        break;
+      case VideoControlItem.goToHome:
+        _goToFushiHome();
         break;
       case VideoControlItem.statistics:
         _toggleVideoStatisticsPanel(sourceSlot: sourceSlot);
@@ -13458,6 +13577,9 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
             item != VideoControlItem.ocrFrame &&
             // 触摸手势入口同理：默认不出现、不进「⋯」，用户拖上播放器才有。
             item != VideoControlItem.touchGestures &&
+            // 画中画与回到 Fushi 主页同理：默认不出现、不进「⋯」，用户拖上播放器才有。
+            item != VideoControlItem.pictureInPicture &&
+            item != VideoControlItem.goToHome &&
             item.isChipRenderable &&
             _shouldRenderControlItem(item))
           VideoBarEntry(
@@ -14107,7 +14229,10 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     if (_videoFitMode == mode) return;
     _videoFitMode = mode;
     await appModel.setVideoFitMode(mode);
-    if (mounted) setState(() {});
+    if (mounted) {
+      setState(() {});
+      _pipSyncSignal.value++;
+    }
   }
 
   /// 切 HDR / 10-bit 输出模式：落盘 + 控制器当场重判（不重建播放器）。
@@ -15130,7 +15255,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
           // 横幅自己带 SafeArea（让出状态栏与横屏刘海）；外面不能再套一层，否则
           // 横屏时刘海那一侧被外层让成横幅底色以外的空白条。
           if (_sourceReviewSession case final SourceReviewSession session
-              when session.isReview)
+              when !_inPictureInPicture && session.isReview)
             SourceReviewBanner(
               runHidden: runWithLookupPopupHidden,
               session: session,

@@ -62,7 +62,7 @@ void main() {
     // 起步值「该是什么」是纯函数 videoInitialMiniSurface 的事，行为测试在
     // test/media/video/video_controls_density_test.dart；这里只钉接线：页面确实把
     // 当前的 isActive 喂给它、把结果写进 _miniSurface，并且排在订阅之前。
-    test('BUG-4804：新页订阅 modeChanges 之前先用 isActive 播种', () {
+    test('BUG-4804：新页订阅 modeChangeEvents 之前先用 isActive 播种', () {
       final String flat = methodBody(
         miniPart,
         'void _initMiniWindowSupport()',
@@ -73,13 +73,13 @@ void main() {
           'isMobilePlatform&&AndroidPictureInPicture.isActive,';
       final int seedAt = flat.indexOf(seed);
       final int listenAt = flat.indexOf(
-        'AndroidPictureInPicture.modeChanges.listen(',
+        'AndroidPictureInPicture.modeChangeEvents.listen(',
       );
       expect(
         seedAt,
         isNonNegative,
         reason:
-            '本地换集是 pushReplacement 的新页；PiP 里自动连播到下一集时 modeChanges '
+            '本地换集是 pushReplacement 的新页；PiP 里自动连播到下一集时 modeChangeEvents '
             '不会补发当前值，不播种新页就以 none 起步、在小窗里画出整套常规 chrome',
       );
       expect(listenAt, isNonNegative);
@@ -174,20 +174,76 @@ void main() {
       // 跨语言契约：方法名 / 参数名 / 动作 wire 名两边逐字一致。
       for (final String name in <String>[
         '"update"',
+        '"exitToBackgroundAudio"',
         '"onAction"',
         '"playing"',
         '"playPauseLabel"',
+        '"backgroundAudioLabel"',
+        '"hasNext"',
+        '"nextLabel"',
+        '"autoEnter"',
+        '"sourceRectHint"',
+        '"backgroundAudio"',
         '"playPause"',
+        '"next"',
+        '"active"',
+        '"dismissed"',
       ]) {
         expect(java, contains(name), reason: '与 Dart 门面的契约名 $name');
       }
-      for (final String icon in <String>['ic_pip_play', 'ic_pip_pause']) {
+      expect(flat, contains('builder.setAutoEnterEnabled(autoEnter)'));
+      expect(flat, contains('builder.setSeamlessResizeEnabled(true)'));
+      expect(flat, contains('builder.setSourceRectHint('));
+      for (final String icon in <String>[
+        'ic_pip_play',
+        'ic_pip_pause',
+        'ic_pip_headphones',
+        'ic_pip_next',
+      ]) {
         expect(flat, contains('R.drawable.$icon'));
         expect(
           File('android/app/src/main/res/drawable/$icon.xml').existsSync(),
           isTrue,
         );
       }
+
+      final String mainActivity = maskComments(
+        File(
+          'android/app/src/main/java/app/fushi/reader/MainActivity.java',
+        ).readAsStringSync(),
+      );
+      expect(mainActivity, contains('public void onUserLeaveHint()'));
+      expect(
+        mainActivity,
+        contains('pictureInPictureChannelHandler.onUserLeaveHint('),
+      );
+      expect(
+        mainActivity,
+        contains('pictureInPictureChannelHandler.onNewIntent()'),
+      );
+      expect(
+        mainActivity,
+        contains('pictureInPictureChannelHandler.onStart()'),
+      );
+      expect(
+        mainActivity,
+        contains('pictureInPictureChannelHandler.onResume()'),
+      );
+      final int stopHandlerAt = mainActivity.indexOf(
+        'pictureInPictureChannelHandler.onStop();',
+      );
+      final int superStopAt = mainActivity.indexOf('super.onStop();');
+      expect(stopHandlerAt, isNonNegative);
+      expect(stopHandlerAt, lessThan(superStopAt));
+
+      final int disableSyncAt = mainActivity.indexOf(
+        'pictureInPictureChannelHandler.disableAutoEnterSync();',
+      );
+      final int coordinatorReqAt = mainActivity.indexOf(
+        'moveTaskToBackCoordinator.request(',
+      );
+      expect(disableSyncAt, isNonNegative);
+      expect(disableSyncAt, lessThan(coordinatorReqAt));
     });
   });
 

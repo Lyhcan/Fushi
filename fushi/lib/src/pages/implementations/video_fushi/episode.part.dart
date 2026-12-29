@@ -891,6 +891,7 @@ extension _VideoEpisode on _VideoFushiPageState {
   /// [_remoteSwitchPhase] 非 null 时渲染，纯展示套 [IgnorePointer]（控制条照常可点，
   /// 用户随时能再切别的集 / 退出）。窗口 / 全屏复用（挂在同一 controls Stack）。
   Widget _buildRemoteSwitchOverlay() {
+    if (_inPictureInPicture) return const SizedBox.shrink();
     final ColorScheme cs = _videoChromeColorScheme(context);
     return Positioned.fill(
       child: IgnorePointer(
@@ -952,6 +953,7 @@ extension _VideoEpisode on _VideoFushiPageState {
   /// 区分；非倒计时态渲染零尺寸、不拦截画面手势。窗口 / 全屏复用（挂在同一 controls
   /// Stack，与 OSD 同源）。
   Widget _buildAutoAdvanceOverlay() {
+    if (_inPictureInPicture) return const SizedBox.shrink();
     final ColorScheme cs = _videoChromeColorScheme(context);
     // 倒计时卡底部避让从进度条真实几何推导（UI 巡检 PR-4）：与章节刻度层同源的
     // [videoSeekBarTrackBand]（tickHeight 取轨道高 → band 顶缘 = 轨道上缘），卡片

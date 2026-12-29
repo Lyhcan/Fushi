@@ -41,6 +41,7 @@ extension _VideoFlickerNotice on _VideoFushiPageState {
   /// 顶部醒目提示条：中性浮层面（surfaceContainer）+ 轻阴影，警告语义只上在单色
   /// 图标上（不再整块 errorContainer）。显示态才占尺寸并可点，隐藏态零尺寸。
   Widget _buildBlackFlickerNoticeOverlay() {
+    if (_inPictureInPicture) return const SizedBox.shrink();
     final ColorScheme cs = _videoChromeColorScheme(context);
     return Positioned(
       top: 0,

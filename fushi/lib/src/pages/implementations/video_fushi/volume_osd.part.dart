@@ -377,6 +377,7 @@ extension _VideoVolumeOsd on _VideoFushiPageState {
   }
 
   Widget _buildLevelHudOverlay() {
+    if (_inPictureInPicture) return const SizedBox.shrink();
     return Positioned.fill(
       child: IgnorePointer(
         child: RepaintBoundary(
@@ -414,6 +415,7 @@ extension _VideoVolumeOsd on _VideoFushiPageState {
   /// 吃指针（撤销 / 重试 / 悬停暂停）。整层跟着顶栏显隐上下（[_followTopChrome]），
   /// 窗口与全屏复用。
   Widget _buildOsdOverlay() {
+    if (_inPictureInPicture) return const SizedBox.shrink();
     return Positioned.fill(
       child: SafeArea(
         child: _followTopChrome(
@@ -499,6 +501,7 @@ extension _VideoVolumeOsd on _VideoFushiPageState {
   /// 水平居中于指针、并整体上移一个多身位避免被手指/光标遮挡。[IgnorePointer] 纯视觉，不
   /// 拦长按拖动手势本身。**不**复用钉死左上角的 [_buildOsdOverlay]。
   Widget _buildLongPressSpeedBadgeOverlay() {
+    if (_inPictureInPicture) return const SizedBox.shrink();
     return Positioned.fill(
       child: IgnorePointer(
         child: RepaintBoundary(
@@ -529,6 +532,7 @@ extension _VideoVolumeOsd on _VideoFushiPageState {
   /// [_touchSeekPreviewDelta] (zero page rebuilds per frame). Retains the last
   /// committed delta while fading out (BUG-3354).
   Widget _buildTouchSeekPreviewOverlay(VideoPlayerController controller) {
+    if (_inPictureInPicture) return const SizedBox.shrink();
     return Positioned.fill(
       child: IgnorePointer(
         child: RepaintBoundary(

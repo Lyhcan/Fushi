@@ -57,6 +57,7 @@ class ExternalMediaNavigation {
   String? get activeVideoUid => _top?.videoUid?.call();
   String? get activeRemoteVideoId => _top?.remoteVideoId?.call();
   bool get isActiveVideoPlayer => _top?.isVideoPlayer ?? false;
+  bool get hasActive => _stack.isNotEmpty;
 
   @visibleForTesting
   int get stackDepth => _stack.length;

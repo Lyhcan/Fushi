@@ -190,34 +190,46 @@ extension _VideoSidePanel on _VideoFushiPageState {
           // Phase G3: while the live visual gesture editor is open, keep the
           // side panel state mounted (so draft gesture dialogs & awaiters stay
           // alive) while hiding it visually and from hit-testing.
-          return ValueListenableBuilder<_VideoTouchEditorSession?>(
-            valueListenable: _touchGestureEditorSession,
+          return ValueListenableBuilder<VideoMiniSurface>(
+            valueListenable: _miniSurface,
             builder:
-                (
-                  BuildContext context,
-                  _VideoTouchEditorSession? editorSession,
-                  Widget? _,
-                ) {
-                  final bool hiddenForEditor = editorSession != null;
-                  final Widget panelContent = PanelFocusScope(
-                    visible: !hiddenForEditor,
-                    restoreFocus: () => _focusOwnership.reclaim(
-                      FocusReclaimCause.overlayClosed,
-                    ),
-                    child: _buildVideoSidePanelContent(panelState, controller),
-                  );
-                  return Offstage(
-                    offstage: hiddenForEditor,
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: <Widget>[
-                        GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTap: _hideVideoSidePanel,
-                        ),
-                        panelContent,
-                      ],
-                    ),
+                (BuildContext context, VideoMiniSurface surface, Widget? _) {
+                  final bool hiddenForPip =
+                      surface == VideoMiniSurface.pictureInPicture;
+                  return ValueListenableBuilder<_VideoTouchEditorSession?>(
+                    valueListenable: _touchGestureEditorSession,
+                    builder:
+                        (
+                          BuildContext context,
+                          _VideoTouchEditorSession? editorSession,
+                          Widget? _,
+                        ) {
+                          final bool hidden =
+                              editorSession != null || hiddenForPip;
+                          final Widget panelContent = PanelFocusScope(
+                            visible: !hidden,
+                            restoreFocus: () => _focusOwnership.reclaim(
+                              FocusReclaimCause.overlayClosed,
+                            ),
+                            child: _buildVideoSidePanelContent(
+                              panelState,
+                              controller,
+                            ),
+                          );
+                          return Offstage(
+                            offstage: hidden,
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: <Widget>[
+                                GestureDetector(
+                                  behavior: HitTestBehavior.opaque,
+                                  onTap: _hideVideoSidePanel,
+                                ),
+                                panelContent,
+                              ],
+                            ),
+                          );
+                        },
                   );
                 },
           );

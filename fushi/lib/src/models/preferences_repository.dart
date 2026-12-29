@@ -3642,6 +3642,25 @@ class PreferencesRepository extends ChangeNotifier
     notifyListeners();
   }
 
+  /// Android 播放中最小化 / 切出 app 时自动进入系统画中画（默认开）。
+  bool get videoAutoEnterPip =>
+      getPref('video_auto_enter_pip', defaultValue: true) as bool;
+
+  Future<void> setVideoAutoEnterPip(bool value) async {
+    await setPref('video_auto_enter_pip', value);
+    notifyListeners();
+  }
+
+  /// Android 播放中按返回键进入系统画中画而非关闭视频（默认关）。
+  bool get videoBackEntersPipWhilePlaying =>
+      getPref('video_back_enters_pip_while_playing', defaultValue: false)
+          as bool;
+
+  Future<void> setVideoBackEntersPipWhilePlaying(bool value) async {
+    await setPref('video_back_enters_pip_while_playing', value);
+    notifyListeners();
+  }
+
   /// 记住每部作品上次手动转到的方向（默认关）。
   bool get videoRememberOrientation =>
       getPref('video_remember_orientation', defaultValue: false) as bool;

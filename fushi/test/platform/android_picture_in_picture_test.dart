@@ -10,6 +10,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fushi/src/platform/mobile/android_picture_in_picture.dart';
 import 'package:fushi/src/utils/misc/channel_constants.dart';
@@ -206,6 +207,323 @@ void main() {
 
       expect(a, <bool>[true]);
       expect(b, <bool>[true]);
+    });
+
+    test(
+      'onChanged Map 负载驱动 modeChanges 与 modeChangeEvents（含 dismissed / backgroundAudio）',
+      () async {
+        final List<bool> boolEvents = <bool>[];
+        final List<PictureInPictureModeChange> detailedEvents =
+            <PictureInPictureModeChange>[];
+        final StreamSubscription<bool> subBool = AndroidPictureInPicture
+            .modeChanges
+            .listen(boolEvents.add);
+        final StreamSubscription<PictureInPictureModeChange> subDetailed =
+            AndroidPictureInPicture.modeChangeEvents.listen(detailedEvents.add);
+        addTearDown(subBool.cancel);
+        addTearDown(subDetailed.cancel);
+
+        Future<void> sendChanged(Object payload) async {
+          final ByteData message = const StandardMethodCodec().encodeMethodCall(
+            MethodCall('onChanged', payload),
+          );
+          await TestDefaultBinaryMessengerBinding
+              .instance
+              .defaultBinaryMessenger
+              .handlePlatformMessage(
+                FushiChannels.pictureInPicture.name,
+                message,
+                (ByteData? _) {},
+              );
+        }
+
+        await sendChanged(<String, Object>{
+          'active': true,
+          'dismissed': false,
+          'backgroundAudio': false,
+        });
+        await sendChanged(<String, Object>{
+          'active': false,
+          'dismissed': true,
+          'backgroundAudio': false,
+        });
+        await sendChanged(true);
+        await sendChanged(<String, Object>{
+          'active': false,
+          'dismissed': false,
+          'backgroundAudio': true,
+        });
+        await pumpEventQueue();
+
+        expect(boolEvents, <bool>[true, false, true, false]);
+        expect(detailedEvents, <PictureInPictureModeChange>[
+          const PictureInPictureModeChange(active: true),
+          const PictureInPictureModeChange(active: false, dismissed: true),
+          const PictureInPictureModeChange(active: true),
+          const PictureInPictureModeChange(
+            active: false,
+            backgroundAudio: true,
+          ),
+        ]);
+      },
+    );
+  });
+
+  group('AndroidPictureInPicture Auto-PiP & backgroundAudio', () {
+    late List<MethodCall> calls;
+
+    setUp(() {
+      calls = <MethodCall>[];
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      AndroidPictureInPicture.resetForTesting();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(FushiChannels.pictureInPicture, (
+            MethodCall call,
+          ) async {
+            calls.add(call);
+            if (call.method == 'isSupported' ||
+                call.method == 'enter' ||
+                call.method == 'exitToBackgroundAudio') {
+              return true;
+            }
+            return null;
+          });
+    });
+
+    tearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(FushiChannels.pictureInPicture, null);
+      AndroidPictureInPicture.resetForTesting();
+      debugDefaultTargetPlatformOverride = null;
+    });
+
+    test('enter 透传 autoEnter 与合法 sourceRectHint', () async {
+      await AndroidPictureInPicture.enter(
+        aspectRatio: 16 / 9,
+        autoEnter: true,
+        sourceRectHint: const PictureInPictureRect(
+          left: 0,
+          top: 100,
+          right: 1080,
+          bottom: 708,
+        ),
+      );
+      final Map<Object?, Object?> args =
+          calls.firstWhere((MethodCall c) => c.method == 'enter').arguments
+              as Map<Object?, Object?>;
+      expect(args['autoEnter'], isTrue);
+      expect(args['sourceRectHint'], <String, int>{
+        'left': 0,
+        'top': 100,
+        'right': 1080,
+        'bottom': 708,
+      });
+    });
+
+    test('disarmAutoEnter 与 exitToBackgroundAudio 调用契约', () async {
+      expect(await AndroidPictureInPicture.disarmAutoEnter(), isFalse);
+      expect(calls, isEmpty, reason: '未武装且不在 PiP 时不发调用');
+
+      expect(
+        await AndroidPictureInPicture.update(
+          aspectRatio: 16 / 9,
+          controls: const PictureInPictureControls(
+            playing: true,
+            playPauseLabel: 'Play',
+          ),
+          autoEnter: true,
+        ),
+        isTrue,
+      );
+      expect(await AndroidPictureInPicture.disarmAutoEnter(), isTrue);
+      final Map<Object?, Object?> disarmArgs =
+          calls.lastWhere((MethodCall c) => c.method == 'update').arguments
+              as Map<Object?, Object?>;
+      expect(disarmArgs['autoEnter'], isFalse);
+
+      expect(await AndroidPictureInPicture.exitToBackgroundAudio(), isTrue);
+      expect(
+        calls.any((MethodCall c) => c.method == 'exitToBackgroundAudio'),
+        isTrue,
+      );
+    });
+  });
+
+  group('computePictureInPictureSourceRectHint', () {
+    test(
+      '19.5:9 landscape + 16:9 video strips black bars across contain/cover/fill',
+      () {
+        for (final BoxFit fit in const <BoxFit>[
+          BoxFit.contain,
+          BoxFit.cover,
+          BoxFit.fill,
+        ]) {
+          final PictureInPictureRect? rect =
+              computePictureInPictureSourceRectHint(
+                containerOrigin: Offset.zero,
+                containerSize: const Size(780, 360),
+                devicePixelRatio: 3.0,
+                aspectRatio: 16 / 9,
+                fit: fit,
+              );
+          expect(rect, isNotNull, reason: 'fit=$fit');
+          expect(
+            rect,
+            const PictureInPictureRect(
+              left: 210,
+              top: 0,
+              right: 2130,
+              bottom: 1080,
+            ),
+            reason: 'fit=$fit',
+          );
+          final double width = (rect!.right - rect.left).toDouble();
+          final double height = (rect.bottom - rect.top).toDouble();
+          expect(width / height, closeTo(16 / 9, 0.002), reason: 'fit=$fit');
+        }
+      },
+    );
+
+    test('19.5:9 landscape + 4:3 video matches 4:3 centered rect', () {
+      for (final BoxFit fit in const <BoxFit>[
+        BoxFit.contain,
+        BoxFit.cover,
+        BoxFit.fill,
+      ]) {
+        final PictureInPictureRect? rect =
+            computePictureInPictureSourceRectHint(
+              containerOrigin: Offset.zero,
+              containerSize: const Size(780, 360),
+              devicePixelRatio: 3.0,
+              aspectRatio: 4 / 3,
+              fit: fit,
+            );
+        expect(
+          rect,
+          const PictureInPictureRect(
+            left: 450,
+            top: 0,
+            right: 1890,
+            bottom: 1080,
+          ),
+          reason: 'fit=$fit',
+        );
+        final double width = (rect!.right - rect.left).toDouble();
+        final double height = (rect.bottom - rect.top).toDouble();
+        expect(width / height, closeTo(4 / 3, 0.002), reason: 'fit=$fit');
+      }
+    });
+
+    test(
+      '9:19.5 portrait + 16:9 video centers vertically with matched ratio',
+      () {
+        final PictureInPictureRect? rect =
+            computePictureInPictureSourceRectHint(
+              containerOrigin: Offset.zero,
+              containerSize: const Size(360, 780),
+              devicePixelRatio: 3.0,
+              aspectRatio: 16 / 9,
+            );
+        expect(
+          rect,
+          const PictureInPictureRect(
+            left: 0,
+            top: 866,
+            right: 1080,
+            bottom: 1474,
+          ),
+        );
+        final double width = (rect!.right - rect.left).toDouble();
+        final double height = (rect.bottom - rect.top).toDouble();
+        expect(width / height, closeTo(16 / 9, 0.002));
+      },
+    );
+
+    test('non-zero containerOrigin offsets physical coordinates', () {
+      final PictureInPictureRect? rect = computePictureInPictureSourceRectHint(
+        containerOrigin: const Offset(0, 40),
+        containerSize: const Size(360, 202.5),
+        devicePixelRatio: 3.0,
+        aspectRatio: 16 / 9,
+      );
+      expect(
+        rect,
+        const PictureInPictureRect(left: 0, top: 120, right: 1080, bottom: 728),
+      );
+    });
+
+    test('extreme and invalid aspect ratios match clamped PiP ratio', () {
+      for (final double raw in const <double>[
+        3.0,
+        0.2,
+        0.0,
+        -1.0,
+        double.nan,
+      ]) {
+        final PictureInPictureRect? rect =
+            computePictureInPictureSourceRectHint(
+              containerOrigin: Offset.zero,
+              containerSize: const Size(1000, 1000),
+              devicePixelRatio: 1.0,
+              aspectRatio: raw,
+            );
+        expect(rect, isNotNull, reason: 'raw=$raw');
+        final double width = (rect!.right - rect.left).toDouble();
+        final double height = (rect.bottom - rect.top).toDouble();
+        expect(
+          width / height,
+          closeTo(clampPictureInPictureAspectRatio(raw), 0.005),
+          reason: 'raw=$raw',
+        );
+      }
+    });
+
+    test('invalid container geometry or dpr returns null', () {
+      expect(
+        computePictureInPictureSourceRectHint(
+          containerOrigin: Offset.zero,
+          containerSize: Size.zero,
+          devicePixelRatio: 3.0,
+          aspectRatio: 16 / 9,
+        ),
+        isNull,
+      );
+      expect(
+        computePictureInPictureSourceRectHint(
+          containerOrigin: const Offset(double.nan, 0),
+          containerSize: const Size(780, 360),
+          devicePixelRatio: 3.0,
+          aspectRatio: 16 / 9,
+        ),
+        isNull,
+      );
+      expect(
+        computePictureInPictureSourceRectHint(
+          containerOrigin: Offset.zero,
+          containerSize: const Size(780, -360),
+          devicePixelRatio: 3.0,
+          aspectRatio: 16 / 9,
+        ),
+        isNull,
+      );
+      expect(
+        computePictureInPictureSourceRectHint(
+          containerOrigin: Offset.zero,
+          containerSize: const Size(780, 360),
+          devicePixelRatio: 0,
+          aspectRatio: 16 / 9,
+        ),
+        isNull,
+      );
+      expect(
+        computePictureInPictureSourceRectHint(
+          containerOrigin: Offset.zero,
+          containerSize: const Size(double.infinity, 360),
+          devicePixelRatio: 3.0,
+          aspectRatio: 16 / 9,
+        ),
+        isNull,
+      );
     });
   });
 }

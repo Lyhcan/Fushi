@@ -8071,6 +8071,19 @@ class AppModel
   Future<void> setVideoBackgroundPlay(bool value) =>
       prefsRepo.setVideoBackgroundPlay(value);
 
+  /// Android 播放中最小化 / 切出 app 时自动进入系统画中画，默认开。
+  bool get videoAutoEnterPip => prefsRepo.videoAutoEnterPip;
+
+  Future<void> setVideoAutoEnterPip(bool value) =>
+      prefsRepo.setVideoAutoEnterPip(value);
+
+  /// Android 播放中按返回键进入系统画中画而非关闭视频，默认关。
+  bool get videoBackEntersPipWhilePlaying =>
+      prefsRepo.videoBackEntersPipWhilePlaying;
+
+  Future<void> setVideoBackEntersPipWhilePlaying(bool value) =>
+      prefsRepo.setVideoBackEntersPipWhilePlaying(value);
+
   /// 记住每部作品上次手动转到的方向，默认关。
   bool get videoRememberOrientation => prefsRepo.videoRememberOrientation;
 

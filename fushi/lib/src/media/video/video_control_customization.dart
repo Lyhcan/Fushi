@@ -197,6 +197,12 @@ enum VideoControlItem implements ControlItemSpec<VideoControlSlot> {
   // 触摸手势快捷入口：打开播放设置面板并直接定位到「手势」页签。**默认不在播放器
   // 上**，也不进「⋯」——同弹幕 / OCR，用户在控件布局编辑器里拖进槽位才出现。
   touchGestures('touchGestures'),
+  // 画中画（Android 系统 PiP / 桌面无边框小窗）：默认不在播放器上，也不进「⋯」，
+  // 用户在控件布局编辑器里拖进槽位才出现。
+  pictureInPicture('pictureInPicture'),
+  // 直接回到 Fushi 主页（外部调用如 Flow Tube 时不切回来源 app）：默认不在播放器
+  // 上，也不进「⋯」，用户在控件布局编辑器里拖进槽位才出现。
+  goToHome('goToHome'),
   // 观看统计侧栏 / 手动停续学习计时（2026-11-07，对齐小说 ReaderControlItem.statistics /
   // studyTimer）。低频：默认移出播放器、进右上「⋯」（同片段导出），布局编辑器里可拖回。
   statistics('statistics'),
@@ -491,6 +497,8 @@ class VideoControlLayout {
       VideoControlItem.ocrFrame: VideoControlSlot.hidden,
       // 触摸手势入口：同弹幕 / OCR，默认不在播放器上，用户自行加。
       VideoControlItem.touchGestures: VideoControlSlot.hidden,
+      VideoControlItem.pictureInPicture: VideoControlSlot.hidden,
+      VideoControlItem.goToHome: VideoControlSlot.hidden,
       // 长步进：默认不在播放器上（进「⋯」），用户自行加。
       VideoControlItem.longSeekBackward: VideoControlSlot.hidden,
       VideoControlItem.longSeekForward: VideoControlSlot.hidden,
@@ -607,6 +615,8 @@ class VideoControlLayout {
           VideoControlItem.ocrFrame: VideoControlSlot.hidden,
           // 触摸手势入口：同弹幕 / OCR（默认移出、不进「⋯」）。
           VideoControlItem.touchGestures: VideoControlSlot.hidden,
+          VideoControlItem.pictureInPicture: VideoControlSlot.hidden,
+          VideoControlItem.goToHome: VideoControlSlot.hidden,
           // 长步进：默认移出播放器、进右下「⋯」（同短步进）。
           VideoControlItem.longSeekBackward: VideoControlSlot.hidden,
           VideoControlItem.longSeekForward: VideoControlSlot.hidden,
@@ -854,6 +864,8 @@ class VideoControlLayout {
         VideoControlItem.danmaku: VideoControlSlot.hidden,
         VideoControlItem.ocrFrame: VideoControlSlot.hidden,
         VideoControlItem.touchGestures: VideoControlSlot.hidden,
+        VideoControlItem.pictureInPicture: VideoControlSlot.hidden,
+        VideoControlItem.goToHome: VideoControlSlot.hidden,
         // 新增的长步进：老布局同样落 removed（只进「⋯」），不挤已定制的栏。
         VideoControlItem.longSeekBackward: VideoControlSlot.hidden,
         VideoControlItem.longSeekForward: VideoControlSlot.hidden,

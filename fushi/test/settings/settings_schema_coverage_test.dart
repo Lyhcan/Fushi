@@ -1956,6 +1956,12 @@ const Map<String, String> kCoveredElsewhere = <String, String>{
   'video/YouTube quality':
       'test/media/video/youtube_playback_stream_pick_test.dart + '
       'test/media/video/youtube_fast_load_guard_test.dart',
+  'video/Auto-enter Picture-in-Picture':
+      'test/pages/video_pip_b_controls_and_prefs_test.dart + '
+      'test/platform/android_picture_in_picture_controls_test.dart',
+  'video/Back enters PiP while playing':
+      'test/pages/video_pip_b_controls_and_prefs_test.dart + '
+      'test/platform/android_picture_in_picture_test.dart',
   // galgame 查词触发方式：偏好钳位/往返 + AppModel→controller 下发 + MethodChannel
   // 载荷 lookupTrigger + runner 侧读取，全在同一份偏好行为用例里。
   'game/Lookup trigger':

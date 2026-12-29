@@ -49,7 +49,9 @@ extension _VideoRemoteDiscBuffering on _VideoFushiPageState {
   }
 
   Widget _buildRemoteDiscBufferingNoticeOverlay() {
-    if (widget.remoteDisc == null) return const SizedBox.shrink();
+    if (_inPictureInPicture || widget.remoteDisc == null) {
+      return const SizedBox.shrink();
+    }
     final ColorScheme cs = _videoChromeColorScheme(context);
     final bool canDownload = widget.remoteDisc?.downloadToDevice != null;
     return Positioned(

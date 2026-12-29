@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:drift/native.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fushi/i18n/strings.g.dart';
 import 'package:fushi/src/anki/source_review_navigation.dart';
@@ -12,6 +14,8 @@ import 'package:fushi/src/media/video/video_exit_flush.dart';
 import 'package:fushi/src/media/video/video_player_controller.dart';
 import 'package:fushi/src/models/app_model.dart';
 import 'package:fushi/src/models/preferences_repository.dart';
+import 'package:fushi/src/platform/mobile/android_picture_in_picture.dart';
+import 'package:fushi/src/utils/misc/channel_constants.dart';
 import 'package:fushi_core/fushi_core.dart';
 import 'package:fushi_engine/media/video/youtube_source_resolver.dart'
     show YoutubeClientFailure, YoutubeManifestException;
@@ -336,6 +340,98 @@ void main() {
         expect(find.text('EPUB'), findsOneWidget);
       },
     );
+
+    testWidgets('ExternalVideoLaunchPage disarms Auto-PiP on entry and exit', (
+      WidgetTester tester,
+    ) async {
+      final List<MethodCall> pipCalls = <MethodCall>[];
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      try {
+        AndroidPictureInPicture.resetForTesting();
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(FushiChannels.pictureInPicture, (
+              MethodCall call,
+            ) async {
+              pipCalls.add(call);
+              if (call.method == 'isSupported') return true;
+              return null;
+            });
+
+        // Simulate an already-armed Auto-PiP from a previous video.
+        await AndroidPictureInPicture.update(
+          aspectRatio: 16 / 9,
+          controls: const PictureInPictureControls(
+            playing: true,
+            playPauseLabel: 'Play',
+          ),
+          autoEnter: true,
+        );
+        pipCalls.clear();
+
+        await tester.runAsync(() => store.ensureLoaded());
+        final ExternalMediaNavigation media =
+            ExternalMediaNavigation.forTesting();
+        final ExternalVideoRequest req = ExternalVideoRequest(
+          id: 'url:disarm_pip',
+          kind: ExternalVideoKind.directStream,
+          origin: ExternalVideoOrigin.androidView,
+          canonicalUrl: 'https://cdn.example.com/clip.mp4',
+          playbackUrl: 'https://cdn.example.com/clip.mp4',
+          title: 'Clip',
+          isTemporaryStream: true,
+          returnToCallerOnExit: true,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Builder(
+                builder: (BuildContext context) =>
+                    const Text('EPUB Underneath'),
+              ),
+            ),
+          ),
+        );
+        final NavigatorState nav = Navigator.of(
+          tester.element(find.text('EPUB Underneath')),
+        );
+        unawaited(
+          nav.push<void>(
+            buildExternalVideoPageRoute(
+              request: req,
+              appModel: appModel,
+              historyStore: store,
+              temporaryStreamProbe: (_, __) async => 410,
+              navigation: media,
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pumpAndSettle();
+
+        final List<MethodCall> updates = pipCalls
+            .where((MethodCall c) => c.method == 'update')
+            .toList();
+        expect(updates, isNotEmpty);
+        expect(
+          (updates.first.arguments as Map<Object?, Object?>)['autoEnter'],
+          isFalse,
+        );
+        expect(find.text(t.external_video_expired_message), findsOneWidget);
+        expect(
+          find.text('EPUB Underneath', skipOffstage: false),
+          findsOneWidget,
+        );
+      } finally {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(FushiChannels.pictureInPicture, null);
+        AndroidPictureInPicture.resetForTesting();
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
   });
 
   group('VideoPlayerController.releaseNativePlayer idempotency', () {

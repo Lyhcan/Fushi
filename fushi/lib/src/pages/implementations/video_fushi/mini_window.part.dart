@@ -22,6 +22,10 @@ extension _VideoMiniWindow on _VideoFushiPageState {
   /// 是否已经在小窗里（桌面小窗或系统画中画）。
   bool get _inMiniWindow => _miniWindowSurface != VideoMiniSurface.none;
 
+  /// 是否正在 Android 系统画中画窗口里。
+  bool get _inPictureInPicture =>
+      _miniWindowSurface == VideoMiniSurface.pictureInPicture;
+
   /// 本机有没有小窗可用：桌面恒有（主窗自己变形）；移动端取决于系统画中画，
   /// 只有 Android 有、且要 API 26+（见 [AndroidPictureInPicture.isSupported]）。
   bool get _miniWindowAvailable =>
@@ -47,7 +51,112 @@ extension _VideoMiniWindow on _VideoFushiPageState {
     return width / height;
   }
 
-  /// 起播 / 换集后问一次系统画中画可用性，并挂上进出回程。
+  /// 跟随 `video_auto_enter_pip` 偏好（默认开）。
+  bool get _autoEnterPipEnabled => appModel.videoAutoEnterPip;
+
+  /// 跟随 `video_back_enters_pip_while_playing` 偏好（默认关）。
+  bool get _backEntersPipWhilePlaying =>
+      appModel.videoBackEntersPipWhilePlaying;
+
+  /// 偏好仓库通知：仅在 `video_auto_enter_pip` 翻转时立即推一次 PiP 参数更新。
+  void _onPipPrefsChanged() {
+    if (!mounted) return;
+    final bool next = appModel.videoAutoEnterPip;
+    if (next == _autoEnterPipPref) return;
+    _autoEnterPipPref = next;
+    _pipSyncSignal.value++;
+  }
+
+  /// 是否满足武装 Auto-PiP 的全部前提（正在播放、非网页/加载/错误/原盘菜单、未在退出）。
+  bool _shouldArmAutoEnterPip(VideoPlayerController controller) =>
+      isMobilePlatform &&
+      _autoEnterPipEnabled &&
+      _pictureInPictureSupported &&
+      !_webMode &&
+      !_exitingToCaller &&
+      !_pipDismissed &&
+      !_backgroundAudioActive &&
+      controller.isPlaying &&
+      controller.hasFirstFrame &&
+      !_discLearningBlocked &&
+      _remoteSwitchPhase.value == null;
+
+  /// 队列中的下一集索引（单集 / 顺序末集返回 null，原生侧据此省略 `next` 键）。
+  int? _nextEpisodeIndexForPip() {
+    if (!_isPlaylist) return null;
+    if (appModel.videoPlaylistOrder == VideoPlaylistOrder.sequential) {
+      return _currentEpisode < _episodes.length - 1
+          ? _currentEpisode + 1
+          : null;
+    }
+    return _autoAdvanceTargetEpisode();
+  }
+
+  /// 计算视频画面的物理像素区域，供 Android 12+ `setSourceRectHint`。
+  PictureInPictureRect? _videoSourceRectHint() {
+    final BuildContext? surfaceContext = _videoSurfaceKey.currentContext;
+    if (surfaceContext == null) return null;
+    final RenderObject? renderObject = surfaceContext.findRenderObject();
+    if (renderObject is! RenderBox || !renderObject.hasSize) return null;
+    return computePictureInPictureSourceRectHint(
+      containerOrigin: renderObject.localToGlobal(Offset.zero),
+      containerSize: renderObject.size,
+      devicePixelRatio: MediaQuery.devicePixelRatioOf(surfaceContext),
+      aspectRatio: _miniWindowAspectRatio(),
+      fit: videoFitModeToBoxFit(_videoFitMode),
+    );
+  }
+
+  /// 同步返回键是否应进入 PiP（供 `_handleBackOrExit` 无 `await` 调用）。
+  bool _tryEnterPipOnBack() {
+    if (!isMobilePlatform ||
+        !_backEntersPipWhilePlaying ||
+        !_miniWindowAvailable ||
+        _inMiniWindow ||
+        !(_controller?.isPlaying ?? false)) {
+      return false;
+    }
+    unawaited(_enterVideoMiniWindow());
+    return true;
+  }
+
+  /// PiP 内播放时申请独立音频焦点与拔耳机监听（不依赖 `videoBackgroundPlay`）。
+  void _syncPipAudioFocus() {
+    if (!isMobilePlatform ||
+        _miniWindowSurface != VideoMiniSurface.pictureInPicture ||
+        _backgroundAudioActive) {
+      return;
+    }
+    final VideoPlayerController? controller = _controller;
+    if (controller == null || !controller.isPlaying) return;
+    final VideoPipAudioFocusLease lease = _pipAudioFocusLease ??=
+        VideoPipAudioFocusLease();
+    unawaited(lease.engage(_backgroundMediaTargetFor(controller)));
+  }
+
+  void _releasePipAudioFocus({bool deactivateFocus = true}) {
+    final VideoPipAudioFocusLease? lease = _pipAudioFocusLease;
+    if (lease == null) return;
+    _pipAudioFocusLease = null;
+    unawaited(lease.release(deactivateFocus: deactivateFocus));
+  }
+
+  /// 点 PiP「🎧」键：移交音频焦点、挂起视频轨、启动后台音频会话，再退回后台。
+  /// 若 `moveTaskToBack` 失败则立刻回滚，避免停在黑屏状态。
+  void _enterBackgroundAudioFromPip(VideoPlayerController controller) {
+    _releasePipAudioFocus(deactivateFocus: false);
+    unawaited(controller.suspendVideoForBackground());
+    _enterBackgroundAudio(controller);
+    unawaited(
+      AndroidPictureInPicture.exitToBackgroundAudio().then((bool moved) {
+        if (moved || !mounted) return;
+        _leaveBackgroundAudio();
+        unawaited(_controller?.resumeVideoAfterBackground());
+      }),
+    );
+  }
+
+  /// 起步表面播种 + 订阅原生 PiP 事件。
   ///
   /// 放在 [State.initState] 而不是起播路径上：入口按钮的显隐要在首帧就定下来，
   /// 否则按钮会在用户眼皮底下冒出来。回程订阅同理——系统可以在 app 没参与的情况下
@@ -71,9 +180,12 @@ extension _VideoMiniWindow on _VideoFushiPageState {
           isMobilePlatform && AndroidPictureInPicture.isActive,
     );
     if (!isMobilePlatform) return;
-    _pictureInPictureSub = AndroidPictureInPicture.modeChanges.listen(
+    _pictureInPictureSub = AndroidPictureInPicture.modeChangeEvents.listen(
       _handlePictureInPictureChanged,
     );
+    if (_miniSurface.value == VideoMiniSurface.pictureInPicture) {
+      _syncPipAudioFocus();
+    }
     unawaited(
       AndroidPictureInPicture.isSupported().then((bool supported) {
         if (!mounted || supported == _pictureInPictureSupported) return;
@@ -92,6 +204,9 @@ extension _VideoMiniWindow on _VideoFushiPageState {
     _miniChromeIntroTimer?.cancel();
     _miniChromeIntroTimer = null;
     _miniChromeRevealed.dispose();
+    if (isMobilePlatform) {
+      unawaited(AndroidPictureInPicture.disarmAutoEnter());
+    }
     if (DesktopMiniWindowMode.isActive) {
       unawaited(
         DesktopMiniWindowMode.exit(
@@ -103,16 +218,121 @@ extension _VideoMiniWindow on _VideoFushiPageState {
     _miniSurface.dispose();
   }
 
-  /// 系统画中画进出的唯一写入点。
-  void _handlePictureInPictureChanged(bool active) {
+  /// 系统画中画进出的唯一写入点（区分进入、点 X 关闭、切到后台音频、还原全屏）。
+  void _handlePictureInPictureChanged(PictureInPictureModeChange event) {
     if (!mounted) return;
-    final VideoMiniSurface next = active
+    final VideoMiniSurface next = event.active
         ? VideoMiniSurface.pictureInPicture
         : VideoMiniSurface.none;
-    if (_miniSurface.value == next) return;
-    _miniSurface.value = next;
-    // 密度档随表面变，控制条 theme / 字幕避让都要按新几何重算一帧。
-    _rebuild(() {});
+    if (_miniSurface.value != next) {
+      _miniSurface.value = next;
+      // 密度档随表面变，控制条 theme / 字幕避让都要按新几何重算一帧。
+      _rebuild(() {});
+    }
+    if (event.active) {
+      _pipDismissed = false;
+      _cleanTransientLayersForPip();
+      _syncPipAudioFocus();
+      return;
+    }
+    if (event.dismissed) {
+      _handlePictureInPictureDismissed();
+      return;
+    }
+    if (event.backgroundAudio) {
+      _releasePipAudioFocus(deactivateFocus: false);
+      return;
+    }
+    // 还原全屏（expanded）：释放 PiP 焦点；若此前误留后台音频状态则一并还原视频轨。
+    _releasePipAudioFocus(deactivateFocus: true);
+    if (_backgroundAudioActive) {
+      _leaveBackgroundAudio();
+      unawaited(_controller?.resumeVideoAfterBackground());
+    }
+    unawaited(_applyVideoImmersiveMode());
+    unawaited(_applyVideoOrientationLock());
+  }
+
+  /// 进入系统画中画时清理所有瞬态弹出层 / 查词浮层 / 编辑态，保证画面干净，
+  /// 且后续若 Flow Tube 经 `onNewIntent` 推送新视频时路由栈不会被对话框卡住。
+  void _cleanTransientLayersForPip() {
+    if (_hasVisiblePopup) {
+      if (!(_controller?.isPlaying ?? false)) {
+        _pausedForLookup = false;
+      }
+      _popNestedPopupAt(0);
+    }
+    if (_videoControlEditMode.value) {
+      _hideVideoControlEditOverlay(revealControls: false);
+    }
+    if (_touchGestureEditorSession.value != null) {
+      _closeTouchGestureAreaEditor(null);
+    }
+    if (_videoControlPopover.value != null) {
+      _hideControlPopover();
+    }
+    if (_subtitleDragAdjustActive) {
+      _rebuild(() => _subtitleDragAdjustActive = false);
+    }
+    if (_subtitleMaskEditing) {
+      _exitSubtitleMaskEdit();
+    }
+    final ModalRoute<dynamic>? route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) {
+      final NavigatorState nav = Navigator.of(context);
+      if (nav.mounted) {
+        nav.popUntil(
+          (Route<dynamic> r) =>
+              identical(r, route) || r is! PopupRoute<dynamic>,
+        );
+      }
+    }
+  }
+
+  /// 用户点 PiP 的 X（或拖到底部关闭）：立即静音、绝不启动后台音频、后台落库；
+  /// 若是外部调用（`returnToCallerOnExit`），只移除本视频路由，保留底下可能打开的 EPUB。
+  void _handlePictureInPictureDismissed() {
+    _pipDismissed = true;
+    _pausedForBackground = false;
+    _releasePipAudioFocus(deactivateFocus: true);
+    if (_backgroundAudioActive) {
+      _leaveBackgroundAudio();
+    }
+    final VideoPlayerController? controller = _controller;
+    final int? remotePositionMs = controller?.positionMs;
+    final RemoteVideoInfo? remoteInfo = _effectiveRemoteInfo;
+    final RemoteVideoClient? remoteClient = _effectiveRemoteClient;
+    final int remoteGeneration = _remotePlaybackGeneration;
+    unawaited(controller?.pause());
+    persistInBackground(
+      persist: () => _remoteTeardown.track(
+        () => _flushPositionAndReportRemotePlaybackStopped(
+          controller: controller,
+          info: remoteInfo,
+          client: remoteClient,
+          positionMs: remotePositionMs,
+          generation: remoteGeneration,
+        ),
+      ),
+      onPersistError: (Object error, StackTrace stack) => ErrorLogService
+          .instance
+          .log('VideoFushiPage.pipDismissFlushPosition', error, stack),
+    );
+    if (!widget.returnToCallerOnExit || _exitingToCaller) return;
+    _exitingToCaller = true;
+    _blockPointerDuringCallerExit.value = true;
+    _releaseRemotePlayback(
+      info: remoteInfo,
+      client: remoteClient,
+      generation: remoteGeneration,
+    );
+    ExternalMediaNavigation.instance.unregister(this);
+    _releaseNativeResourcesAfterCallerStop();
+    final NavigatorState nav = Navigator.of(context);
+    final ModalRoute<dynamic>? route = ModalRoute.of(context);
+    if (route != null && route.isActive && nav.mounted) {
+      nav.removeRoute(route);
+    }
   }
 
   /// 切换小窗（快捷键与控制条按钮共用）。
@@ -154,13 +374,14 @@ extension _VideoMiniWindow on _VideoFushiPageState {
     }
     // 移动端：只发请求，**不在这里置位**——真正进没进 PiP 由系统说了算，
     // 状态统一由 [_handlePictureInPictureChanged] 的回程写入。
+    final VideoPlayerController? controller = _controller;
     await AndroidPictureInPicture.enter(
       aspectRatio: aspectRatio,
-      // 小窗上的播放 / 暂停键：系统不会自己给，得随进入参数一起交（之后的图标
-      // 翻转与换集比例由 [_buildPictureInPicturePlaybackSync] 持续同步）。交不交
-      // 只看此刻有没有同步器挂着——没有（原盘菜单阶段 controls 子树被整块替换）就
-      // 交 null、窗口上不出键，免得点了没人接；同步器挂上来时自己会把键补上。
       controls: AndroidPictureInPicturePlaybackSync.currentControls(),
+      autoEnter: controller != null && _shouldArmAutoEnterPip(controller),
+      sourceRectHint:
+          AndroidPictureInPicturePlaybackSync.currentSourceRectHint() ??
+          _videoSourceRectHint(),
     );
   }
 
@@ -410,11 +631,27 @@ extension _VideoMiniWindow on _VideoFushiPageState {
   Widget _buildPictureInPicturePlaybackSync(VideoPlayerController controller) {
     if (!isMobilePlatform) return const SizedBox.shrink();
     return AndroidPictureInPicturePlaybackSync(
-      playback: controller,
+      playback: Listenable.merge(<Listenable>[controller, _pipSyncSignal]),
       isPlaying: () => controller.isPlaying,
       aspectRatio: _knownVideoAspectRatio,
+      autoEnterEnabled: () => _shouldArmAutoEnterPip(controller),
+      sourceRectHint: _videoSourceRectHint,
       playPauseLabel: t.video_bottom_play_pause,
-      onPlayPause: () => unawaited(controller.playOrPause()),
+      onPlayPause: () {
+        _pipAudioFocusLease?.noteUserToggle();
+        final bool willPlay = !controller.isPlaying;
+        unawaited(controller.playOrPause());
+        if (willPlay) _syncPipAudioFocus();
+      },
+      backgroundAudioLabel: t.video_setting_background_play,
+      onBackgroundAudio: () => _enterBackgroundAudioFromPip(controller),
+      hasNext: () => _nextEpisodeIndexForPip() != null,
+      nextLabel: t.video_next_episode,
+      onNext: () {
+        final int? next = _nextEpisodeIndexForPip();
+        if (next == null) return;
+        unawaited(_switchEpisode(next, intent: EpisodeStartIntent.manualNext));
+      },
     );
   }
 

@@ -49,6 +49,7 @@ class _FakeTarget extends ChangeNotifier implements VideoMediaSessionTarget {
 
 class _FakeFocus implements VideoAudioFocus {
   int activations = 0;
+  int deactivations = 0;
   final StreamController<AudioInterruptionEvent> interruptionsCtrl =
       StreamController<AudioInterruptionEvent>.broadcast(sync: true);
   final StreamController<void> noisyCtrl = StreamController<void>.broadcast(
@@ -57,6 +58,9 @@ class _FakeFocus implements VideoAudioFocus {
 
   @override
   Future<void> activate() async => activations++;
+
+  @override
+  Future<void> deactivate() async => deactivations++;
 
   @override
   Stream<AudioInterruptionEvent> get interruptions => interruptionsCtrl.stream;
@@ -428,6 +432,66 @@ void main() {
       expect(videoMediaSessionNeedsPush(snap(), snap(playing: false)), isTrue);
       expect(videoMediaSessionNeedsPush(snap(), snap(speed: 1.5)), isTrue);
       expect(videoMediaSessionNeedsPush(snap(), snap(full: false)), isTrue);
+    });
+  });
+
+  group('VideoPipAudioFocusLease', () {
+    test('处理永久/暂时打断、用户手动切换、拔耳机与焦点移交', () async {
+      final _FakeTarget target = _FakeTarget()..isPlaying = true;
+      final _FakeFocus focus = _FakeFocus();
+      final VideoPipAudioFocusLease lease = VideoPipAudioFocusLease(
+        focus: focus,
+      );
+
+      await lease.engage(target);
+      expect(lease.active, isTrue);
+      expect(focus.activations, 1);
+
+      // 暂时性打断（如来电）：暂停并等待恢复。
+      focus.interruptionsCtrl.add(
+        AudioInterruptionEvent(true, AudioInterruptionType.pause),
+      );
+      expect(target.calls, contains('pause'));
+      target.isPlaying = false;
+      focus.interruptionsCtrl.add(
+        AudioInterruptionEvent(false, AudioInterruptionType.pause),
+      );
+      expect(target.calls, contains('play'));
+
+      // 暂时性打断期间用户手动切换后不再自动续播。
+      target.calls.clear();
+      target.isPlaying = true;
+      focus.interruptionsCtrl.add(
+        AudioInterruptionEvent(true, AudioInterruptionType.pause),
+      );
+      lease.noteUserToggle();
+      target.isPlaying = false;
+      focus.interruptionsCtrl.add(
+        AudioInterruptionEvent(false, AudioInterruptionType.pause),
+      );
+      expect(target.calls, <String>['pause']);
+
+      // 其他 app 抢占焦点（unknown）或耳机断开：立即暂停且不自动续播。
+      target.calls.clear();
+      target.isPlaying = true;
+      focus.interruptionsCtrl.add(
+        AudioInterruptionEvent(true, AudioInterruptionType.unknown),
+      );
+      expect(target.calls, <String>['pause']);
+      target.calls.clear();
+      target.isPlaying = true;
+      focus.noisyCtrl.add(null);
+      expect(target.calls, <String>['pause']);
+
+      // 移交后台音频（🎧）：release(deactivateFocus: false) 不释放系统焦点。
+      await lease.release(deactivateFocus: false);
+      expect(lease.active, isFalse);
+      expect(focus.deactivations, 0);
+
+      // 常规退出 PiP：释放系统焦点。
+      await lease.engage(target);
+      await lease.release(deactivateFocus: true);
+      expect(focus.deactivations, 1);
     });
   });
 }
