@@ -221,6 +221,10 @@ extension ShortcutActionLabel on ShortcutAction {
         return t.shortcut_action_video_toggle_mini_chrome;
       case ShortcutAction.videoToggleSubtitleList:
         return t.shortcut_action_video_toggle_subtitle_list;
+      case ShortcutAction.videoToggleComments:
+        return t.shortcut_action_video_toggle_comments;
+      case ShortcutAction.videoToggleLiveChat:
+        return t.shortcut_action_video_toggle_live_chat;
       case ShortcutAction.videoSearchSubtitleList:
         return t.shortcut_action_video_search_subtitle_list;
       case ShortcutAction.videoToggleImmersiveLock:
@@ -721,6 +725,10 @@ extension ShortcutActionIcon on ShortcutAction {
       // 字幕显示 / 遮蔽
       case ShortcutAction.videoToggleSubtitleList:
         return FushiIcons.listView;
+      case ShortcutAction.videoToggleComments:
+        return FushiIcons.danmaku;
+      case ShortcutAction.videoToggleLiveChat:
+        return FushiIcons.forum;
       case ShortcutAction.videoSearchSubtitleList:
         return FushiIcons.search;
       case ShortcutAction.videoToggleSubtitleBlur:

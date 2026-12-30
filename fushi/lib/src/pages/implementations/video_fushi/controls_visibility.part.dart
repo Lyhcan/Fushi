@@ -38,7 +38,7 @@ extension _VideoControlsVisibility on _VideoFushiPageState {
     // 时控制条本被遮住/压制，续命只会打架）。
     if (_immersiveLocked.value) return;
     if (_videoSidePanel.value != null) return;
-    if (_subtitleListVisible.value) return;
+    if (_isSidebarOpen) return;
     if (_videoControlEditMode.value) return;
     // BUG-1798：查词浮层开着时同样早退，与上面四个门控同族——浮层的 dismiss barrier 盖在
     // 控制条之上，此时唤起控制条只会在背后打架。顺带消除一个自激环：[_handleSubtitleHover]

@@ -60,6 +60,7 @@ extension _VideoLookupFavorite on _VideoFushiPageState {
     AudioCue? overrideCue,
     int? maxGraphemes,
     bool measureMatch = false,
+    bool externalSideText = false,
   }) async {
     final VideoPlayerController? controller = _controller;
     if (controller == null) return 0;
@@ -126,7 +127,7 @@ extension _VideoLookupFavorite on _VideoFushiPageState {
     // 反馈 rLCxUJ-2i4：被点的行和别的行同时显示、属于同一句（ASS 把一句拆成几条
     // Dialogue）时，制卡 / 收藏 / 「+句」用整句。高亮仍按被点的行（[sentence]）。
     final AudioCue? anchorCue = _lastLookupCue;
-    if (anchorCue != null) {
+    if (!externalSideText && anchorCue != null) {
       _lastLookupSentence = videoLookupMiningSentence(
         cues: controller.cueStreamOwning(anchorCue),
         anchor: anchorCue,
@@ -143,12 +144,14 @@ extension _VideoLookupFavorite on _VideoFushiPageState {
     );
     if (!mounted) return 0;
     // BUG-2091：按引擎回报的匹配长度在字幕上高亮被查词（阅读器正文查词同语义）。
-    // 锚在被点字符所属的 cue（overlay / 字幕列表都经 overrideCue 带出；缺省回落按位置
-    // 解析的锚点 cue）；查无结果（0）即不高亮，与阅读器「无词条不高亮」一致。
+    // Side comments / live chat never paint a false highlight onto video subtitles.
     final AudioCue? highlightCue = overrideCue ?? _lastLookupCue;
     final int graphemeCount = lookupHighlightGraphemeCount(term, matchedRunes);
     final SubtitleLookupHighlight? nextHighlight =
-        graphemeCount > 0 && highlightCue != null && span.start >= 0
+        !externalSideText &&
+            graphemeCount > 0 &&
+            highlightCue != null &&
+            span.start >= 0
         ? SubtitleLookupHighlight(
             sentence: sentence,
             cueStartMs: highlightCue.startMs,

@@ -424,6 +424,8 @@ class ShortcutDefaults {
     ShortcutAction.videoOpenAudioTrack: const ShortcutBindingSet(),
     ShortcutAction.videoOpenSettings: const ShortcutBindingSet(),
     ShortcutAction.videoToggleChapterList: const ShortcutBindingSet(),
+    ShortcutAction.videoToggleComments: const ShortcutBindingSet(),
+    ShortcutAction.videoToggleLiveChat: const ShortcutBindingSet(),
     // 键盘字级选词查词（对齐阅读器 readerEnterCaret）：进入后方向键移光标、Enter
     // 查词、Esc 退出（激活期按键在视频页先于注册表截获）。只有键盘通道：手柄查词
     // 统一走 ControllerLookupMode（2026-11-22）。

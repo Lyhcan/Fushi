@@ -369,7 +369,7 @@ extension _VideoDiscMenu on _VideoFushiPageState {
       // These panels are replaced by the authored menu surface. Clear their
       // ownership too, otherwise invisible panels keep swallowing menu arrows.
       if (_videoSidePanel.value != null) _hideVideoSidePanel();
-      if (_subtitleListVisible.value) _closeSubtitleJumpList();
+      if (_isSidebarOpen) _closeSidebar();
       if (_episodeListVisible.value) _closeEpisodeList();
       _hideVideoControlEditOverlay(revealControls: false);
       _watchTracker?.dispose();

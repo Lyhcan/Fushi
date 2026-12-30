@@ -125,7 +125,22 @@ extension _VideoPortrait on _VideoFushiPageState {
       pane: (EdgeInsets insets) => VideoPortraitPane(
         tabs: _portraitTabs(controller),
         selected: _portraitTab,
-        onSelect: (VideoPortraitTab tab) => _portraitTab.value = tab,
+        onSelect: (VideoPortraitTab tab) {
+          _portraitTab.value = tab;
+          if (_isSidebarOpen) {
+            final VideoSidebarTab? nextSidebar = switch (tab) {
+              VideoPortraitTab.subtitles => VideoSidebarTab.subtitles,
+              VideoPortraitTab.comments =>
+                _hasYoutubeComments ? VideoSidebarTab.comments : null,
+              VideoPortraitTab.chat =>
+                _hasLiveChat ? VideoSidebarTab.chat : null,
+              VideoPortraitTab.episodes || VideoPortraitTab.chapters => null,
+            };
+            if (nextSidebar != null) {
+              _activeSidebarTab.value = nextSidebar;
+            }
+          }
+        },
         insets: insets,
         trailing: <Widget>[_portraitMineQueueButton()],
       ),
@@ -200,8 +215,9 @@ extension _VideoPortrait on _VideoFushiPageState {
             ),
           ),
         ),
-      // YouTube 直播回放有聊天回放才出（拍板台 zTedU_pOQF）。
-      if (_liveChat case final VideoLiveChatReplay chat)
+      if (_hasYoutubeComments) _portraitCommentsTab(controller),
+      // YouTube live chat (realtime or replay) only appears when available.
+      if (_liveChat case final VideoLiveChatController chat)
         _portraitLiveChatTab(chat),
     ];
   }

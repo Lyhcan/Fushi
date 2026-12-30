@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fushi/i18n/strings.g.dart';
+import 'package:fushi/src/media/video/video_live_chat_controller.dart';
 import 'package:fushi/src/media/video/video_live_chat_panel.dart';
 import 'package:fushi/src/media/video/video_live_chat_replay.dart';
 import 'package:fushi_engine/media/video/youtube_live_chat_replay.dart';
@@ -316,4 +317,154 @@ void main() {
     await tester.pump();
     expect(reprobes, 1);
   });
+
+  group('realtime live chat mode', () {
+    testWidgets(
+      'shows Live badge, ended banner, freeze via lookup listenable, and detaches on inactive/paused',
+      (WidgetTester tester) async {
+        final _FakeRealtimeChat chat = _FakeRealtimeChat();
+        addTearDown(chat.dispose);
+        final ValueNotifier<bool> lookupFrozen = ValueNotifier<bool>(false);
+        addTearDown(lookupFrozen.dispose);
+
+        bool active = true;
+        StateSetter? rebuildHost;
+
+        tester.view.physicalSize = const Size(360, 700);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: StatefulBuilder(
+                builder: (BuildContext context, StateSetter setState) {
+                  rebuildHost = setState;
+                  return VideoLiveChatPanel(
+                    chat: chat,
+                    onLookup: (_, __, ___) {},
+                    colorScheme: Theme.of(context).colorScheme,
+                    width: 344,
+                    showHeader: false,
+                    active: active,
+                    freezeListenable: lookupFrozen,
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(chat.attachCalls, 1);
+        expect(chat.detachCalls, 0);
+        expect(
+          find.byKey(const ValueKey<String>('video-live-chat-live-badge')),
+          findsOneWidget,
+        );
+        expect(find.text('Realtime hello', findRichText: true), findsOneWidget);
+
+        // Lookup popup open -> freezes chat via independent owner.
+        lookupFrozen.value = true;
+        await tester.pump();
+        expect(chat.activeFreezeOwners, 1);
+        lookupFrozen.value = false;
+        await tester.pump();
+        expect(chat.activeFreezeOwners, 0);
+
+        // App goes to background -> detaches viewer to stop polling.
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+        expect(chat.detachCalls, 1);
+
+        // App returns to foreground -> re-attaches viewer.
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pump();
+        expect(chat.attachCalls, 2);
+
+        // Sidebar becomes inactive (tab switch / closing) -> detaches viewer.
+        rebuildHost!(() => active = false);
+        await tester.pump();
+        expect(chat.detachCalls, 2);
+
+        // Ended status shows banner while preserving loaded history.
+        rebuildHost!(() => active = true);
+        chat.setStatus(LiveChatStatus.ended);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('video-live-chat-ended-banner')),
+          findsOneWidget,
+        );
+        expect(find.text('Realtime hello', findRichText: true), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  });
+}
+
+class _FakeRealtimeChat extends VideoLiveChatController {
+  @override
+  final String videoId = 'live_vid';
+
+  @override
+  bool get realtime => true;
+
+  @override
+  bool get probeFailed => false;
+
+  @override
+  final ValueNotifier<int?> position = ValueNotifier<int?>(0);
+
+  @override
+  int get positionMs => position.value ?? 0;
+
+  LiveChatStatus _status = LiveChatStatus.ready;
+  int attachCalls = 0;
+  int detachCalls = 0;
+  final Set<Object> _freezeOwners = Set<Object>.identity();
+  int get activeFreezeOwners => _freezeOwners.length;
+
+  @override
+  LiveChatStatus get status => _status;
+
+  void setStatus(LiveChatStatus next) {
+    _status = next;
+    notifyListeners();
+  }
+
+  @override
+  final List<LiveChatEntry> messages = const <LiveChatEntry>[
+    LiveChatEntry(
+      id: 'rt1',
+      offsetMs: 0,
+      author: '@streamer',
+      text: 'Realtime hello',
+    ),
+  ];
+
+  @override
+  void attachViewer() => attachCalls++;
+
+  @override
+  void detachViewer() => detachCalls++;
+
+  @override
+  void freeze(Object owner, bool frozen) {
+    if (frozen) {
+      _freezeOwners.add(owner);
+    } else {
+      _freezeOwners.remove(owner);
+    }
+  }
+
+  @override
+  void retry() {}
+
+  @override
+  void dispose() {
+    position.dispose();
+    super.dispose();
+  }
 }

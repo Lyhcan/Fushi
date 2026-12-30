@@ -185,6 +185,10 @@ enum VideoControlItem implements ControlItemSpec<VideoControlSlot> {
   // YouTube 直播回放的聊天回放栏开关（拍板台 zTedU_pOQF，方案 b）：只在当前视频有聊天
   // 回放时渲染（同选集 / 章节「有才出现」）；出厂与老布局都落在右下、紧跟字幕轨。
   liveChat('liveChat'),
+  // Optional YouTube comments toggle: starts hidden (not on player, not in
+  // the `⋯` overflow menu). Visible only inside the Controls customization
+  // editor and rendered only for YouTube videos.
+  comments('comments'),
   // 弹幕开关（2026-10-06 用户请求）：切换「显示弹幕」偏好（`video_danmaku_enabled`，
   // 与设置面板「显示弹幕」开关同一状态源，不另立平行状态）。**默认不在播放器上**——
   // 出厂布局 / 老布局回填一律落 removed，且不进「⋯」溢出菜单；只有用户在控件布局
@@ -496,6 +500,7 @@ class VideoControlLayout {
       VideoControlItem.subtitleList: VideoControlSlot.screenRight,
       // 弹幕开关默认不在播放器上（用户拍板：可自定义加上去，默认不出现）。
       VideoControlItem.danmaku: VideoControlSlot.hidden,
+      VideoControlItem.comments: VideoControlSlot.hidden,
       // 识别当前画面：同弹幕开关，默认不在播放器上，用户自行加。
       VideoControlItem.ocrFrame: VideoControlSlot.hidden,
       // 触摸手势入口：同弹幕 / OCR，默认不在播放器上，用户自行加。
@@ -615,6 +620,7 @@ class VideoControlLayout {
           // 弹幕开关：默认移出播放器，且**不**进「⋯」（见 `_foldedBarEntries`）——只有
           // 用户在布局编辑器里拖进槽位才出现。
           VideoControlItem.danmaku: VideoControlSlot.hidden,
+          VideoControlItem.comments: VideoControlSlot.hidden,
           // 识别当前画面：同弹幕开关（默认移出、不进「⋯」）。
           VideoControlItem.ocrFrame: VideoControlSlot.hidden,
           // 触摸手势入口：同弹幕 / OCR（默认移出、不进「⋯」）。
@@ -867,6 +873,7 @@ class VideoControlLayout {
         VideoControlItem.nextChapter: VideoControlSlot.hidden,
         // 新增的弹幕开关：老布局解码时同样落 removed，升级后不会凭空冒出来。
         VideoControlItem.danmaku: VideoControlSlot.hidden,
+        VideoControlItem.comments: VideoControlSlot.hidden,
         VideoControlItem.ocrFrame: VideoControlSlot.hidden,
         VideoControlItem.touchGestures: VideoControlSlot.hidden,
         VideoControlItem.pictureInPicture: VideoControlSlot.hidden,

@@ -655,6 +655,8 @@ enum ShortcutAction {
 
   // 字幕显示
   videoToggleSubtitleList(ShortcutScope.video, 'video_toggle_subtitle_list'),
+  videoToggleComments(ShortcutScope.video, 'video_toggle_comments'),
+  videoToggleLiveChat(ShortcutScope.video, 'video_toggle_live_chat'),
   // BUG-1907：在字幕列表里搜索台词（默认 Ctrl+F）。列表没开时先开列表再聚焦搜索框。
   videoSearchSubtitleList(ShortcutScope.video, 'video_search_subtitle_list'),
   videoToggleSubtitleBlur(ShortcutScope.video, 'video_toggle_subtitle_blur'),

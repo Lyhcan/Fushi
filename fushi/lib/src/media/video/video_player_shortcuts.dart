@@ -75,6 +75,8 @@ class VideoPlayerShortcutActions {
     required this.toggleMiniWindow,
     required this.toggleMiniChrome,
     required this.toggleSubtitleList,
+    this.toggleComments = _noopShortcut,
+    this.toggleLiveChat = _noopShortcut,
     required this.searchSubtitleList,
     required this.toggleImmersiveLock,
     required this.toggleSubtitleBlur,
@@ -170,6 +172,8 @@ class VideoPlayerShortcutActions {
 
   /// 打开/关闭字幕跳转列表面板（TODO-069，默认裸 L 键；asbplayer 式 transcript 列表）。
   final VoidCallback toggleSubtitleList;
+  final VoidCallback toggleComments;
+  final VoidCallback toggleLiveChat;
 
   /// BUG-1907：打开字幕列表并聚焦搜索框（默认 Ctrl+F）。列表已开则只聚焦。
   final VoidCallback searchSubtitleList;
@@ -297,6 +301,8 @@ const List<ShortcutAction> kVideoAssignableActions = <ShortcutAction>[
   ShortcutAction.videoNextChapter,
   // 字幕显示 / 遮蔽
   ShortcutAction.videoToggleSubtitleList,
+  ShortcutAction.videoToggleComments,
+  ShortcutAction.videoToggleLiveChat,
   ShortcutAction.videoSearchSubtitleList,
   ShortcutAction.videoToggleSubtitleBlur,
   ShortcutAction.videoCycleSubtitleObscure,
@@ -381,6 +387,8 @@ Map<ShortcutAction, VoidCallback> videoActionCallbacks(
     ShortcutAction.videoToggleMiniWindow: actions.toggleMiniWindow,
     ShortcutAction.videoToggleMiniChrome: actions.toggleMiniChrome,
     ShortcutAction.videoToggleSubtitleList: actions.toggleSubtitleList,
+    ShortcutAction.videoToggleComments: actions.toggleComments,
+    ShortcutAction.videoToggleLiveChat: actions.toggleLiveChat,
     ShortcutAction.videoSearchSubtitleList: actions.searchSubtitleList,
     ShortcutAction.videoToggleImmersiveLock: actions.toggleImmersiveLock,
     ShortcutAction.videoToggleSubtitleBlur: actions.toggleSubtitleBlur,

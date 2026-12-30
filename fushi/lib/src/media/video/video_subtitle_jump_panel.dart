@@ -2346,228 +2346,253 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
     final bool showExport =
         _filter == VideoSubtitleListFilter.favorites &&
         widget.onExportFavorites != null;
+    final double mergeThreshold = widget.onClose == null ? 360.0 : 400.0;
+    final Widget classicToolbar = FushiToolbar(
+      dense: true,
+      groups: <List<Widget>>[
+        <Widget>[
+          // BUG-1907：搜索开关。放第一行是因为它是**列表模式**开关，与字号/自动
+          // 滚动/关闭同族；导出则放第二行「收藏 N 句」旁边（它导的就是那批句子）。
+          FushiIconButtonControl(
+            tooltip: t.video_subtitle_list_search,
+            icon: FushiIcon(
+              _searchOpen ? FushiIcons.searchOff : FushiIcons.search,
+              size: iconSize,
+            ),
+            color: _searchOpen ? cs.primary : cs.onSurfaceVariant,
+            onPressed: () => _toggleSearch(),
+            visualDensity: VisualDensity.compact,
+            style: _kHeaderIconButtonStyle,
+          ),
+          FushiIconButtonControl(
+            tooltip: t.video_subtitle_list_font_smaller,
+            icon: FushiIcon(FushiIcons.textDecrease, size: iconSize),
+            color: _fontScaleIndex > 0 ? cs.onSurfaceVariant : cs.outline,
+            onPressed: _fontScaleIndex > 0 ? () => _stepFont(-1) : null,
+            visualDensity: VisualDensity.compact,
+            style: _kHeaderIconButtonStyle,
+          ),
+          FushiIconButtonControl(
+            tooltip: t.video_subtitle_list_font_larger,
+            icon: FushiIcon(FushiIcons.textIncrease, size: iconSize),
+            color: _fontScaleIndex < _kFontScaleSteps.length - 1
+                ? cs.onSurfaceVariant
+                : cs.outline,
+            onPressed: _fontScaleIndex < _kFontScaleSteps.length - 1
+                ? () => _stepFont(1)
+                : null,
+            visualDensity: VisualDensity.compact,
+            style: _kHeaderIconButtonStyle,
+          ),
+          FushiIconButtonControl(
+            tooltip: t.video_subtitle_list_auto_scroll,
+            icon: FushiIcon(
+              _autoScroll
+                  ? FushiIcons.alignCenterVertical
+                  : FushiIcons.pauseCircle,
+              size: iconSize,
+            ),
+            color: _autoScroll ? cs.primary : cs.onSurfaceVariant,
+            onPressed: _toggleAutoScroll,
+            visualDensity: VisualDensity.compact,
+            style: _kHeaderIconButtonStyle,
+          ),
+          if (widget.onLookupCue != null)
+            FushiIconButtonControl(
+              key: const ValueKey<String>('video-subtitle-list-tap-lookup'),
+              tooltip: t.video_subtitle_list_tap_lookup,
+              icon: FushiIcon(
+                _tapLookup ? FushiIcons.lookup : FushiIcons.touch,
+                size: iconSize,
+              ),
+              color: _tapLookup ? cs.primary : cs.onSurfaceVariant,
+              onPressed: _toggleTapLookup,
+              visualDensity: VisualDensity.compact,
+              style: _kHeaderIconButtonStyle,
+            ),
+        ],
+        if (widget.onClose != null)
+          <Widget>[
+            // TODO-637：字幕列表是「带 × 的非阻塞侧栏」——头部带回右上角 × 关闭按钮。
+            FushiIconButtonControl(
+              tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
+              icon: FushiIcon(FushiIcons.close, size: iconSize),
+              color: cs.onSurfaceVariant,
+              onPressed: widget.onClose,
+              visualDensity: VisualDensity.compact,
+              style: _kHeaderIconButtonStyle,
+            ),
+          ],
+      ],
+    );
+    final Widget classicFilter = FushiSegmentedButton<VideoSubtitleListFilter>(
+      showSelectedIcon: false,
+      segments: VideoSubtitleListFilter.values
+          .map(
+            (VideoSubtitleListFilter filter) =>
+                ButtonSegment<VideoSubtitleListFilter>(
+                  value: filter,
+                  label: Text(_filterLabel(filter)),
+                ),
+          )
+          .toList(growable: false),
+      selected: <VideoSubtitleListFilter>{_filter},
+      onSelectionChanged: _setFilter,
+      style: SegmentedButton.styleFrom(
+        visualDensity: VisualDensity.compact,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        textStyle: TextStyle(fontSize: widget.fontSize - 1),
+      ),
+    );
+    final Widget showEffectsButton = FushiIconButtonControl(
+      key: const ValueKey<String>('video-subtitle-list-show-effects'),
+      tooltip: t.video_subtitle_list_show_effects,
+      icon: FushiIcon(FushiIcons.animation, size: iconSize),
+      color: _showEffects ? cs.primary : cs.onSurfaceVariant,
+      isSelected: _showEffects,
+      onPressed: _toggleShowEffects,
+      visualDensity: VisualDensity.compact,
+      style: _kHeaderIconButtonStyle,
+    );
+
     return Padding(
-      padding: const EdgeInsets.only(left: 16, right: 4, top: 4, bottom: 6),
+      padding: EdgeInsets.only(
+        left: widget.onClose == null ? 10 : 14,
+        right: 4,
+        top: 4,
+        bottom: 4,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: Text(
-                  widget.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: cs.onSurface,
-                    fontSize: widget.fontSize + 1,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-              // 列表模式开关一组（搜索 / 字号 / 自动滚动），关闭单独一组：
-              // MD3 是无底一排，Apple 下各成一枚玻璃胶囊。
-              FushiToolbar(
-                dense: true,
-                groups: <List<Widget>>[
-                  <Widget>[
-                    // BUG-1907：搜索开关。放第一行是因为它是**列表模式**开关，与字号/自动
-                    // 滚动/关闭同族；导出则放第二行「收藏 N 句」旁边（它导的就是那批句子）。
-                    FushiIconButtonControl(
-                      tooltip: t.video_subtitle_list_search,
-                      icon: FushiIcon(
-                        _searchOpen ? FushiIcons.searchOff : FushiIcons.search,
-                        size: iconSize,
-                      ),
-                      color: _searchOpen ? cs.primary : cs.onSurfaceVariant,
-                      onPressed: () => _toggleSearch(),
-                      visualDensity: VisualDensity.compact,
-                      style: _kHeaderIconButtonStyle,
-                    ),
-                    FushiIconButtonControl(
-                      tooltip: t.video_subtitle_list_font_smaller,
-                      icon: FushiIcon(FushiIcons.textDecrease, size: iconSize),
-                      color: _fontScaleIndex > 0
-                          ? cs.onSurfaceVariant
-                          : cs.outline,
-                      onPressed: _fontScaleIndex > 0
-                          ? () => _stepFont(-1)
-                          : null,
-                      visualDensity: VisualDensity.compact,
-                      style: _kHeaderIconButtonStyle,
-                    ),
-                    FushiIconButtonControl(
-                      tooltip: t.video_subtitle_list_font_larger,
-                      icon: FushiIcon(FushiIcons.textIncrease, size: iconSize),
-                      color: _fontScaleIndex < _kFontScaleSteps.length - 1
-                          ? cs.onSurfaceVariant
-                          : cs.outline,
-                      onPressed: _fontScaleIndex < _kFontScaleSteps.length - 1
-                          ? () => _stepFont(1)
-                          : null,
-                      visualDensity: VisualDensity.compact,
-                      style: _kHeaderIconButtonStyle,
-                    ),
-                    FushiIconButtonControl(
-                      tooltip: t.video_subtitle_list_auto_scroll,
-                      icon: FushiIcon(
-                        _autoScroll
-                            ? FushiIcons.alignCenterVertical
-                            : FushiIcons.pauseCircle,
-                        size: iconSize,
-                      ),
-                      color: _autoScroll ? cs.primary : cs.onSurfaceVariant,
-                      onPressed: _toggleAutoScroll,
-                      visualDensity: VisualDensity.compact,
-                      style: _kHeaderIconButtonStyle,
-                    ),
-                    if (widget.onLookupCue != null)
-                      FushiIconButtonControl(
-                        key: const ValueKey<String>(
-                          'video-subtitle-list-tap-lookup',
-                        ),
-                        tooltip: t.video_subtitle_list_tap_lookup,
-                        icon: FushiIcon(
-                          _tapLookup ? FushiIcons.lookup : FushiIcons.touch,
-                          size: iconSize,
-                        ),
-                        color: _tapLookup ? cs.primary : cs.onSurfaceVariant,
-                        onPressed: _toggleTapLookup,
-                        visualDensity: VisualDensity.compact,
-                        style: _kHeaderIconButtonStyle,
-                      ),
-                  ],
-                  <Widget>[
-                    if (widget.onClose != null)
-                      // TODO-637：字幕列表是「带 × 的非阻塞侧栏」——头部带回右上角 × 关闭
-                      // 按钮（BUG-254 当初移除 ×、改点画面 barrier 关闭，但该 barrier 罩在画面
-                      // 字幕查词手势上致画面查不了词，TODO-636）。× 调 onClose（页面层清挖词
-                      // 选择 + 隐藏列表），与 Esc / 控制条字幕按钮三路关闭等价。锁定按钮（原
-                      // TODO-611，唯一作用是门控已删的 barrier）随 barrier 一并移除（TODO-634）。
-                      FushiIconButtonControl(
-                        tooltip: MaterialLocalizations.of(
-                          context,
-                        ).closeButtonTooltip,
-                        icon: FushiIcon(FushiIcons.close, size: iconSize),
-                        color: cs.onSurfaceVariant,
-                        onPressed: widget.onClose,
-                        visualDensity: VisualDensity.compact,
-                        style: _kHeaderIconButtonStyle,
-                      ),
-                  ],
-                ],
-              ),
-            ],
-          ),
-          // 拍板台 left3646（选 A：筛选区优先、计数让位）：筛选区先按自身宽度排，上限是整行
-          // 减去缝与固定宽的特效开关 / 导出钮（按 [_kHeaderIconButtonMaxExtent] 上界预留，
-          // 两钮始终完整可见）；收藏计数只拿剩下的，放不下时省略号截断。旧写法让筛选区与计数
-          // 同为 Flexible（flex 1），各以剩余宽度的一半为上限、计数用不满的那半也不回补，
-          // 宽面板里筛选区照样只露半截、要横拖。真窄到连筛选区都放不下时它仍可横向拖动，整行不右溢。
           LayoutBuilder(
-            builder: (BuildContext context, BoxConstraints box) => Row(
-              children: <Widget>[
-                ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxWidth: math.max(
-                      0,
-                      box.maxWidth -
-                          _kClassicFilterRowGap -
-                          _kHeaderIconButtonMaxExtent -
-                          (showExport ? _kHeaderIconButtonMaxExtent : 0),
+            builder: (BuildContext context, BoxConstraints box) {
+              // When hosted in `VideoSidebarHost` (`onClose == null`), omit the
+              // redundant "Subtitles" title (already shown in the tab strip) and
+              // merge filter + actions onto a single row once wide enough.
+              final bool singleRow =
+                  widget.onClose == null &&
+                  box.maxWidth >= mergeThreshold &&
+                  _filter != VideoSubtitleListFilter.favorites;
+              if (singleRow) {
+                return Row(
+                  children: <Widget>[
+                    classicFilter,
+                    const SizedBox(width: _kClassicFilterRowGap),
+                    showEffectsButton,
+                    const SizedBox(width: _kClassicFilterRowGap),
+                    Expanded(
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: HorizontalDragScrollable(
+                          child: SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: classicToolbar,
+                          ),
+                        ),
+                      ),
                     ),
-                  ),
-                  child: HorizontalDragScrollable(
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          FushiSegmentedButton<VideoSubtitleListFilter>(
-                            showSelectedIcon: false,
-                            segments: VideoSubtitleListFilter.values
-                                .map(
-                                  (VideoSubtitleListFilter filter) =>
-                                      ButtonSegment<VideoSubtitleListFilter>(
-                                        value: filter,
-                                        label: Text(_filterLabel(filter)),
-                                      ),
-                                )
-                                .toList(growable: false),
-                            selected: <VideoSubtitleListFilter>{_filter},
-                            onSelectionChanged: _setFilter,
-                            style: SegmentedButton.styleFrom(
-                              visualDensity: VisualDensity.compact,
-                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                              ),
-                              textStyle: TextStyle(
-                                fontSize: widget.fontSize - 1,
+                  ],
+                );
+              }
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      if (widget.onClose != null)
+                        Expanded(
+                          child: Text(
+                            widget.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: cs.onSurface,
+                              fontSize: widget.fontSize + 1,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      if (widget.onClose != null)
+                        classicToolbar
+                      else
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: HorizontalDragScrollable(
+                              child: SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                child: classicToolbar,
                               ),
                             ),
                           ),
-                        ],
-                      ),
-                    ),
+                        ),
+                    ],
                   ),
-                ),
-                // H7r4mf_z2n / left3545：「显示特效字幕」开关（列表里给特效行套字幕自带样式，
-                // 不筛选）。经典版式第一行工具组在最窄面板里已满，只能落在第二行；不放进上面
-                // 可横向拖动的筛选区：收藏档右侧多出导出钮与计数后可滚区被压窄，开关会被裁到
-                // 视口外。放在可滚区外与导出 / 计数同排，任何面板宽度下都直接可见。
-                const SizedBox(width: _kClassicFilterRowGap),
-                FushiIconButtonControl(
-                  key: const ValueKey<String>(
-                    'video-subtitle-list-show-effects',
-                  ),
-                  tooltip: t.video_subtitle_list_show_effects,
-                  icon: FushiIcon(FushiIcons.animation, size: iconSize),
-                  color: _showEffects ? cs.primary : cs.onSurfaceVariant,
-                  // 开 / 关不只靠颜色：选中态同时进 Semantics（toggled）。
-                  isSelected: _showEffects,
-                  onPressed: _toggleShowEffects,
-                  visualDensity: VisualDensity.compact,
-                  style: _kHeaderIconButtonStyle,
-                ),
-                // BUG-1907：导出收藏语句。只在收藏档出现——它导的就是这一档的内容，
-                // 放在计数旁边语义自洽；也避免把第一行挤爆（面板最窄 240px）。
-                if (showExport)
-                  FushiIconButtonControl(
-                    tooltip: t.video_subtitle_list_export_favorites,
-                    // 全平台统一 Material 分享图标（ios_share 是 iOS 专属视觉，巡检 PR-3；
-                    // 收藏夹页的导出按钮同此约定）。
-                    icon: FushiIcon(FushiIcons.share, size: iconSize),
-                    color: cs.onSurfaceVariant,
-                    visualDensity: VisualDensity.compact,
-                    style: _kHeaderIconButtonStyle,
-                    onPressed: _favoriteCueCount(cues) == 0
-                        ? null
-                        : () => widget.onExportFavorites!(
-                            _favoriteCuesForExport(widget.controller.cues),
+                  // 拍板台 left3646（选 A：筛选区优先、计数让位）。
+                  Row(
+                    children: <Widget>[
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: math.max(
+                            0,
+                            box.maxWidth -
+                                _kClassicFilterRowGap -
+                                _kHeaderIconButtonMaxExtent -
+                                (showExport ? _kHeaderIconButtonMaxExtent : 0),
                           ),
-                  ),
-                // TODO-631：收藏档收藏数。删了独立「本集收藏」面板后，其顶部「收藏 N」计数
-                // 并入字幕列表收藏档——只在 favorites 档显示，让用户切到收藏档时一眼看到本
-                // 视频已收藏多少句（与列表条目数一致，复用同一 isCueFavorited 谓词）。
-                if (_filter == VideoSubtitleListFilter.favorites)
-                  Flexible(
-                    child: Padding(
-                      padding: const EdgeInsets.only(left: 8, right: 4),
-                      child: Text(
-                        t.video_favorite_count(count: _favoriteCueCount(cues)),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: cs.primary,
-                          fontSize: widget.fontSize - 1,
-                          fontWeight: FontWeight.w600,
+                        ),
+                        child: HorizontalDragScrollable(
+                          child: SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[classicFilter],
+                            ),
+                          ),
                         ),
                       ),
-                    ),
+                      const SizedBox(width: _kClassicFilterRowGap),
+                      showEffectsButton,
+                      if (showExport)
+                        FushiIconButtonControl(
+                          tooltip: t.video_subtitle_list_export_favorites,
+                          icon: FushiIcon(FushiIcons.share, size: iconSize),
+                          color: cs.onSurfaceVariant,
+                          visualDensity: VisualDensity.compact,
+                          style: _kHeaderIconButtonStyle,
+                          onPressed: _favoriteCueCount(cues) == 0
+                              ? null
+                              : () => widget.onExportFavorites!(
+                                  _favoriteCuesForExport(
+                                    widget.controller.cues,
+                                  ),
+                                ),
+                        ),
+                      if (_filter == VideoSubtitleListFilter.favorites)
+                        Flexible(
+                          child: Padding(
+                            padding: const EdgeInsets.only(left: 8, right: 4),
+                            child: Text(
+                              t.video_favorite_count(
+                                count: _favoriteCueCount(cues),
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: cs.primary,
+                                fontSize: widget.fontSize - 1,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
-              ],
-            ),
+                ],
+              );
+            },
           ),
           // BUG-1907：搜索输入框。收起时完全不占高度——面板最窄 240px，常驻一行
           // 输入框会实打实吃掉列表可视区。
@@ -3126,236 +3151,262 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
       ),
     );
 
+    Widget buildActionStrip(double maxWidth) => FushiAdaptiveActionStrip(
+      maxWidth: maxWidth,
+      key: const ValueKey<String>('video-subtitle-list-header-actions'),
+      moreKey: const ValueKey<String>('video-subtitle-list-header-more'),
+      actions: <FushiAdaptiveAction>[
+        FushiAdaptiveAction(
+          icon: _searchOpen ? FushiIcons.searchOff : FushiIcons.search,
+          label: t.video_subtitle_list_search,
+          onPressed: () => _toggleSearch(),
+          selected: _searchOpen,
+          inlineBuilder: (BuildContext _) => toolButton(
+            icon: _searchOpen ? FushiIcons.searchOff : FushiIcons.search,
+            tooltip: t.video_subtitle_list_search,
+            selected: _searchOpen,
+            onPressed: () => _toggleSearch(),
+          ),
+        ),
+        FushiAdaptiveAction(
+          icon: _autoScroll
+              ? FushiIcons.alignCenterVertical
+              : FushiIcons.pauseCircle,
+          label: t.video_subtitle_list_auto_scroll,
+          onPressed: _toggleAutoScroll,
+          selected: _autoScroll,
+          inlineBuilder: (BuildContext _) => toolButton(
+            icon: _autoScroll
+                ? FushiIcons.alignCenterVertical
+                : FushiIcons.pauseCircle,
+            tooltip: t.video_subtitle_list_auto_scroll,
+            selected: _autoScroll,
+            onPressed: _toggleAutoScroll,
+          ),
+        ),
+        // H7r4mf_z2n / left3545：「显示特效字幕」开关（列表里给特效行套字幕
+        // 自带样式），与自动滚动 / 点字幕查词同一种切换钮，按工具栏规范平铺、
+        // 放不下时随其余动作收进「⋯」。
+        FushiAdaptiveAction(
+          icon: FushiIcons.animation,
+          label: t.video_subtitle_list_show_effects,
+          onPressed: _toggleShowEffects,
+          selected: _showEffects,
+          inlineBuilder: (BuildContext _) => KeyedSubtree(
+            key: const ValueKey<String>('video-subtitle-list-show-effects'),
+            child: toolButton(
+              icon: FushiIcons.animation,
+              tooltip: t.video_subtitle_list_show_effects,
+              selected: _showEffects,
+              onPressed: _toggleShowEffects,
+            ),
+          ),
+        ),
+        if (widget.onLookupCue != null)
+          FushiAdaptiveAction(
+            icon: _tapLookup ? FushiIcons.lookup : FushiIcons.touch,
+            label: t.video_subtitle_list_tap_lookup,
+            onPressed: _toggleTapLookup,
+            selected: _tapLookup,
+            inlineBuilder: (BuildContext _) => KeyedSubtree(
+              key: const ValueKey<String>('video-subtitle-list-tap-lookup'),
+              child: toolButton(
+                icon: _tapLookup ? FushiIcons.lookup : FushiIcons.touch,
+                tooltip: t.video_subtitle_list_tap_lookup,
+                selected: _tapLookup,
+                onPressed: _toggleTapLookup,
+              ),
+            ),
+          ),
+        FushiAdaptiveAction(
+          icon: FushiIcons.add,
+          label: t.video_subtitle_list_font_larger,
+          onPressed: null,
+          // 「− 100% +」步进器：两个 48 命中区 + 40 宽读数。
+          inlineSlots: 3,
+          inlineBuilder: (BuildContext _) => fontStepper,
+          foldedEntries: (BuildContext _) => <PopupMenuEntry<VoidCallback>>[
+            FushiPopupMenuItem<VoidCallback>(
+              value: () => _stepFont(-1),
+              icon: FushiIcons.remove,
+              label: t.video_subtitle_list_font_smaller,
+              enabled: canSmaller,
+            ),
+            FushiPopupMenuItem<VoidCallback>(
+              value: () => _stepFont(1),
+              icon: FushiIcons.add,
+              label: t.video_subtitle_list_font_larger,
+              enabled: canLarger,
+            ),
+          ],
+        ),
+      ],
+    );
+
+    final Widget? closeButton = widget.onClose == null
+        ? null
+        : FushiTooltip(
+            message: MaterialLocalizations.of(context).closeButtonTooltip,
+            child: FushiIconButtonControl(
+              onPressed: widget.onClose,
+              // 与同一行工具按钮同尺寸（36 视觉 / 48 命中区）。
+              style: IconButton.styleFrom(
+                fixedSize: const Size.square(36),
+                minimumSize: const Size.square(36),
+                padding: EdgeInsets.zero,
+                tapTargetSize: MaterialTapTargetSize.padded,
+                backgroundColor: FushiDesignTokens.of(context).surfaces.search,
+              ),
+              color: cs.onSurface,
+              icon: const FushiIcon(FushiIcons.close, size: 20),
+            ),
+          );
+
+    final double mergeThreshold = widget.onClose == null ? 360.0 : 400.0;
+
     return Padding(
-      padding: const EdgeInsets.fromLTRB(14, 10, 8, 6),
+      padding: EdgeInsets.fromLTRB(12, widget.onClose == null ? 2 : 4, 8, 4),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          // 只两行（2026-10-14 用户：去掉图标与「字幕列表」标题腾出纵向空间）：
-          // 第一行 = 工具按钮组 + 关闭；第二行 = 「全部 / 收藏」分段（左）+ 收藏
-          // 计数与导出（右，仅收藏态出现，行高固定），状态切换不跳。
-          Row(
-            children: <Widget>[
-              // 工具按钮默认全部平铺（命中区 ≥48dp，不再 FittedBox 整体缩小），
-              // 面板窄到放不下才从最低优先级起收进「⋯」。
-              Expanded(
-                child: LayoutBuilder(
-                  builder: (BuildContext context, BoxConstraints box) => Align(
-                    alignment: Alignment.centerLeft,
-                    child: FushiAdaptiveActionStrip(
-                      maxWidth: box.maxWidth,
-                      key: const ValueKey<String>(
-                        'video-subtitle-list-header-actions',
+          LayoutBuilder(
+            builder: (BuildContext context, BoxConstraints box) {
+              // 宽度足够（嵌入 >= 360 dp / 独立带 × >= 400 dp）且不在收藏档时，
+              // 把「全部 / 收藏」分段与工具按钮组并入同一行，给视频留出更多字幕可视高度。
+              final bool singleRow =
+                  box.maxWidth >= mergeThreshold &&
+                  !showExport &&
+                  _filter != VideoSubtitleListFilter.favorites;
+              if (singleRow) {
+                return Row(
+                  children: <Widget>[
+                    filter,
+                    const SizedBox(width: _kFilterRowGap),
+                    Expanded(
+                      child: LayoutBuilder(
+                        builder: (BuildContext _, BoxConstraints actionBox) =>
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: buildActionStrip(actionBox.maxWidth),
+                            ),
                       ),
-                      moreKey: const ValueKey<String>(
-                        'video-subtitle-list-header-more',
-                      ),
-                      actions: <FushiAdaptiveAction>[
-                        FushiAdaptiveAction(
-                          icon: _searchOpen
-                              ? FushiIcons.searchOff
-                              : FushiIcons.search,
-                          label: t.video_subtitle_list_search,
-                          onPressed: () => _toggleSearch(),
-                          selected: _searchOpen,
-                          inlineBuilder: (BuildContext _) => toolButton(
-                            icon: _searchOpen
-                                ? FushiIcons.searchOff
-                                : FushiIcons.search,
-                            tooltip: t.video_subtitle_list_search,
-                            selected: _searchOpen,
-                            onPressed: () => _toggleSearch(),
-                          ),
-                        ),
-                        FushiAdaptiveAction(
-                          icon: _autoScroll
-                              ? FushiIcons.alignCenterVertical
-                              : FushiIcons.pauseCircle,
-                          label: t.video_subtitle_list_auto_scroll,
-                          onPressed: _toggleAutoScroll,
-                          selected: _autoScroll,
-                          inlineBuilder: (BuildContext _) => toolButton(
-                            icon: _autoScroll
-                                ? FushiIcons.alignCenterVertical
-                                : FushiIcons.pauseCircle,
-                            tooltip: t.video_subtitle_list_auto_scroll,
-                            selected: _autoScroll,
-                            onPressed: _toggleAutoScroll,
-                          ),
-                        ),
-                        // H7r4mf_z2n / left3545：「显示特效字幕」开关（列表里给特效行套字幕
-                        // 自带样式），与自动滚动 / 点字幕查词同一种切换钮，按工具栏规范平铺、
-                        // 放不下时随其余动作收进「⋯」。
-                        FushiAdaptiveAction(
-                          icon: FushiIcons.animation,
-                          label: t.video_subtitle_list_show_effects,
-                          onPressed: _toggleShowEffects,
-                          selected: _showEffects,
-                          inlineBuilder: (BuildContext _) => KeyedSubtree(
-                            key: const ValueKey<String>(
-                              'video-subtitle-list-show-effects',
-                            ),
-                            child: toolButton(
-                              icon: FushiIcons.animation,
-                              tooltip: t.video_subtitle_list_show_effects,
-                              selected: _showEffects,
-                              onPressed: _toggleShowEffects,
-                            ),
-                          ),
-                        ),
-                        if (widget.onLookupCue != null)
-                          FushiAdaptiveAction(
-                            icon: _tapLookup
-                                ? FushiIcons.lookup
-                                : FushiIcons.touch,
-                            label: t.video_subtitle_list_tap_lookup,
-                            onPressed: _toggleTapLookup,
-                            selected: _tapLookup,
-                            inlineBuilder: (BuildContext _) => KeyedSubtree(
-                              key: const ValueKey<String>(
-                                'video-subtitle-list-tap-lookup',
-                              ),
-                              child: toolButton(
-                                icon: _tapLookup
-                                    ? FushiIcons.lookup
-                                    : FushiIcons.touch,
-                                tooltip: t.video_subtitle_list_tap_lookup,
-                                selected: _tapLookup,
-                                onPressed: _toggleTapLookup,
-                              ),
-                            ),
-                          ),
-                        FushiAdaptiveAction(
-                          icon: FushiIcons.add,
-                          label: t.video_subtitle_list_font_larger,
-                          onPressed: null,
-                          // 「− 100% +」步进器：两个 48 命中区 + 40 宽读数。
-                          inlineSlots: 3,
-                          inlineBuilder: (BuildContext _) => fontStepper,
-                          foldedEntries: (BuildContext _) =>
-                              <PopupMenuEntry<VoidCallback>>[
-                                FushiPopupMenuItem<VoidCallback>(
-                                  value: () => _stepFont(-1),
-                                  icon: FushiIcons.remove,
-                                  label: t.video_subtitle_list_font_smaller,
-                                  enabled: canSmaller,
-                                ),
-                                FushiPopupMenuItem<VoidCallback>(
-                                  value: () => _stepFont(1),
-                                  icon: FushiIcons.add,
-                                  label: t.video_subtitle_list_font_larger,
-                                  enabled: canLarger,
-                                ),
-                              ],
-                        ),
-                      ],
                     ),
-                  ),
-                ),
-              ),
-              if (widget.onClose != null) ...<Widget>[
-                const SizedBox(width: 4),
-                FushiTooltip(
-                  message: MaterialLocalizations.of(context).closeButtonTooltip,
-                  child: FushiIconButtonControl(
-                    onPressed: widget.onClose,
-                    // 与同一行工具按钮同尺寸（36）。
-                    style: IconButton.styleFrom(
-                      fixedSize: const Size.square(36),
-                      minimumSize: const Size.square(36),
-                      padding: EdgeInsets.zero,
-                      tapTargetSize: MaterialTapTargetSize.padded,
-                      backgroundColor: FushiDesignTokens.of(
-                        context,
-                      ).surfaces.search,
-                    ),
-                    color: cs.onSurface,
-                    icon: const FushiIcon(FushiIcons.close, size: 20),
-                  ),
-                ),
-              ],
-            ],
-          ),
-          const SizedBox(height: 8),
-          SizedBox(
-            height: 40,
-            // BUG-4249（反馈 RMq4uXplRf）：分段先按自身内容取宽，右侧收藏计数只拿剩下的。
-            // 旧写法 `Flexible(filter)` + `Expanded(计数)` 同为 flex 1，Row 把剩余宽度
-            // 对半分——分段最多只能拿半行，右侧空着（「全部」档）也让不出来。最窄 240
-            // 面板里每段只剩 ~51px，扣掉 24px 内边距放不下「全部」两个字，标签被省略成空胶囊。
-            // 分段的上限是整行减去缝与导出按钮（导出按钮固定宽、不可压，必须留给它），
-            // 真放不下时仍由分段自己按 [fushiSegmentWidths] 收窄，不右溢。
-            child: LayoutBuilder(
-              builder: (BuildContext context, BoxConstraints box) => Row(
+                    if (closeButton != null) ...<Widget>[
+                      const SizedBox(width: 4),
+                      closeButton,
+                    ],
+                  ],
+                );
+              }
+
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
-                  ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxWidth: math.max(
-                        0,
-                        box.maxWidth -
-                            _kFilterRowGap -
-                            (showExport ? _kFilterRowExportExtent : 0),
-                      ),
-                    ),
-                    child: filter,
-                  ),
-                  const SizedBox(width: _kFilterRowGap),
-                  Expanded(
-                    child: _filter == VideoSubtitleListFilter.favorites
-                        ? Row(
-                            mainAxisAlignment: MainAxisAlignment.end,
-                            children: <Widget>[
-                              Flexible(
-                                child: Text(
-                                  t.video_favorite_count(
-                                    count: _favoriteCueCount(cues),
-                                  ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context).textTheme.labelLarge
-                                      ?.copyWith(
-                                        color: cs.primary,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                ),
+                  Row(
+                    children: <Widget>[
+                      // 工具按钮默认全部平铺（命中区 ≥48dp，不再 FittedBox 整体缩小），
+                      // 面板窄到放不下才从最低优先级起收进「⋯」。
+                      Expanded(
+                        child: LayoutBuilder(
+                          builder: (BuildContext _, BoxConstraints actionBox) =>
+                              Align(
+                                alignment: Alignment.centerLeft,
+                                child: buildActionStrip(actionBox.maxWidth),
                               ),
-                              if (showExport)
-                                FushiTooltip(
-                                  message:
-                                      t.video_subtitle_list_export_favorites,
-                                  child: FushiIconButtonControl(
-                                    onPressed: _favoriteCueCount(cues) == 0
-                                        ? null
-                                        : () => widget.onExportFavorites!(
-                                            _favoriteCuesForExport(
-                                              widget.controller.cues,
+                        ),
+                      ),
+                      if (closeButton != null) ...<Widget>[
+                        const SizedBox(width: 4),
+                        closeButton,
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  SizedBox(
+                    height: 36,
+                    // BUG-4249：分段先按自身内容取宽，右侧收藏计数只拿剩下的。
+                    child: LayoutBuilder(
+                      builder: (BuildContext _, BoxConstraints filterBox) => Row(
+                        children: <Widget>[
+                          ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxWidth: math.max(
+                                0,
+                                filterBox.maxWidth -
+                                    _kFilterRowGap -
+                                    (showExport ? _kFilterRowExportExtent : 0),
+                              ),
+                            ),
+                            child: filter,
+                          ),
+                          const SizedBox(width: _kFilterRowGap),
+                          Expanded(
+                            child: _filter == VideoSubtitleListFilter.favorites
+                                ? Row(
+                                    mainAxisAlignment: MainAxisAlignment.end,
+                                    children: <Widget>[
+                                      Flexible(
+                                        child: Text(
+                                          t.video_favorite_count(
+                                            count: _favoriteCueCount(cues),
+                                          ),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .labelLarge
+                                              ?.copyWith(
+                                                color: cs.primary,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                        ),
+                                      ),
+                                      if (showExport)
+                                        FushiTooltip(
+                                          message: t
+                                              .video_subtitle_list_export_favorites,
+                                          child: FushiIconButtonControl(
+                                            onPressed:
+                                                _favoriteCueCount(cues) == 0
+                                                ? null
+                                                : () =>
+                                                      widget.onExportFavorites!(
+                                                        _favoriteCuesForExport(
+                                                          widget
+                                                              .controller
+                                                              .cues,
+                                                        ),
+                                                      ),
+                                            style: IconButton.styleFrom(
+                                              fixedSize: const Size.square(
+                                                _kFilterRowExportExtent,
+                                              ),
+                                              minimumSize: const Size.square(
+                                                _kFilterRowExportExtent,
+                                              ),
+                                              padding: EdgeInsets.zero,
+                                              tapTargetSize:
+                                                  MaterialTapTargetSize
+                                                      .shrinkWrap,
+                                            ),
+                                            color: cs.onSurfaceVariant,
+                                            icon: const FushiIcon(
+                                              FushiIcons.share,
+                                              size: 20,
                                             ),
                                           ),
-                                    style: IconButton.styleFrom(
-                                      fixedSize: const Size.square(
-                                        _kFilterRowExportExtent,
-                                      ),
-                                      minimumSize: const Size.square(
-                                        _kFilterRowExportExtent,
-                                      ),
-                                      padding: EdgeInsets.zero,
-                                      tapTargetSize:
-                                          MaterialTapTargetSize.shrinkWrap,
-                                    ),
-                                    color: cs.onSurfaceVariant,
-                                    icon: const FushiIcon(
-                                      FushiIcons.share,
-                                      size: 20,
-                                    ),
-                                  ),
-                                ),
-                            ],
-                          )
-                        : const SizedBox.shrink(),
+                                        ),
+                                    ],
+                                  )
+                                : const SizedBox.shrink(),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
                 ],
-              ),
-            ),
+              );
+            },
           ),
           // 搜索：展开成 M3E 搜索栏（收起时不占高度）。
           AnimatedSize(

@@ -594,7 +594,7 @@ extension _VideoWebSource on _VideoFushiPageState {
       }
       // YouTube 直播回放的聊天回放跟着视频走（C7c1ck6RMU，与 mpv 流同一个探测）：是已落书的
       // 这一集就探测；站内点去了别的视频先撤掉，那一集落书后（[_bindWebEpisode]）再探测。
-      unawaited(_loadLiveChatForCurrentVideo());
+      unawaited(_loadYoutubeWatchNextForCurrentVideo());
     }
     if (!listEquals(state.siteTracks, _webSiteTracks) ||
         state.siteTrackCurrent != _webSiteTrackCurrent) {
@@ -753,7 +753,7 @@ extension _VideoWebSource on _VideoFushiPageState {
             mode: appModel.videoResumeMode,
           )
         : null;
-    unawaited(_loadLiveChatForCurrentVideo());
+    unawaited(_loadYoutubeWatchNextForCurrentVideo());
   }
 
   /// 把库里这部剧已落书的各集收进它的 playlist 合集（GBDddvjDsj / BUG-4024：继续观看 /

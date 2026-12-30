@@ -26,61 +26,27 @@ library;
 import 'dart:async';
 import 'dart:collection' show UnmodifiableListView;
 import 'dart:convert' show jsonDecode;
-import 'dart:isolate' show Isolate;
 
 import 'package:fushi_engine/foundation/engine_log.dart' show engineLog;
+import 'package:fushi_engine/media/video/live_chat_entry.dart';
+import 'package:fushi_engine/media/video/youtube_innertube.dart';
 import 'package:fushi_engine/media/video/youtube_source_resolver.dart'
-    show kYoutubeConnectTimeout;
-import 'package:fushi_engine/utils/net/app_http.dart'
-    show createAppHttpIoClient;
+    show cachedYoutubeVisitorData;
 import 'package:http/http.dart' as http;
 import 'package:meta/meta.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart' as yt;
 
+export 'package:fushi_engine/media/video/live_chat_entry.dart';
+
 /// innertube WEB client 版本号（2026-11 网页实测值）。接口对旧版本号长期兼容；真被拒时
 /// 换成 watch 页 `INNERTUBE_CLIENT_VERSION` 的当前值即可。
-const String kYoutubeChatWebClientVersion = '2.20261119.07.00';
+const String kYoutubeChatWebClientVersion = kYoutubeInnertubeWebClientVersion;
 
 /// 单次请求上限：连上后被 tarpit 时不让聊天栏永远停在「加载中」。
-const Duration kYoutubeChatRequestTimeout = Duration(seconds: 20);
+const Duration kYoutubeChatRequestTimeout = kYoutubeInnertubeRequestTimeout;
 
-/// 一条聊天回放消息。[offsetMs] 是它在视频时间轴上的位置（`videoOffsetTimeMsec`）。
-@immutable
-class YoutubeChatMessage {
-  const YoutubeChatMessage({
-    required this.id,
-    required this.offsetMs,
-    required this.author,
-    required this.text,
-    this.paidAmount,
-  });
-
-  final String id;
-  final int offsetMs;
-  final String author;
-
-  /// 正文：文字段原样拼接；Unicode 表情是字符本身；频道自定义表情用它的短码
-  /// （`:_shukkin:`，与 YouTube 图片的替代文本一致）。
-  final String text;
-
-  /// Super Chat 金额（`¥1,000`）；普通消息为 null。
-  final String? paidAmount;
-
-  @override
-  bool operator ==(Object other) =>
-      other is YoutubeChatMessage &&
-      other.id == id &&
-      other.offsetMs == offsetMs &&
-      other.author == author &&
-      other.text == text &&
-      other.paidAmount == paidAmount;
-
-  @override
-  int get hashCode => Object.hash(id, offsetMs, author, text, paidAmount);
-
-  @override
-  String toString() => 'YoutubeChatMessage($offsetMs, $author: $text)';
-}
+/// Compatibility alias for the shared [LiveChatEntry] contract.
+typedef YoutubeChatMessage = LiveChatEntry;
 
 /// `get_live_chat_replay` 的一页。
 @immutable
@@ -264,45 +230,22 @@ typedef YoutubeChatReplayPageFetch =
     );
 
 /// innertube 请求体的 client 段（两个接口共用）。
-Map<String, Object?> _innertubeContext() => <String, Object?>{
-  'client': <String, Object?>{
-    'clientName': 'WEB',
-    'clientVersion': kYoutubeChatWebClientVersion,
-    'hl': 'ja',
-  },
-};
+Map<String, Object?> _innertubeContext({String? visitorData}) =>
+    youtubeInnertubeWebContext(hl: 'ja', visitorData: visitorData);
 
 yt.YoutubeHttpClient _createChatHttpClient(http.Client? transport) =>
-    yt.YoutubeHttpClient(
-      transport ??
-          createAppHttpIoClient(connectionTimeout: kYoutubeConnectTimeout),
-    );
+    createYoutubeInnertubeHttpClient(transport: transport);
 
 Future<String> _postInnertube(
   yt.YoutubeHttpClient http,
   String endpoint,
-  Map<String, Object?> body,
-) async {
-  final String text = await http
-      .postString(
-        Uri.parse(
-          'https://www.youtube.com/youtubei/v1/$endpoint?prettyPrint=false',
-        ),
-        body: body,
-        headers: const <String, String>{'content-type': 'application/json'},
-      )
-      .timeout(kYoutubeChatRequestTimeout);
-  return text;
-}
+  Map<String, Object?> body, {
+  String? visitorData,
+}) => postYoutubeInnertube(http, endpoint, body, visitorData: visitorData);
 
 /// 在后台 isolate 里把响应正文 [body] 解成 [T]（BUG-5411）。
-///
-/// 必须是**独立的顶层函数**：传给 [Isolate.run] 的闭包会连同它所在作用域链上被任何闭包
-/// 捕获的变量一起拷进消息。写在 IO 函数体里时，那条链上挂着 HTTP client——连接池里有
-/// 未完成的 `Future` / 原生 socket，拷贝直接抛 `Illegal argument in isolate message`，
-/// 探测永远失败。这里的作用域只有 [body] 与顶层函数 [decode]，二者都可发送。
 Future<T> _decodeOffMainIsolate<T>(String body, T Function(String) decode) =>
-    Isolate.run(() => decode(body));
+    decodeYoutubeJsonOffMainIsolate(body, decode);
 
 /// 一次「这个视频有没有聊天回放」探测的结果（BUG-5411：「没有」与「查不了」必须分开）。
 sealed class YoutubeChatReplayProbe {
@@ -336,12 +279,13 @@ Future<YoutubeChatReplayProbe> probeYoutubeChatReplay(
   String videoId, {
   @visibleForTesting http.Client? transport,
 }) async {
+  final String? visitorData = cachedYoutubeVisitorData();
   final yt.YoutubeHttpClient client = _createChatHttpClient(transport);
   try {
     final String body = await _postInnertube(client, 'next', <String, Object?>{
-      'context': _innertubeContext(),
+      'context': _innertubeContext(visitorData: visitorData),
       'videoId': videoId,
-    });
+    }, visitorData: visitorData);
     final String? entry = await _decodeOffMainIsolate(
       body,
       decodeYoutubeChatReplayEntry,
@@ -406,10 +350,15 @@ class YoutubeChatReplayHttpFetcher {
     String continuation,
     int playerOffsetMs,
   ) async {
+    final String? visitorData = cachedYoutubeVisitorData();
     final String body = await _postInnertube(
       _http,
       'live_chat/get_live_chat_replay',
-      youtubeChatReplayRequestBody(continuation, playerOffsetMs),
+      <String, Object?>{
+        ...youtubeChatReplayRequestBody(continuation, playerOffsetMs),
+        'context': _innertubeContext(visitorData: visitorData),
+      },
+      visitorData: visitorData,
     );
     return _decodeOffMainIsolate(body, decodeYoutubeChatReplayPage);
   }
@@ -426,23 +375,8 @@ YoutubeChatReplayPage decodeYoutubeChatReplayPage(String body) {
   return parseYoutubeChatReplayPage(decoded.cast<String, Object?>());
 }
 
-/// 聊天回放会话的状态。
-enum YoutubeChatReplayStatus {
-  /// 还没取过（或刚跳转，旧窗口已清）且没有请求在途。
-  idle,
-
-  /// 有请求在途。
-  loading,
-
-  /// 已有一段连续窗口，可接着往后取。
-  ready,
-
-  /// 窗口已到聊天回放末尾（再往后没有消息）。
-  ended,
-
-  /// 最近一次请求失败；[YoutubeChatReplaySession.retry] 之前不再自动请求。
-  failed,
-}
+/// Compatibility alias for the shared [LiveChatStatus] contract.
+typedef YoutubeChatReplayStatus = LiveChatStatus;
 
 /// 一个视频的聊天回放会话：持有「播放头附近的一段连续消息窗口」并按播放进度分页。
 ///
@@ -673,16 +607,7 @@ class YoutubeChatReplaySession {
 
 /// [messages]（按时间升序）里 `offsetMs <= positionMs` 的条数——即播放到此刻「已经发出」
 /// 的消息数（二分）。
-int youtubeChatVisibleCount(List<YoutubeChatMessage> messages, int positionMs) {
-  int lo = 0;
-  int hi = messages.length;
-  while (lo < hi) {
-    final int mid = (lo + hi) >> 1;
-    if (messages[mid].offsetMs <= positionMs) {
-      lo = mid + 1;
-    } else {
-      hi = mid;
-    }
-  }
-  return lo;
-}
+int youtubeChatVisibleCount(
+  List<YoutubeChatMessage> messages,
+  int positionMs,
+) => liveChatVisibleCount(messages, positionMs);

@@ -53,17 +53,13 @@ extension _VideoSidePanel on _VideoFushiPageState {
       kind: kind,
       alignment: _sidePanelAlignmentForSlot(sourceSlot),
     );
-    // 与 push-aside 字幕列表互斥（TODO-314）：开任何浮层都先关字幕列表。
-    if (_subtitleListVisible.value) {
-      _subtitleListVisible.value = false;
+    // Close unified push-aside sidebar (subtitles / comments / chat).
+    if (_activeSidebarTab.value != null) {
+      _activeSidebarTab.value = null;
     }
     // TODO-638：开任何浮层都关掉 push-aside 剧集列表（与字幕列表同处右栏，互斥）。
     if (_episodeListVisible.value) {
       _episodeListVisible.value = false;
-    }
-    // 聊天回放栏同处右栏：开浮层面板时一并收起（拍板台 zTedU_pOQF）。
-    if (_liveChatVisible.value) {
-      _liveChatVisible.value = false;
     }
     // BUG-253：开面板时不再唤起背景控制条（旧 [_pokeControlsVisible]），而是立刻把
     // 已经在显示的 media_kit 控制条 / 右侧 rail 镜像收起，避免它们冒在面板后面。

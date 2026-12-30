@@ -352,7 +352,7 @@ extension _VideoEpisode on _VideoFushiPageState {
           youtubePlaylistId: _streamBookYoutubePlaylistId,
           webBackToBrowser: widget.webBackToBrowser,
           // BUG-2043：字幕列表随集常驻——换集前开着就带到新页，不再随旧页一起丢。
-          initialSubtitleListVisible: _subtitleListVisible.value,
+          initialSubtitleListVisible: _isSubtitleSidebarOpen,
           initialFullscreen: plan.handOverNativeFullscreen,
           // cehHSgF04K：沉浸锁定随集常驻（手动换集与自动连播同一条路径）。
           initialImmersiveLocked: _immersiveLocked.value,
@@ -588,11 +588,10 @@ extension _VideoEpisode on _VideoFushiPageState {
       _clearRailHover();
       // 与浮层互斥：开剧集轨道前关掉任何打开的浮层（设置/音轨/倍速等）。
       _hideVideoControlEditOverlay(revealControls: false);
-      // 与字幕列表互斥：同一时刻右栏只占其一。
-      if (_subtitleListVisible.value) {
-        _closeSubtitleJumpList();
+      // Mutually exclusive with the unified push-aside sidebar.
+      if (_isSidebarOpen) {
+        _closeSidebar();
       }
-      if (_liveChatVisible.value) _liveChatVisible.value = false;
       _episodeListVisible.value = true;
       if (_videoSidePanel.value != null) {
         _hideVideoSidePanel();

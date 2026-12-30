@@ -137,6 +137,10 @@ class YoutubeVisitorIdentityCache {
 final YoutubeVisitorIdentityCache _sharedYoutubeVisitorIdentityCache =
     YoutubeVisitorIdentityCache();
 
+/// Returns the currently cached validated `visitorData` if any (read-only).
+String? cachedYoutubeVisitorData({YoutubeVisitorIdentityCache? cache}) =>
+    (cache ?? _sharedYoutubeVisitorIdentityCache).getValid();
+
 /// Clears the process-wide `visitorData` cache (tests only).
 @visibleForTesting
 void resetSharedYoutubeVisitorIdentityCacheForTest() =>

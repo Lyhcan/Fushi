@@ -238,4 +238,112 @@ void main() {
     });
     expect(parts, <String>['日', '本', '語'], reason: 'Caret stays at 1');
   });
+
+  testWidgets('onInterceptTap consumes special spans without firing onLookup', (
+    WidgetTester tester,
+  ) async {
+    const Key paragraph = ValueKey<String>('paragraph');
+    const String text = 'Jump to 9:59 now';
+    final List<int> interceptedOffsets = <int>[];
+    final List<int> lookups = <int>[];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 300,
+            child: SubtitleTranscriptText(
+              text: text,
+              textKey: paragraph,
+              style: subtitleTranscriptTextStyle(fontSize: 16, selected: false),
+              onInterceptTap: (int _, int utf16Offset) {
+                if (utf16Offset >= 8 && utf16Offset < 12) {
+                  interceptedOffsets.add(utf16Offset);
+                  return true;
+                }
+                return false;
+              },
+              onLookup: (int index, Rect _) => lookups.add(index),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final RenderParagraph render = tester.renderObject<RenderParagraph>(
+      find.byKey(paragraph),
+    );
+    final Offset tsPoint = render
+        .getBoxesForSelection(
+          const TextSelection(baseOffset: 8, extentOffset: 12),
+        )
+        .first
+        .toRect()
+        .center;
+    await tester.tapAt(render.localToGlobal(tsPoint));
+    await tester.pump();
+    expect(interceptedOffsets.length, 1);
+    expect(lookups, isEmpty);
+
+    final Offset wordPoint = render
+        .getBoxesForSelection(
+          const TextSelection(baseOffset: 0, extentOffset: 1),
+        )
+        .first
+        .toRect()
+        .center;
+    await tester.tapAt(render.localToGlobal(wordPoint));
+    await tester.pump();
+    expect(lookups.single, 0);
+  });
+
+  testWidgets(
+    'long 2,000+ char paragraph hit-tests via O(1) RenderParagraph path',
+    (WidgetTester tester) async {
+      const Key paragraph = ValueKey<String>('paragraph');
+      final String text = List<String>.filled(220, 'Hello world! ').join();
+      expect(text.length, greaterThan(2000));
+      final List<int> lookups = <int>[];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 320,
+              child: SubtitleTranscriptText(
+                text: text,
+                textKey: paragraph,
+                style: subtitleTranscriptTextStyle(
+                  fontSize: 14,
+                  selected: false,
+                ),
+                onLookup: (int index, Rect _) => lookups.add(index),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      final RenderParagraph render = tester.renderObject<RenderParagraph>(
+        find.byKey(paragraph),
+      );
+      final Offset local = render
+          .getBoxesForSelection(
+            const TextSelection(baseOffset: 0, extentOffset: 1),
+          )
+          .first
+          .toRect()
+          .center;
+      final SubtitleListCharHit? hit = subtitleListCharHitFromParagraph(
+        render,
+        text,
+        localPosition: local,
+        globalPosition: render.localToGlobal(local),
+      );
+      expect(hit?.graphemeIndex, 0);
+      await tester.tapAt(render.localToGlobal(local));
+      await tester.pump();
+      expect(lookups, <int>[0]);
+    },
+  );
 }

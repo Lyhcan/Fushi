@@ -91,71 +91,24 @@ extension _VideoSubtitle on _VideoFushiPageState {
   /// 已请求到第 N 次」的**水位线**（基线由 [_toggleSubtitleJumpList] 打开分支归零），
   /// 由面板在挂载时自己对齐，而不是「必须在我监听的瞬间刚好 +1」的边沿事件。
   void _requestSubtitleListSearch() {
-    if (!_subtitleListVisible.value) {
+    if (!_isSubtitleSidebarOpen) {
       _toggleSubtitleJumpList();
     }
     _subtitleSearchRequests.value = _subtitleSearchRequests.value + 1;
   }
 
   void _toggleSubtitleJumpList() {
-    // 竖屏学习版式：字幕列表常驻下半屏，按钮只把页签切回字幕（拍板台 P9AS-fvjJh）。
     if (_routeToPortraitPane(VideoPortraitTab.subtitles)) return;
-    final bool next = !_subtitleListVisible.value;
-    if (next) {
-      // PR#1032 审查 B1：面板会话开始 = 搜索请求水位线归零。放在**打开**分支而不是关闭分支，
-      // 因为关闭有一条绕过 [_closeSubtitleJumpList] 的路径（`_showVideoSidePanel` 直接
-      // 置 false），而打开只有这一处，归零在这里才是无条件成立的。
-      _subtitleSearchRequests.value = 0;
-      _clearRailHover();
-      // 与浮层互斥：开 push-aside 字幕列表前关掉任何打开的浮层（设置/音轨/倍速等）。
-      _hideVideoControlEditOverlay(revealControls: false);
-      // 与剧集列表互斥（TODO-638）：同一时刻右栏只占其一。
-      if (_episodeListVisible.value) {
-        _closeEpisodeList();
-      }
-      // 与聊天回放栏互斥（同为右侧推挤式侧栏）。
-      if (_liveChatVisible.value) _liveChatVisible.value = false;
-      _subtitleListVisible.value = true;
-      if (_videoSidePanel.value != null) {
-        _hideVideoSidePanel();
-      }
-      // If opened while navigating by controller / keyboard, land row selection
-      // on the active cue without stealing desktop keyboard focus (BUG-2040).
-      if (FocusManager.instance.highlightMode ==
-          FocusHighlightMode.traditional) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && _subtitleListVisible.value) {
-            _sidebarGamepadController.enterGamepadMode();
-          }
-        });
-      }
-      // TODO-566：打开字幕列表时不再异步整表重查收藏 DB。收藏缓存
-      // _favoritedVideoSentences 是单一真相源：视频 load 时由收藏缓存刷新方法预填
-      // 一次，之后列表行 toggle / 查词浮层 toggle 都增量维护它。原先打开面板时再异步
-      // 刷新一次，让面板先以旧缓存渲染、DB 往返后才 setState 重建，已收藏行的实心星标
-      // 要「等一会」才出现。改为纯读已填充缓存 → 星标随面板同帧 O(1) 渲染，无异步延迟。
-      //
-      // BUG-371：不再 _markControlsVisible(false)。字幕跳转列表是 push-aside 侧栏（画面
-      // 挤窄到左侧、不遮控制条），开列表时控制条 / 左右浮动 rail 应继续在被挤窄的画面上
-      // 可见可用（与 [_videoSidePanel] 真 overlay 不同，后者盖控制条故仍收起）。控制条本
-      // 由 media_kit 真实可见性驱动（[_pokeControlsVisible] / hover），不在此强制收起。
-      _focusOwnership.reclaim(FocusReclaimCause.overlayClosed);
+    if (!_isSubtitleSidebarOpen) {
+      _openSidebarTab(VideoSidebarTab.subtitles);
     } else {
       _closeSubtitleJumpList();
     }
   }
 
-  /// 关闭 push-aside 字幕跳转列表（TODO-637）。**三条关闭路径的单一真相源**：
-  /// 面板头部 × 按钮（[onClose]）、Esc 键、控制条字幕按钮（后两者经
-  /// [_toggleSubtitleJumpList] 的关闭分支）都调它，避免「关闭副作用各写一份」分叉。
-  /// 关闭时必须：隐藏列表（[_subtitleListVisible]）、唤回控制条
-  /// （[_pokeControlsVisible]）、把焦点归还视频（[_focusOwnership]，否则键盘 / 手柄
-  /// 后续失焦）。
   void _closeSubtitleJumpList() {
-    _sidebarGamepadController.exitGamepadMode();
-    _subtitleListVisible.value = false;
-    _pokeControlsVisible();
-    _focusOwnership.reclaim(FocusReclaimCause.overlayClosed);
+    if (!_isSubtitleSidebarOpen) return;
+    _closeSidebar();
   }
 
   /// 点字幕跳转列表里某句：seek 到该 cue 起点（复用现成 [VideoPlayerController.skipToCue]）
@@ -5792,123 +5745,8 @@ extension _VideoSubtitle on _VideoFushiPageState {
     _rebuild(() => _currentSubtitleSource = SubtitleSource.offSentinel);
   }
 
-  /// [_videoWithSubtitlePanel] 的「画面格 + 右侧字幕列表列」。列宽在 0 ↔ panelWidth
-  /// 之间伸缩、画面格让位，几何与动画规则（面板收起全程保留、动画期间画面宽度冻结）
-  /// 全在 [VideoPushAsideRow]；这里只算面板宽度并装配 [VideoSubtitleJumpPanel]。
-  Widget _subtitleJumpSidePanel(
-    VideoPlayerController controller,
-    bool visible,
-    Widget content,
-  ) {
-    final ColorScheme cs = _videoChromeColorScheme(context);
-    final double screenWidth = MediaQuery.sizeOf(context).width;
-    // BUG-877：面板宽度可自定义并持久化。未自定义（存值 0）时按屏宽自适应；用户拖拽左边缘
-    // 把手改宽后存实际像素、跨开关 / 跨重启记住。存值 / 拖拽值都再 clamp 到 [minWidth,
-    // maxWidth]（防跨设备屏宽差异下越界，且面板不至于宽到吞掉整块画面）。
-    final double autoWidth = (screenWidth * 0.28).clamp(240.0, 420.0);
-    const double minPanelWidth = 240.0;
-    final double maxPanelWidth = (screenWidth * 0.6).clamp(
-      minPanelWidth,
-      720.0,
-    );
-    final double storedWidth = appModel.videoSubtitleListWidth;
-    final double panelWidth =
-        (_subtitleListWidthDrag ?? (storedWidth > 0 ? storedWidth : autoWidth))
-            .clamp(minPanelWidth, maxPanelWidth);
-    // 侧栏是贴边布局列，底色铺进系统安全区（iOS 横屏刘海那侧、底部 home 指示条），
-    // 安全区交给面板只给内容让位（[VideoSubtitleJumpPanel.safeAreaInsets]）。以前整列
-    // 套 `SafeArea`，刘海在右时面板右边空出一大条黑（2026-10-14 用户反馈）。列宽
-    // 因此 = 内容宽 + 右侧安全区；拖拽改的仍是内容宽。
-    // iOS 横屏左右对称上报灵动岛深度：只有灵动岛真在右侧时内容才给右边让位，
-    // 在左侧（被画面那边吃掉）时右侧不再空出一条（2026-10-14 用户反馈）。
-    final EdgeInsets systemPadding = obstructedSafeInsets(
-      MediaQuery.paddingOf(context),
-      // 页面 State 监听它、变了就重建（横屏左 ↔ 右翻转 180° 时窗口尺寸与对称
-      // 的安全区都不变，只有外壳边变了），见 _onSensorHousingEdgeChanged。
-      sensorHousingEdge.value,
-    );
-    final EdgeInsets panelSafeInsets = EdgeInsets.only(
-      top: systemPadding.top,
-      right: systemPadding.right,
-      bottom: systemPadding.bottom,
-    );
-    final double columnWidth = panelWidth + panelSafeInsets.right;
-    // BUG-3888：列宽伸缩交给 [VideoPushAsideRow]——面板在收起动画全程保留（不再
-    // 当帧卸载、露出底色白条），动画帧里面板约束恒定、不重建不重排；画面格宽度在
-    // 动画期间冻结（Windows 上视频纹理逐帧换尺寸绘制会卡住 present，见该类注释）。
-    return VideoPushAsideRow(
-      open: visible,
-      width: columnWidth,
-      content: content,
-      // 收起时画面冻结在窄宽，与滑出中的列之间那条用面板整列底色填上（不露页面底色）。
-      gapColor: VideoSubtitleJumpPanel.columnSurfaceColor(
-        context,
-        colorScheme: cs,
-      ),
-      // 时长 / 曲线取 FushiMotion token（墨水屏与「减弱动态效果」自动归零）。列宽驱动
-      // 推挤布局，用不过冲的 standard：spatial 弹簧过冲会让列宽短暂超过面板、露出空隙。
-      duration: fushiMotionDuration(context, FushiMotion.short),
-      curve: FushiMotion.standard,
-      // BUG-391 r5 根因修：整列最外层包一层声明式 opaque MouseRegion（cursor:basic），
-      // 让 MouseTracker 把侧栏列视为独立 annotation、鼠标进列即进干净 basic 会话，绕开
-      // 「视频列 none 会话残留 + lastSession 去重」竞态（见 _withSidePanelOpaqueCursor）。
-      // 收起动画中列外包 IgnorePointer，annotation 不再参与命中；动画走完整列卸载。
-      builder: (BuildContext _) => _withSidePanelOpaqueCursor(
-        // BUG-391：字幕列表是 push-aside 侧栏（[_videoWithSubtitlePanel] 的
-        // Row 兄弟列），不在视频区 controls 的 cursor:none 胜出层几何内。但鼠标
-        // 从画面区（控制条 2s 淡出后 media_kit `hideMouseOnControlsRemoval` +
-        // 顶层 [_buildCursorOverlay] 把光标置 none）移进侧栏时，侧栏没有任何
-        // region 主动唤回光标 / 续命 media_kit 控制条 → 桌面 OS 光标残留隐藏态
-        // （与画面字幕盒 BUG-283 同根：cursor:none 胜出 + 缺 hover 唤回）。这里
-        // 复用字幕盒同款救场 [_handleSubtitleHover]：鼠标进 / 移动在侧栏上即
-        // [_setCursorHidden]false 让顶层胜出层让位 + [_pokeControlsVisible] 续命
-        // 控制条（避免 media_kit `mount=false` 让其自己的 cursor 置 none），使光标
-        // 在字幕列表上可见。`opaque:false` 不阻断指针下探（cue 行点击 / 查词 /
-        // 滚动照常）；仅桌面有 OS 光标语义才挂（移动端透传，零开销）。
-        _withSubtitleListCursorReveal(
-          // BUG-2040：字幕列表**不领焦点**（与剧集轨 / 侧栏刻意不同，那两个
-          // 仍走 PanelFocusScope）。它是 push-aside 侧栏、画面全程可见可点，
-          // 焦点留在画面节点上，←/→/↑/↓ seek / 音量、Enter 等视频快捷键在
-          // 列表开着时照常生效；列表本身只由指针 / 触屏操作。此前把焦点领进
-          // 列表 + 列入 [_videoNavigablePanelOpen]，裸方向键就被让位给焦点
-          // 遍历、页面还拒绝把焦点收回画面——用户看到的就是「一开字幕列表
-          // 快捷键全没了」。搜索框点开时自己拿焦点（整条视频通道按 BUG-962
-          // 让位），关掉时 Flutter 把焦点还给上一个持焦者（画面）。
-          // BUG-877：面板叠一层左边缘拖拽把手（[_subtitleListResizeHandle]）
-          // 改宽度并持久化；Stack 让把手浮在面板左边缘、不占面板内容宽度。
-          Stack(
-            children: <Widget>[
-              VideoSidebarGamepadHost.wrap(
-                controller: _sidebarGamepadController,
-                child: _buildSubtitleJumpPanel(
-                  controller,
-                  key: const ValueKey<String>('video-subtitle-jump-panel'),
-                  width: panelWidth,
-                  safeInsets: panelSafeInsets,
-                  colorScheme: cs,
-                  onClose: _closeSubtitleJumpList,
-                ),
-              ),
-              Positioned(
-                left: 0,
-                top: 0,
-                bottom: 0,
-                child: _subtitleListResizeHandle(
-                  currentWidth: panelWidth,
-                  minWidth: minPanelWidth,
-                  maxWidth: maxPanelWidth,
-                  colorScheme: cs,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
   /// 字幕跳转列表面板本体（[VideoSubtitleJumpPanel] 的全部接线）。横屏 push-aside 侧栏
-  /// （[_subtitleJumpSidePanel]）与竖屏学习版式的下半屏（portrait.part.dart）共用这一份，
+  /// （[_unifiedSidePanel]）与竖屏学习版式的下半屏（portrait.part.dart）共用这一份，
   /// 两处行为（查词 / 收藏 / 编辑 / 自动滚动 / 字号 / 页签记忆）不分叉。[onClose] 为 null
   /// 时不出 × 按钮（竖屏版式里列表常驻）。
   Widget _buildSubtitleJumpPanel(

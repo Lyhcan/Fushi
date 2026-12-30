@@ -352,16 +352,28 @@ import 'package:fushi_engine/media/video/youtube_source_resolver.dart'
         isYoutubeUrl,
         youtubeVideoIdOrNull,
         YoutubeManifestException;
+import 'package:fushi_engine/media/video/youtube_comments.dart'
+    show YoutubeComment;
 import 'package:fushi_engine/media/video/youtube_live_chat_replay.dart'
+    show YoutubeChatMessage;
+import 'package:fushi_engine/media/video/youtube_watch_next_probe.dart'
     show
-        YoutubeChatMessage,
-        YoutubeChatReplayAbsent,
-        YoutubeChatReplayAvailable,
-        YoutubeChatReplayProbe,
-        YoutubeChatReplayProbeFailed,
-        probeYoutubeChatReplay;
+        YoutubeCommentsProbe,
+        YoutubeLiveChatAbsent,
+        YoutubeLiveChatLiveAvailable,
+        YoutubeLiveChatProbe,
+        YoutubeLiveChatReplayAvailable,
+        YoutubeWatchNextFailed,
+        YoutubeWatchNextProbe,
+        YoutubeWatchNextResolved,
+        probeYoutubeWatchNext;
+import 'package:fushi/src/media/video/video_comments_controller.dart';
+import 'package:fushi/src/media/video/video_comments_panel.dart';
+import 'package:fushi/src/media/video/video_live_chat_controller.dart';
 import 'package:fushi/src/media/video/video_live_chat_panel.dart';
 import 'package:fushi/src/media/video/video_live_chat_replay.dart';
+import 'package:fushi/src/media/video/video_sidebar_host.dart';
+import 'package:fushi/src/media/video/video_youtube_live_chat.dart';
 import 'package:fushi/src/media/video/video_resource_check.dart';
 import 'package:fushi/src/media/video/video_long_press_speed_badge.dart';
 import 'package:fushi/src/media/video/video_long_press_session_detector.dart';
@@ -2681,7 +2693,14 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
   /// [Stack]（[_buildVideoControlsInner]），全屏是推到根 navigator 的独立路由、不随
   /// 本页 setState 重建（与标题 [_titleNotifier] 同源，BUG-120）。监听 notifier 才能
   /// 让窗口与全屏两种场景都随 L 键 / 入口按钮翻转可见。
-  final ValueNotifier<bool> _subtitleListVisible = ValueNotifier<bool>(false);
+  /// Unified push-aside sidebar tab (`null` = closed). Replaces the old
+  /// separate `_subtitleListVisible` and `_liveChatVisible` booleans so
+  /// landscape and fullscreen routes share a single source of truth.
+  final ValueNotifier<VideoSidebarTab?> _activeSidebarTab =
+      ValueNotifier<VideoSidebarTab?>(null);
+  VideoSidebarTab _lastShownSidebarTab = VideoSidebarTab.subtitles;
+  final ValueNotifier<int> _sidebarMetaRevision = ValueNotifier<int>(0);
+  String? _lastCommentsCountText;
   final VideoSidebarGamepadController _sidebarGamepadController =
       VideoSidebarGamepadController();
 
@@ -2713,27 +2732,38 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
         debugLabel: 'video-episode-panel-state',
       );
 
-  /// YouTube 聊天回放栏（横屏推挤式侧栏）可见性（拍板台 zTedU_pOQF）。与字幕列表 /
-  /// 选集轨道 / 浮层面板互斥，用 [ValueNotifier] 的理由同 [_subtitleListVisible]。
-  final ValueNotifier<bool> _liveChatVisible = ValueNotifier<bool>(false);
+  /// Current YouTube video ID backing the comments tab (null outside YouTube).
+  String? _youtubeVideoId;
 
-  /// 当前 YouTube 视频的聊天回放；没有聊天回放 / 不是 YouTube 流时为 null
-  /// （见 live_chat.part.dart）。
-  VideoLiveChatReplay? _liveChat;
+  /// Deduplicated `/youtubei/v1/next` probe cache & in-flight request so each
+  /// YouTube video issues at most one watch-next call.
+  Future<YoutubeWatchNextProbe>? _inFlightWatchNextProbe;
+  String? _inFlightWatchNextVideoId;
+  YoutubeWatchNextResolved? _cachedWatchNextProbe;
+  String? _cachedWatchNextVideoId;
 
-  /// [_liveChat] 绑定的播放器（位置推送源）；换了播放器就重建会话。
+  /// Player-owned lazy comments controller (zero comment page fetch until the
+  /// user opens the `Comments` tab).
+  late final VideoCommentsController _commentsController;
+  final VideoCommentsHitTester _commentsHitTester = VideoCommentsHitTester();
+  ({String commentId, int start, int count})? _commentLookupHighlight;
+
+  /// Current YouTube live chat (realtime or replay), or null when absent.
+  VideoLiveChatController? _liveChat;
+
+  /// [_liveChat] bound controller (position stream source).
   VideoPlayerController? _liveChatController;
 
-  /// 聊天回放探测代号：换源时作废还没回来的旧探测。
+  /// Watch-next probe generation counter: invalidates stale async results.
   int _liveChatProbeSeq = 0;
 
-  /// 聊天栏字符命中句柄（查词浮层 barrier 用，同 [_subtitleListHitTester]）。
+  /// Live chat character hit tester (for popup dismiss barrier & hover).
   final VideoLiveChatHitTester _liveChatHitTester = VideoLiveChatHitTester();
 
-  /// 聊天栏上正在查的词（消息 id + 字位区间）；只在查词浮层开着时显示。
+  /// Active lookup highlight inside live chat (visible only with popup open).
   ({String messageId, int start, int count})? _liveChatLookupHighlight;
 
-  /// 「聊天栏显示用户名」偏好的本页快照（偏好变了经 [_onLiveChatPrefsChanged] 重建）。
+  /// Snapshot of `videoLiveChatShowAuthor` pref.
   bool _liveChatShowAuthorPref = true;
 
   final ValueNotifier<_VideoSidePanelState?> _videoSidePanel =
@@ -4689,7 +4719,9 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     videoDiag(
       VideoDiagCategory.video,
       VideoDiagLevel.info,
-      _subtitleListVisible.value ? 'subtitle list open' : 'subtitle list close',
+      _isSidebarOpen
+          ? 'sidebar open tab=${_activeSidebarTab.value?.name}'
+          : 'sidebar close',
     );
   }
 
@@ -4724,7 +4756,12 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     attachLookupCounter(_popup);
     // 上次没写完的「看完再制卡」列表：进页就把角标亮出来（best-effort）。
     unawaited(_refreshStagedMineCount());
-    _subtitleListVisible.value = widget.initialSubtitleListVisible;
+    _activeSidebarTab.value = widget.initialSubtitleListVisible
+        ? VideoSidebarTab.subtitles
+        : null;
+    _commentsController = VideoCommentsController(
+      probe: _probeYoutubeWatchNextForComments,
+    )..addListener(_onCommentsControllerChangedForHost);
     // cehHSgF04K：换集 / 连播交接沉浸锁定态。必须在下面订阅 [_immersiveLocked] 之前
     // 赋值——控制条可见性由订阅派生，首帧就按锁定态算（不弹控制条、不先闪一下）。
     _immersiveLocked.value = widget.initialImmersiveLocked;
@@ -4740,14 +4777,9 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     _immersiveLocked.addListener(_applyControlsVisibilityFromMediaKit);
     _videoSidePanel.addListener(_applyControlsVisibilityFromMediaKit);
     _videoControlPopover.addListener(_applyControlsVisibilityFromMediaKit);
-    _subtitleListVisible.addListener(_applyControlsVisibilityFromMediaKit);
-    // BUG-3888：字幕列表开 / 关落一行诊断标记，导出的流水才能把每秒一窗的帧耗时
-    // 与开关时刻逐秒对上。诊断关着时监听里只有一次 isLoggable 判断（常量字符串，
-    // 不拼接）。
-    _subtitleListVisible.addListener(_logSubtitleListToggleForDiag);
+    _activeSidebarTab.addListener(_applyControlsVisibilityFromMediaKit);
+    _activeSidebarTab.addListener(_logSubtitleListToggleForDiag);
     _episodeListVisible.addListener(_applyControlsVisibilityFromMediaKit);
-    // 聊天回放栏与字幕列表同为推挤式侧栏：进 [_hasVideoOverlay]（光标策略）。
-    _liveChatVisible.addListener(_applyControlsVisibilityFromMediaKit);
     _videoControlEditMode.addListener(_applyControlsVisibilityFromMediaKit);
     _touchGestureEditorSession.addListener(
       _applyControlsVisibilityFromMediaKit,
@@ -8312,8 +8344,8 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     } else {
       unawaited(_loadDanmakuForVideo(null));
     }
-    // YouTube 直播回放：探测聊天回放（有才出「聊天」按钮，拍板台 zTedU_pOQF）。
-    unawaited(_loadLiveChatForCurrentVideo());
+    // YouTube watch-next probe (single /next call feeding comments & live chat).
+    unawaited(_loadYoutubeWatchNextForCurrentVideo());
     _prewarmNextEpisodeSubtitleCache();
 
     _onDiscNavigationChanged();
@@ -9296,10 +9328,9 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     _immersiveLocked.removeListener(_applyControlsVisibilityFromMediaKit);
     _videoSidePanel.removeListener(_applyControlsVisibilityFromMediaKit);
     _videoControlPopover.removeListener(_applyControlsVisibilityFromMediaKit);
-    _subtitleListVisible.removeListener(_applyControlsVisibilityFromMediaKit);
-    _subtitleListVisible.removeListener(_logSubtitleListToggleForDiag);
+    _activeSidebarTab.removeListener(_applyControlsVisibilityFromMediaKit);
+    _activeSidebarTab.removeListener(_logSubtitleListToggleForDiag);
     _episodeListVisible.removeListener(_applyControlsVisibilityFromMediaKit);
-    _liveChatVisible.removeListener(_applyControlsVisibilityFromMediaKit);
     _videoControlEditMode.removeListener(_applyControlsVisibilityFromMediaKit);
     _touchGestureEditorSession.removeListener(
       _applyControlsVisibilityFromMediaKit,
@@ -9309,11 +9340,17 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     // BUG-1798：与上面六个门控同批摘监听（顺序同理——回调读多个 notifier，先摘再 dispose）。
     _lookupOverlayActive.removeListener(_applyControlsVisibilityFromMediaKit);
     _lookupOverlayActive.dispose();
-    _subtitleListVisible.dispose();
+    _activeSidebarTab.dispose();
+    _sidebarMetaRevision.dispose();
     _subtitleSearchRequests.dispose();
     _episodeListVisible.dispose();
-    _liveChatVisible.dispose();
     _liveChatProbeSeq++;
+    _inFlightWatchNextProbe = null;
+    _inFlightWatchNextVideoId = null;
+    _cachedWatchNextProbe = null;
+    _cachedWatchNextVideoId = null;
+    _commentsController.removeListener(_onCommentsControllerChangedForHost);
+    _commentsController.dispose();
     _liveChat?.dispose();
     _liveChat = null;
     _videoSidePanel.dispose();
@@ -9468,8 +9505,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
   bool get _hasVideoOverlay =>
       _videoSidePanel.value != null ||
       _videoControlPopover.value != null ||
-      _subtitleListVisible.value ||
-      _liveChatVisible.value ||
+      _isSidebarOpen ||
       _episodeListVisible.value ||
       _videoControlEditMode.value ||
       _touchGestureEditorSession.value != null ||
@@ -10028,6 +10064,17 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     // 个屏幕外的空白一直重复查一个词」；截图里查到的词根本不在画面字幕里、只在列表面板里）。
     // exactOnly 只在点**落在列表字形盒内**才切词，点面板空白落回下方 dismiss+续播。
     // 聊天回放栏同理（[_sideListHitAt]：字幕列表 / 聊天栏同一口径）。
+    // If the user taps a clickable comment timestamp while a dictionary popup
+    // is open, dismiss the popup cleanly and seek directly to that moment.
+    final int? commentTimestampMs = _commentsHitTester.hitTestTimestamp(
+      globalPos,
+    );
+    if (commentTimestampMs != null) {
+      _popNestedPopupAt(0);
+      _pokeControlsVisible();
+      unawaited(_controller?.seekMs(commentTimestampMs));
+      return;
+    }
     final _SideListHit? listHit = _sideListHitAt(globalPos, exactOnly: true);
     if (listHit != null) {
       listHit.lookup();
@@ -10996,7 +11043,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
       hasVisibleDictionaryPopup: _hasVisiblePopup,
       controlEditActive: _videoControlEditMode.value,
       controlPopoverOpen: _videoControlPopover.value != null,
-      subtitleListVisible: _subtitleListVisible.value,
+      subtitleListVisible: _isSidebarOpen,
       episodeListVisible: _episodeListVisible.value,
       sidePanelOpen: _videoSidePanel.value != null,
       immersiveLocked: _immersiveLocked.value,
@@ -11011,7 +11058,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
       case VideoForegroundLayer.controlPopover:
         _hideControlPopover();
       case VideoForegroundLayer.subtitleList:
-        _toggleSubtitleJumpList();
+        _closeSidebar();
       case VideoForegroundLayer.episodeList:
         _closeEpisodeList();
       case VideoForegroundLayer.sidePanel:
@@ -11254,6 +11301,8 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
       // 'L' = 开/关字幕跳转列表（TODO-069）。
       toggleSubtitleList: () =>
           _runWhenImmersiveAllowsShortcuts(_toggleSubtitleJumpList),
+      toggleComments: () => _runWhenImmersiveAllowsShortcuts(_toggleComments),
+      toggleLiveChat: () => _runWhenImmersiveAllowsShortcuts(_toggleLiveChat),
       // BUG-1907：Ctrl+F = 开字幕列表并聚焦搜索框。
       searchSubtitleList: () =>
           _runWhenImmersiveAllowsShortcuts(_requestSubtitleListSearch),
@@ -11491,7 +11540,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     // controller input through the sidebar host (even when a button has no
     // video binding) without touching desktop keyboard focus (BUG-2040).
     if (!_hasVisiblePopup &&
-        (_subtitleListVisible.value || _liveChatVisible.value) &&
+        _isSidebarOpen &&
         _sidebarGamepadController.isAttached) {
       if (action == ShortcutAction.globalBack) {
         _handleVideoEscapeAction();
@@ -11534,15 +11583,11 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
       _buildVideoShortcutActions(controller),
     )[action];
     if (callback == null) return false;
-    final bool wasSidebarVisible =
-        _subtitleListVisible.value || _liveChatVisible.value;
+    final bool wasSidebarVisible = _isSidebarOpen;
     callback();
-    if (!wasSidebarVisible &&
-        (_subtitleListVisible.value || _liveChatVisible.value)) {
+    if (!wasSidebarVisible && _isSidebarOpen) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted &&
-            (_subtitleListVisible.value || _liveChatVisible.value) &&
-            _sidebarGamepadController.isAttached) {
+        if (mounted && _isSidebarOpen && _sidebarGamepadController.isAttached) {
           _sidebarGamepadController.enterGamepadMode();
         }
       });
@@ -11636,7 +11681,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
       KeyUpEvent() => _handleVideoGamepadButtonRelease(button),
       KeyRepeatEvent() =>
         (!_hasVisiblePopup &&
-                (_subtitleListVisible.value || _liveChatVisible.value) &&
+                _isSidebarOpen &&
                 _sidebarGamepadController.isAttached &&
                 (button == GamepadButton.dpadUp ||
                     button == GamepadButton.dpadDown))
@@ -12207,11 +12252,13 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     bool on;
     switch (item) {
       case VideoControlItem.subtitleList:
-        on = _subtitleListVisible.value;
+        on = _isSubtitleSidebarOpen;
+      case VideoControlItem.comments:
+        on = _isCommentsSidebarOpen;
       case VideoControlItem.episodeList:
         on = _episodeListVisible.value;
       case VideoControlItem.liveChat:
-        on = _liveChatVisible.value;
+        on = _isLiveChatSidebarOpen;
       case VideoControlItem.chapterList:
         on = panel == _VideoSidePanelKind.chapters;
       case VideoControlItem.settings:
@@ -12260,9 +12307,8 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
   /// setState / 控制器通知重建。
   late final Listenable _videoChromeToneListenable =
       Listenable.merge(<Listenable>[
-        _subtitleListVisible,
+        _activeSidebarTab,
         _episodeListVisible,
-        _liveChatVisible,
         _videoSidePanel,
         _studyClockManualPaused,
         _externalSyncDiscarded,
@@ -12687,6 +12733,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
       case VideoControlItem.previousChapter:
       case VideoControlItem.nextChapter:
       case VideoControlItem.chapterList:
+      case VideoControlItem.comments:
       case VideoControlItem.liveChat:
       case VideoControlItem.danmaku:
       case VideoControlItem.ocrFrame:
@@ -12853,6 +12900,8 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
       // 没有弹幕来源，与章节 / 选集一样直接不渲染，免得放一个按了也不会有弹幕的开关。
       case VideoControlItem.danmaku:
         return _hasDanmakuSource;
+      case VideoControlItem.comments:
+        return _hasYoutubeComments;
       // 观看统计 / 计时开关：只在计观看统计时有意义（回看态 / 原盘菜单不建 tracker，
       // 见 [_ensureWatchTracker]）。
       case VideoControlItem.statistics:
@@ -13216,6 +13265,8 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
         return Icons.last_page;
       case VideoControlItem.chapterList:
         return Icons.format_list_numbered;
+      case VideoControlItem.comments:
+        return FushiIcons.danmaku;
       case VideoControlItem.liveChat:
         return FushiIcons.forum;
       // 图标表达当前状态（同沉浸锁）：开 = 弹幕气泡，关 = 划掉的气泡。
@@ -13335,8 +13386,12 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
         return t.shortcut_action_video_next_chapter;
       case VideoControlItem.chapterList:
         return t.video_chapters;
+      case VideoControlItem.comments:
+        return t.video_comments_title;
       case VideoControlItem.liveChat:
-        return t.video_live_chat_title;
+        return _liveChat?.realtime == true
+            ? t.video_live_chat_live_title
+            : t.video_live_chat_title;
       // tooltip 说「按下会怎样」：开着时提示隐藏，关着时提示显示。
       case VideoControlItem.danmaku:
         return appModel.videoDanmakuEnabled
@@ -13543,6 +13598,9 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
       case VideoControlItem.chapterList:
         _showChapterPanel(controller, sourceSlot: sourceSlot);
         break;
+      case VideoControlItem.comments:
+        _toggleComments();
+        break;
       case VideoControlItem.liveChat:
         _toggleLiveChat();
         break;
@@ -13685,6 +13743,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
             // 弹幕开关只在用户亲手拖上播放器时出现（默认不出现，也不进「⋯」）；
             // 设置面板里另有同一个开关。
             item != VideoControlItem.danmaku &&
+            item != VideoControlItem.comments &&
             // 识别当前画面同理：默认不出现、不进「⋯」，用户拖上播放器才有。
             item != VideoControlItem.ocrFrame &&
             // 触摸手势入口同理：默认不出现、不进「⋯」，用户拖上播放器才有。
@@ -15023,6 +15082,8 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
                 // BUG-2462：F11 也是视频全屏了，同样不在弹窗里切路由。
                 ShortcutAction.globalToggleFullscreen,
                 ShortcutAction.videoToggleSubtitleList,
+                ShortcutAction.videoToggleComments,
+                ShortcutAction.videoToggleLiveChat,
                 ShortcutAction.videoToggleImmersiveLock,
                 // 对轴弹窗内再按「打开对轴」不叠第二层弹窗（与键盘直达路径一致）。
                 ShortcutAction.videoOpenSubtitleAlign,
@@ -16303,8 +16364,7 @@ class _VideoPlayerAnalogHost implements VideoAnalogSurfaceHost {
   bool get isCleanPlayback {
     if (!_state.mounted) return false;
     if (_state._hasVisiblePopup) return false;
-    if (_state._subtitleListVisible.value) return false;
-    if (_state._liveChatVisible.value) return false;
+    if (_state._isSidebarOpen) return false;
     if (_state._episodeListVisible.value) return false;
     if (_state._videoSidePanel.value != null) return false;
     return true;

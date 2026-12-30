@@ -8,10 +8,14 @@ import 'package:fushi/src/utils/components/fushi_animated_size.dart';
 import 'package:fushi/src/utils/components/fushi_floating_toolbar.dart';
 import 'package:fushi/src/utils/components/fushi_motion_tokens.dart';
 import 'package:fushi/src/utils/components/fushi_staggered_entrance.dart';
+import 'package:fushi/src/utils/components/glass/fushi_glass_chips.dart';
+import 'package:fushi/src/utils/components/glass/fushi_icon.dart';
+import 'package:fushi/src/utils/misc/platform_utils.dart'
+    show HorizontalDragScrollable;
 import 'package:fushi_audio/fushi_audio.dart' show AudioCue;
 
 /// 竖屏学习版式下半屏的页签（拍板台 P9AS-fvjJh 设计图 B）。
-enum VideoPortraitTab { subtitles, episodes, chapters, chat }
+enum VideoPortraitTab { subtitles, episodes, chapters, comments, chat }
 
 /// 页签描述：页面层按当前视频有没有选集 / 章节决定给哪几个。
 class VideoPortraitTabSpec {
@@ -367,9 +371,11 @@ class VideoPortraitCurrentCue extends StatelessWidget {
   }
 }
 
-/// 页签面板（设计图 B）：顶上一排分段页签（[adaptiveSegmentedButton]，M3E 胶囊 / Apple
-/// 分段同源）+ 可选的尾部动作，下面是当前页签内容，切换时交叉淡入。
-class VideoPortraitPane extends StatelessWidget {
+/// 页签面板（设计图 B）：少于 3 个页签且宽度充裕时使用分段按钮
+/// （[adaptiveSegmentedButton]）；3+ 页签或窄屏（如 360 dp 同时展示字幕/选集/章节/
+/// 评论/聊天）时自动切换为可横拖的紧凑胶囊条（[FushiChoiceChip]），避免任何标签截断
+/// 或溢出。
+class VideoPortraitPane extends StatefulWidget {
   const VideoPortraitPane({
     required this.tabs,
     required this.selected,
@@ -388,9 +394,57 @@ class VideoPortraitPane extends StatelessWidget {
   final List<Widget> trailing;
 
   @override
+  State<VideoPortraitPane> createState() => _VideoPortraitPaneState();
+}
+
+class _VideoPortraitPaneState extends State<VideoPortraitPane> {
+  final Map<VideoPortraitTab, GlobalKey> _chipKeys =
+      <VideoPortraitTab, GlobalKey>{};
+
+  @override
+  void initState() {
+    super.initState();
+    widget.selected.addListener(_onSelectedChanged);
+  }
+
+  @override
+  void didUpdateWidget(VideoPortraitPane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.selected, widget.selected)) {
+      oldWidget.selected.removeListener(_onSelectedChanged);
+      widget.selected.addListener(_onSelectedChanged);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.selected.removeListener(_onSelectedChanged);
+    super.dispose();
+  }
+
+  void _onSelectedChanged() {
+    final VideoPortraitTab active = widget.selected.value;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final BuildContext? ctx = _chipKeys[active]?.currentContext;
+      if (ctx != null) {
+        Scrollable.ensureVisible(
+          ctx,
+          alignment: 0.5,
+          duration: fushiMotionDuration(context, FushiMotion.short),
+          curve: FushiMotion.standard,
+        );
+      }
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final List<VideoPortraitTabSpec> tabs = widget.tabs;
+    final List<Widget> trailing = widget.trailing;
+    final EdgeInsets insets = widget.insets;
     return ValueListenableBuilder<VideoPortraitTab>(
-      valueListenable: selected,
+      valueListenable: widget.selected,
       builder: (BuildContext context, VideoPortraitTab value, Widget? _) {
         final VideoPortraitTabSpec spec = tabs.firstWhere(
           (VideoPortraitTabSpec s) => s.tab == value,
@@ -408,24 +462,87 @@ class VideoPortraitPane extends StatelessWidget {
                     children: <Widget>[
                       if (tabs.length > 1)
                         Expanded(
-                          child: adaptiveSegmentedButton<VideoPortraitTab>(
-                            context: context,
-                            segments: <ButtonSegment<VideoPortraitTab>>[
-                              for (final VideoPortraitTabSpec s in tabs)
-                                ButtonSegment<VideoPortraitTab>(
-                                  value: s.tab,
-                                  icon: Icon(s.icon),
-                                  label: Text(
-                                    s.label,
-                                    key: ValueKey<String>(
-                                      'video-portrait-tab-${s.tab.name}',
-                                    ),
+                          child: LayoutBuilder(
+                            builder: (BuildContext context, BoxConstraints box) {
+                              final bool useScrollableChips =
+                                  tabs.length >= 3 ||
+                                  box.maxWidth < tabs.length * 110;
+                              if (!useScrollableChips) {
+                                return adaptiveSegmentedButton<
+                                  VideoPortraitTab
+                                >(
+                                  context: context,
+                                  segments: <ButtonSegment<VideoPortraitTab>>[
+                                    for (final VideoPortraitTabSpec s in tabs)
+                                      ButtonSegment<VideoPortraitTab>(
+                                        value: s.tab,
+                                        icon: Icon(s.icon),
+                                        label: Text(
+                                          s.label,
+                                          key: ValueKey<String>(
+                                            'video-portrait-tab-${s.tab.name}',
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                  selected: <VideoPortraitTab>{spec.tab},
+                                  onSelectionChanged:
+                                      (Set<VideoPortraitTab> next) {
+                                        if (next.isNotEmpty) {
+                                          widget.onSelect(next.first);
+                                        }
+                                      },
+                                );
+                              }
+                              return HorizontalDragScrollable(
+                                child: SingleChildScrollView(
+                                  key: const ValueKey<String>(
+                                    'video-portrait-tab-strip',
+                                  ),
+                                  scrollDirection: Axis.horizontal,
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: <Widget>[
+                                      for (
+                                        int i = 0;
+                                        i < tabs.length;
+                                        i++
+                                      ) ...<Widget>[
+                                        if (i > 0) const SizedBox(width: 6),
+                                        FushiChoiceChip(
+                                          key: _chipKeys.putIfAbsent(
+                                            tabs[i].tab,
+                                            GlobalKey.new,
+                                          ),
+                                          avatar: FushiIcon(
+                                            tabs[i].icon,
+                                            size: 16,
+                                          ),
+                                          label: Text(
+                                            tabs[i].label,
+                                            key: ValueKey<String>(
+                                              'video-portrait-tab-${tabs[i].tab.name}',
+                                            ),
+                                            maxLines: 1,
+                                            softWrap: false,
+                                          ),
+                                          selected: tabs[i].tab == spec.tab,
+                                          showCheckmark: false,
+                                          visualDensity: VisualDensity.compact,
+                                          materialTapTargetSize:
+                                              MaterialTapTargetSize.shrinkWrap,
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 2,
+                                          ),
+                                          onSelected: (bool _) =>
+                                              widget.onSelect(tabs[i].tab),
+                                        ),
+                                      ],
+                                    ],
                                   ),
                                 ),
-                            ],
-                            selected: <VideoPortraitTab>{spec.tab},
-                            onSelectionChanged: (Set<VideoPortraitTab> next) {
-                              if (next.isNotEmpty) onSelect(next.first);
+                              );
                             },
                           ),
                         )

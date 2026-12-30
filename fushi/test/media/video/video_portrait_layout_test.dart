@@ -219,4 +219,80 @@ void main() {
     await tester.tap(find.byKey(const ValueKey<String>('tb-play')));
     expect(events, contains('play'));
   });
+
+  testWidgets(
+    '360 dp portrait renders all 5 tabs plus trailing button via scrollable chip strip with zero overflow',
+    (WidgetTester tester) async {
+      final ValueNotifier<VideoPortraitTab> selected =
+          ValueNotifier<VideoPortraitTab>(VideoPortraitTab.subtitles);
+      addTearDown(selected.dispose);
+
+      await _pumpHost(
+        tester,
+        VideoPortraitPane(
+          tabs: <VideoPortraitTabSpec>[
+            VideoPortraitTabSpec(
+              tab: VideoPortraitTab.subtitles,
+              icon: Icons.subtitles,
+              label: 'Subtitles',
+              builder: (_, __) => const Text('sub-body'),
+            ),
+            VideoPortraitTabSpec(
+              tab: VideoPortraitTab.episodes,
+              icon: Icons.playlist_play,
+              label: 'Episodes',
+              builder: (_, __) => const Text('ep-body'),
+            ),
+            VideoPortraitTabSpec(
+              tab: VideoPortraitTab.chapters,
+              icon: Icons.format_list_numbered,
+              label: 'Chapters',
+              builder: (_, __) => const Text('ch-body'),
+            ),
+            VideoPortraitTabSpec(
+              tab: VideoPortraitTab.comments,
+              icon: Icons.comment_outlined,
+              label: 'Comments',
+              builder: (_, __) => const Text('cm-body'),
+            ),
+            VideoPortraitTabSpec(
+              tab: VideoPortraitTab.chat,
+              icon: Icons.forum_outlined,
+              label: 'Live chat',
+              builder: (_, __) => const Text('lc-body'),
+            ),
+          ],
+          selected: selected,
+          onSelect: (VideoPortraitTab next) => selected.value = next,
+          insets: EdgeInsets.zero,
+          trailing: const <Widget>[SizedBox(width: 40, height: 40)],
+        ),
+        size: const Size(360, 500),
+      );
+
+      expect(tester.takeException(), isNull);
+      expect(
+        find.byKey(const ValueKey<String>('video-portrait-tab-strip')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('video-portrait-tab-comments')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('video-portrait-tab-chat')),
+        findsOneWidget,
+      );
+      await tester.ensureVisible(
+        find.byKey(const ValueKey<String>('video-portrait-tab-comments')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey<String>('video-portrait-tab-comments')),
+      );
+      await tester.pumpAndSettle();
+      expect(selected.value, VideoPortraitTab.comments);
+      expect(find.text('cm-body'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

@@ -246,9 +246,7 @@ void main() {
     );
     expect(fnStart, greaterThan(0));
     final String body = page.substring(fnStart);
-    final int sidebarCheck = body.indexOf(
-      '(_subtitleListVisible.value || _liveChatVisible.value) &&',
-    );
+    final int sidebarCheck = body.indexOf('_isSidebarOpen &&');
     final int actionNullCheck = body.indexOf(
       'if (action == null) return false;',
     );

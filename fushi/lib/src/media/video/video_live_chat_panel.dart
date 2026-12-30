@@ -1,10 +1,11 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/rendering.dart';
 import 'package:fushi/i18n/strings.g.dart';
 import 'package:fushi/src/focus/fushi_focus_scroll.dart';
 import 'package:fushi/src/media/video/subtitle_transcript_text.dart';
-import 'package:fushi/src/media/video/video_live_chat_replay.dart';
+import 'package:fushi/src/media/video/video_live_chat_controller.dart';
 import 'package:fushi/src/media/video/video_sidebar_gamepad_host.dart';
 import 'package:fushi/src/media/video/video_subtitle_jump_panel.dart'
     show VideoSubtitleJumpPanel, formatCueTimestamp;
@@ -87,6 +88,10 @@ class VideoLiveChatPanel extends StatefulWidget {
     required this.width,
     this.safeAreaInsets = EdgeInsets.zero,
     this.showAuthor = true,
+    this.showHeader = true,
+    this.showRealtimeBadge = true,
+    this.active = true,
+    this.freezeListenable,
     this.onClose,
     this.hitTester,
     this.lookupHighlightOf,
@@ -98,7 +103,7 @@ class VideoLiveChatPanel extends StatefulWidget {
 
   final VideoSidebarGamepadController? gamepadController;
 
-  final VideoLiveChatReplay chat;
+  final VideoLiveChatController chat;
 
   /// 点消息第 [graphemeIndex] 个字位查词；[charRect] 是被点字符的全局矩形。
   final void Function(
@@ -117,6 +122,22 @@ class VideoLiveChatPanel extends StatefulWidget {
   /// 是否显示发送者名字（设置「聊天栏显示用户名」）。
   final bool showAuthor;
 
+  /// Whether to draw the panel's standalone header (`title` + close button).
+  /// Set to `false` when hosted inside `VideoSidebarHost` with multiple tabs.
+  final bool showHeader;
+
+  /// Whether to draw the standalone `LIVE` badge row when [showHeader] is
+  /// `false`. `VideoSidebarHost` already displays the live dot on the `Chat`
+  /// tab and passes `false` to save vertical space.
+  final bool showRealtimeBadge;
+
+  /// Whether the viewer is currently visible/active. Setting `false` detaches
+  /// immediately so live chat polling stops while hidden or closing.
+  final bool active;
+
+  /// External freeze trigger (e.g. dictionary popup open over the panel).
+  final ValueListenable<bool>? freezeListenable;
+
   /// 头部关闭钮；null = 不出（竖屏页签里常驻）。
   final VoidCallback? onClose;
 
@@ -133,14 +154,20 @@ class VideoLiveChatPanel extends StatefulWidget {
   State<VideoLiveChatPanel> createState() => _VideoLiveChatPanelState();
 }
 
-class _VideoLiveChatPanelState extends State<VideoLiveChatPanel> {
+class _VideoLiveChatPanelState extends State<VideoLiveChatPanel>
+    with WidgetsBindingObserver {
   final ScrollController _scroll = ScrollController();
   final Map<String, GlobalKey> _textKeys = <String, GlobalKey>{};
   final Map<String, YoutubeChatMessage> _keyedMessages =
       <String, YoutubeChatMessage>{};
 
+  final Object _scrollFreezeOwner = Object();
+  final Object _lookupFreezeOwner = Object();
+
   bool _following = true;
   int? _frozenAtMs;
+  bool _viewerAttached = false;
+  bool _appForeground = true;
   int? _gamepadSelectedIndex;
   final Map<String, GlobalKey> _rowKeys = <String, GlobalKey>{};
 
@@ -164,13 +191,62 @@ class _VideoLiveChatPanelState extends State<VideoLiveChatPanel> {
   int _lastShownCount = -1;
   int _lastCurrentStart = -1;
 
+  bool get _isRealtime => widget.chat.realtime;
+
+  static bool _isLifecycleForeground(AppLifecycleState? state) =>
+      state == null ||
+      state == AppLifecycleState.resumed ||
+      state == AppLifecycleState.inactive;
+
+  void _syncViewerAttachment() {
+    final bool shouldAttach = widget.active && (!_isRealtime || _appForeground);
+    if (shouldAttach && !_viewerAttached) {
+      _viewerAttached = true;
+      widget.chat.attachViewer();
+    } else if (!shouldAttach && _viewerAttached) {
+      _viewerAttached = false;
+      widget.chat.detachViewer();
+    }
+  }
+
+  void _syncLookupFreeze() {
+    final bool frozen = widget.freezeListenable?.value ?? false;
+    widget.chat.freeze(_lookupFreezeOwner, frozen);
+  }
+
+  void _setFollowing(bool next, {int? frozenAtMs}) {
+    final bool changed = _following != next || _frozenAtMs != frozenAtMs;
+    _following = next;
+    _frozenAtMs = frozenAtMs;
+    if (_isRealtime) {
+      widget.chat.freeze(_scrollFreezeOwner, !next);
+    }
+    if (changed && mounted) {
+      setState(() {});
+    }
+  }
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _appForeground = _isLifecycleForeground(
+      WidgetsBinding.instance.lifecycleState,
+    );
     widget.chat.addListener(_onChatChanged);
     widget.chat.position.addListener(_onPosition);
-    widget.chat.attachViewer();
+    widget.freezeListenable?.addListener(_syncLookupFreeze);
+    _syncLookupFreeze();
+    _syncViewerAttachment();
     widget.hitTester?.bindHitTest(_hitTest);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final bool nextForeground = _isLifecycleForeground(state);
+    if (nextForeground == _appForeground) return;
+    _appForeground = nextForeground;
+    _syncViewerAttachment();
   }
 
   @override
@@ -197,14 +273,31 @@ class _VideoLiveChatPanelState extends State<VideoLiveChatPanel> {
         nextGamepad?.attach(_gamepadDelegate);
       }
     }
+    if (!identical(oldWidget.freezeListenable, widget.freezeListenable)) {
+      oldWidget.freezeListenable?.removeListener(_syncLookupFreeze);
+      widget.freezeListenable?.addListener(_syncLookupFreeze);
+    }
     if (!identical(oldWidget.chat, widget.chat)) {
       oldWidget.chat.removeListener(_onChatChanged);
       oldWidget.chat.position.removeListener(_onPosition);
-      oldWidget.chat.detachViewer();
+      oldWidget.chat.freeze(_scrollFreezeOwner, false);
+      oldWidget.chat.freeze(_lookupFreezeOwner, false);
+      if (_viewerAttached) {
+        _viewerAttached = false;
+        oldWidget.chat.detachViewer();
+      }
       widget.chat.addListener(_onChatChanged);
       widget.chat.position.addListener(_onPosition);
-      widget.chat.attachViewer();
       _resetFollow();
+      _syncLookupFreeze();
+      _syncViewerAttachment();
+    } else if (oldWidget.active != widget.active) {
+      _syncViewerAttachment();
+    } else if (!identical(
+      oldWidget.freezeListenable,
+      widget.freezeListenable,
+    )) {
+      _syncLookupFreeze();
     }
     if (!identical(oldWidget.hitTester, widget.hitTester)) {
       oldWidget.hitTester?.unbind(_hitTest);
@@ -214,11 +307,18 @@ class _VideoLiveChatPanelState extends State<VideoLiveChatPanel> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _attachedGamepadController?.detach(_gamepadDelegate);
     _attachedGamepadController = null;
+    widget.freezeListenable?.removeListener(_syncLookupFreeze);
     widget.chat.removeListener(_onChatChanged);
     widget.chat.position.removeListener(_onPosition);
-    widget.chat.detachViewer();
+    widget.chat.freeze(_scrollFreezeOwner, false);
+    widget.chat.freeze(_lookupFreezeOwner, false);
+    if (_viewerAttached) {
+      _viewerAttached = false;
+      widget.chat.detachViewer();
+    }
     widget.hitTester?.unbind(_hitTest);
     _scroll.dispose();
     super.dispose();
@@ -237,10 +337,7 @@ class _VideoLiveChatPanelState extends State<VideoLiveChatPanel> {
     );
     if (next == p.pixels) return false;
     if (_following && next > 0) {
-      setState(() {
-        _following = false;
-        _frozenAtMs = widget.chat.position.value;
-      });
+      _setFollowing(false, frozenAtMs: widget.chat.position.value);
     }
     p.jumpTo(next);
     return true;
@@ -279,7 +376,7 @@ class _VideoLiveChatPanelState extends State<VideoLiveChatPanel> {
   }
 
   void _onPosition() {
-    if (!mounted) return;
+    if (!mounted || _isRealtime) return;
     final ({int shown, int currentStart}) next = _layoutKey();
     if (next.shown == _lastShownCount &&
         next.currentStart == _lastCurrentStart) {
@@ -296,6 +393,9 @@ class _VideoLiveChatPanelState extends State<VideoLiveChatPanel> {
 
   ({int shown, int currentStart}) _layoutKey() {
     final List<YoutubeChatMessage> messages = widget.chat.messages;
+    if (_isRealtime) {
+      return (shown: messages.length, currentStart: messages.length);
+    }
     final int pos = widget.chat.positionMs;
     return (
       shown: youtubeChatVisibleCount(messages, _shownUntilMs),
@@ -314,24 +414,15 @@ class _VideoLiveChatPanelState extends State<VideoLiveChatPanel> {
     if (!userDriven) return false;
     final double pixels = n.metrics.pixels;
     if (_following && pixels > _kFollowBreakPx) {
-      setState(() {
-        _following = false;
-        _frozenAtMs = widget.chat.positionMs;
-      });
+      _setFollowing(false, frozenAtMs: widget.chat.positionMs);
     } else if (!_following && pixels <= 1) {
-      setState(() {
-        _following = true;
-        _frozenAtMs = null;
-      });
+      _setFollowing(true);
     }
     return false;
   }
 
   void _jumpToNow() {
-    setState(() {
-      _following = true;
-      _frozenAtMs = null;
-    });
+    _setFollowing(true);
     if (_scroll.hasClients) {
       _scroll.animateTo(
         0,
@@ -389,8 +480,11 @@ class _VideoLiveChatPanelState extends State<VideoLiveChatPanel> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            _buildHeader(context, cs),
-            const FushiDividerControl(height: 1),
+            if (widget.showHeader) ...<Widget>[
+              _buildHeader(context, cs),
+              const FushiDividerControl(height: 1),
+            ],
+            if (_isRealtime) _buildRealtimeStatusBanner(cs),
             Expanded(
               child: Stack(
                 children: <Widget>[
@@ -407,22 +501,102 @@ class _VideoLiveChatPanelState extends State<VideoLiveChatPanel> {
     );
   }
 
+  Widget _buildRealtimeStatusBanner(ColorScheme cs) {
+    final LiveChatStatus status = widget.chat.status;
+    if (status == LiveChatStatus.ended) {
+      return Container(
+        key: const ValueKey<String>('video-live-chat-ended-banner'),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: cs.surfaceContainerHigh,
+          border: Border(bottom: BorderSide(color: cs.outlineVariant)),
+        ),
+        child: Text(
+          t.video_live_chat_ended,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            color: cs.onSurfaceVariant,
+            fontSize: widget.fontSize - 2,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+      );
+    }
+    if (status == LiveChatStatus.ready &&
+        !widget.showHeader &&
+        widget.showRealtimeBadge) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(12, 6, 12, 2),
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: _buildLiveBadge(cs),
+        ),
+      );
+    }
+    return const SizedBox.shrink();
+  }
+
+  Widget _buildLiveBadge(ColorScheme cs) {
+    return Container(
+      key: const ValueKey<String>('video-live-chat-live-badge'),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: ShapeDecoration(
+        shape: const StadiumBorder(),
+        color: cs.errorContainer.withValues(alpha: 0.72),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Container(
+            width: 6,
+            height: 6,
+            decoration: BoxDecoration(color: cs.error, shape: BoxShape.circle),
+          ),
+          const SizedBox(width: 5),
+          Text(
+            t.video_live_chat_live_badge,
+            style: TextStyle(
+              color: cs.onErrorContainer,
+              fontSize: widget.fontSize - 3,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildHeader(BuildContext context, ColorScheme cs) {
     final VoidCallback? onClose = widget.onClose;
+    final bool showLiveBadge =
+        _isRealtime && widget.chat.status == LiveChatStatus.ready;
     return Padding(
       padding: const EdgeInsets.only(left: 16, right: 4, top: 4, bottom: 4),
       child: Row(
         children: <Widget>[
           Expanded(
-            child: Text(
-              t.video_live_chat_title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: cs.onSurface,
-                fontSize: widget.fontSize + 1,
-                fontWeight: FontWeight.w600,
-              ),
+            child: Row(
+              children: <Widget>[
+                Flexible(
+                  child: Text(
+                    _isRealtime
+                        ? t.video_live_chat_live_title
+                        : t.video_live_chat_title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: cs.onSurface,
+                      fontSize: widget.fontSize + 1,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                if (showLiveBadge) ...<Widget>[
+                  const SizedBox(width: 8),
+                  _buildLiveBadge(cs),
+                ],
+              ],
             ),
           ),
           // 方案 b：Apple 风格是文字「完成」，MD3 是 ×。
@@ -460,11 +634,14 @@ class _VideoLiveChatPanelState extends State<VideoLiveChatPanel> {
       final bool loading =
           status == YoutubeChatReplayStatus.loading ||
           status == YoutubeChatReplayStatus.idle;
-      return _buildHint(
-        cs,
-        loading ? t.video_live_chat_loading : t.video_live_chat_empty,
-        loading: loading,
-      );
+      final String hint = _isRealtime
+          ? (loading
+                ? t.video_live_chat_live_loading
+                : (status == LiveChatStatus.ended
+                      ? t.video_live_chat_ended
+                      : t.video_live_chat_live_empty))
+          : (loading ? t.video_live_chat_loading : t.video_live_chat_empty);
+      return _buildHint(cs, hint, loading: loading);
     }
     final int pos = widget.chat.positionMs;
     final TextStyle textStyle = TextStyle(
@@ -494,7 +671,7 @@ class _VideoLiveChatPanelState extends State<VideoLiveChatPanel> {
                 cs,
                 m,
                 textStyle,
-                current: videoLiveChatIsCurrent(m, pos),
+                current: !_isRealtime && videoLiveChatIsCurrent(m, pos),
                 gamepadSelected: i == _gamepadSelectedIndex,
               ),
             );
@@ -543,13 +720,12 @@ class _VideoLiveChatPanelState extends State<VideoLiveChatPanel> {
     if (_gamepadSelectedIndex == hitIndex) {
       return false;
     }
-    setState(() {
-      _gamepadSelectedIndex = hitIndex;
-      if (_following && hitIndex > 0) {
-        _following = false;
-        _frozenAtMs = widget.chat.positionMs;
-      }
-    });
+    _gamepadSelectedIndex = hitIndex;
+    if (_following && hitIndex > 0) {
+      _setFollowing(false, frozenAtMs: widget.chat.positionMs);
+    } else {
+      setState(() {});
+    }
     return true;
   }
 
@@ -561,13 +737,12 @@ class _VideoLiveChatPanelState extends State<VideoLiveChatPanel> {
     // toward older messages (higher index) and Down toward newer messages.
     final int current = _gamepadSelectedIndex ?? 0;
     final int next = (current - delta).clamp(0, shown - 1);
-    setState(() {
-      _gamepadSelectedIndex = next;
-      if (_following && next > 0) {
-        _following = false;
-        _frozenAtMs = widget.chat.positionMs;
-      }
-    });
+    _gamepadSelectedIndex = next;
+    if (_following && next > 0) {
+      _setFollowing(false, frozenAtMs: widget.chat.positionMs);
+    } else {
+      setState(() {});
+    }
     _revealGamepadRow(next);
     return true;
   }
@@ -635,9 +810,16 @@ class _VideoLiveChatPanelState extends State<VideoLiveChatPanel> {
       cs,
       selected: current,
     );
+    final RichLiveChatEntry? rich = m is RichLiveChatEntry ? m : null;
+    final String badgePrefix = rich?.prefix ?? '';
+    final Color authorColor = rich?.authorArgb != null
+        ? Color(rich!.authorArgb!)
+        : secondary;
     final String? amount = m.paidAmount;
     final bool showMeta =
-        (widget.showAuthor && m.author.isNotEmpty) || amount != null;
+        (widget.showAuthor && m.author.isNotEmpty) ||
+        badgePrefix.isNotEmpty ||
+        amount != null;
     return KeyedSubtree(
       key: ValueKey<String>('video-live-chat-row-${m.id}'),
       child: DecoratedBox(
@@ -655,16 +837,20 @@ class _VideoLiveChatPanelState extends State<VideoLiveChatPanel> {
         child: SubtitleTranscriptRow(
           colorScheme: cs,
           selected: current,
-          leading: Text(
-            formatCueTimestamp(m.offsetMs),
-            maxLines: 1,
-            softWrap: false,
-            style: TextStyle(
-              color: secondary,
-              fontSize: widget.fontSize - 2,
-              fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
-            ),
-          ),
+          leading: _isRealtime
+              ? const SizedBox.shrink()
+              : Text(
+                  formatCueTimestamp(m.offsetMs),
+                  maxLines: 1,
+                  softWrap: false,
+                  style: TextStyle(
+                    color: secondary,
+                    fontSize: widget.fontSize - 2,
+                    fontFeatures: const <FontFeature>[
+                      FontFeature.tabularFigures(),
+                    ],
+                  ),
+                ),
           text: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
@@ -673,10 +859,21 @@ class _VideoLiveChatPanelState extends State<VideoLiveChatPanel> {
                 Text.rich(
                   TextSpan(
                     children: <InlineSpan>[
+                      if (badgePrefix.isNotEmpty)
+                        TextSpan(
+                          text: badgePrefix,
+                          style: TextStyle(
+                            color: authorColor,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
                       if (widget.showAuthor && m.author.isNotEmpty)
-                        TextSpan(text: m.author),
-                      if (widget.showAuthor &&
-                          m.author.isNotEmpty &&
+                        TextSpan(
+                          text: m.author,
+                          style: TextStyle(color: authorColor),
+                        ),
+                      if ((widget.showAuthor && m.author.isNotEmpty ||
+                              badgePrefix.isNotEmpty) &&
                           amount != null)
                         const TextSpan(text: '  '),
                       if (amount != null)
@@ -735,7 +932,11 @@ class _VideoLiveChatPanelState extends State<VideoLiveChatPanel> {
                   key: const ValueKey<String>('video-live-chat-jump-to-now'),
                   onPressed: _jumpToNow,
                   icon: const FushiIcon(FushiIcons.arrowDown),
-                  label: Text(t.video_live_chat_jump_to_now),
+                  label: Text(
+                    _isRealtime
+                        ? t.video_live_chat_back_to_new
+                        : t.video_live_chat_jump_to_now,
+                  ),
                 ),
               ),
             ),
@@ -778,7 +979,9 @@ class _VideoLiveChatPanelState extends State<VideoLiveChatPanel> {
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
             Text(
-              t.video_live_chat_failed,
+              _isRealtime
+                  ? t.video_live_chat_live_failed
+                  : t.video_live_chat_failed,
               textAlign: TextAlign.center,
               style: TextStyle(
                 color: cs.onSurfaceVariant,
@@ -806,7 +1009,9 @@ class _VideoLiveChatPanelState extends State<VideoLiveChatPanel> {
         children: <Widget>[
           Expanded(
             child: Text(
-              t.video_live_chat_failed,
+              _isRealtime
+                  ? t.video_live_chat_live_failed
+                  : t.video_live_chat_failed,
               style: TextStyle(
                 color: cs.onSurfaceVariant,
                 fontSize: widget.fontSize - 1,
