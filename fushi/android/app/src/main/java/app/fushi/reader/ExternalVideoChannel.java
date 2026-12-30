@@ -1,6 +1,7 @@
 package app.fushi.reader;
 
 import android.app.Activity;
+import android.app.PendingIntent;
 import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.Context;
@@ -20,6 +21,7 @@ import android.provider.OpenableColumns;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.content.IntentCompat;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -49,17 +51,25 @@ public final class ExternalVideoChannel {
     private static final String METHOD_TAKE = "takeIncomingExternalVideos";
     private static final String METHOD_HAS_PENDING = "hasPendingExternalVideo";
     private static final String METHOD_AVAILABLE = "incomingExternalVideoAvailable";
+    private static final String METHOD_EMIT_PROGRESS = "emitPlaybackProgress";
+    private static final String METHOD_DISPOSE_SYNC = "disposePlaybackSyncSession";
+
+    private static final String EXTRA_PROGRESS_PENDING_INTENT = "progress_pending_intent";
 
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final List<Map<String, Object>> READY = new ArrayList<>();
+    private static final ExternalPlaybackSyncStore<PendingIntent> SYNC_STORE =
+            new ExternalPlaybackSyncStore<>();
     private static int pendingWorkCount = 0;
+    @Nullable private static Context appContext;
     @Nullable private static MethodChannel channel;
 
     private ExternalVideoChannel() {
     }
 
     public static void registerWith(@NonNull FlutterEngine engine, @NonNull Context context) {
+        appContext = context.getApplicationContext();
         final MethodChannel ch = new MethodChannel(
                 engine.getDartExecutor().getBinaryMessenger(), ChannelNames.EXTERNAL_VIDEO);
         ch.setMethodCallHandler((call, result) -> {
@@ -83,6 +93,11 @@ public final class ExternalVideoChannel {
                     pending = !READY.isEmpty() || pendingWorkCount > 0;
                 }
                 result.success(pending);
+            } else if (METHOD_EMIT_PROGRESS.equals(call.method)) {
+                result.success(handleEmitProgress(call.arguments));
+            } else if (METHOD_DISPOSE_SYNC.equals(call.method)) {
+                handleDisposeSync(call.arguments);
+                result.success(null);
             } else {
                 result.notImplemented();
             }
@@ -116,6 +131,10 @@ public final class ExternalVideoChannel {
         final Uri referrer = activity.getReferrer();
         final String referrerHost = referrer != null ? referrer.getHost() : null;
 
+        final Context app = activity.getApplicationContext();
+        appContext = app;
+        final PendingIntent progressPendingIntent = readPendingIntentSafely(intent);
+
         final Map<String, Object> extrasMap = readExtrasSafely(intent);
         final Map<String, Object> parsed = ExternalVideoIntentParser.parse(
                 intent.getAction(),
@@ -137,11 +156,11 @@ public final class ExternalVideoChannel {
         final boolean hasContentStream = ExternalVideoIntentParser.isContentUri(streamUrl);
 
         if (!hasContentRaw && !hasContentStream) {
+            registerSyncSessionIfEligible(parsed, progressPendingIntent);
             enqueueAndNotify(parsed);
             return true;
         }
 
-        final Context app = activity.getApplicationContext();
         final int intentFlags = intent.getFlags();
         synchronized (READY) {
             pendingWorkCount++;
@@ -168,6 +187,7 @@ public final class ExternalVideoChannel {
                         enrichContentMetadata(app, streamUri, intentFlags, parsed);
                     }
                 }
+                registerSyncSessionIfEligible(parsed, progressPendingIntent);
                 enqueueAndNotify(parsed);
             } finally {
                 synchronized (READY) {
@@ -176,6 +196,134 @@ public final class ExternalVideoChannel {
             }
         });
         return true;
+    }
+
+    private static void registerSyncSessionIfEligible(
+            @NonNull Map<String, Object> parsed,
+            @Nullable PendingIntent progressPendingIntent) {
+        if (progressPendingIntent == null) return;
+        if (Boolean.TRUE.equals(parsed.get("invalidPayload"))) return;
+        final String sessionId = asNonEmptyString(parsed.get("syncSessionId"));
+        final String videoId = asNonEmptyString(parsed.get("youtubeVideoId"));
+        if (sessionId == null || videoId == null) return;
+        if (SYNC_STORE.register(sessionId, videoId, progressPendingIntent)) {
+            parsed.put("hasProgressSync", Boolean.TRUE);
+        }
+    }
+
+    private static boolean handleEmitProgress(@Nullable Object arguments) {
+        if (!(arguments instanceof Map)) return false;
+        final Map<?, ?> args = (Map<?, ?>) arguments;
+        final String sessionId = asNonEmptyString(args.get("sessionId"));
+        final String videoId = asNonEmptyString(args.get("videoId"));
+        final String event = asNonEmptyString(args.get("event"));
+        final long positionMs = asLong(args.get("positionMs"), 0L);
+        final long durationMs = asLong(args.get("durationMs"), 0L);
+        final long watchedMs = asLong(args.get("watchedMs"), 0L);
+        final boolean completed = Boolean.TRUE.equals(args.get("completed"));
+        final String canonicalUrl = asNonEmptyString(args.get("canonicalUrl"));
+        final String title = asNonEmptyString(args.get("title"));
+        final String channelName = asNonEmptyString(args.get("channel"));
+        final String thumbnailUrl = asNonEmptyString(args.get("thumbnailUrl"));
+
+        final ExternalPlaybackSyncStore.EmitResult emitResult = SYNC_STORE.emit(
+                sessionId,
+                videoId,
+                positionMs,
+                durationMs,
+                completed,
+                event,
+                canonicalUrl,
+                watchedMs,
+                title,
+                channelName,
+                thumbnailUrl,
+                ExternalVideoChannel::dispatchFillInIntent);
+        return emitResult == ExternalPlaybackSyncStore.EmitResult.SENT;
+    }
+
+    @NonNull
+    private static ExternalPlaybackSyncStore.SendOutcome dispatchFillInIntent(
+            @NonNull PendingIntent pendingIntent,
+            @NonNull ExternalPlaybackSyncStore.NormalizedPayload payload) {
+        final Context ctx = appContext;
+        if (ctx == null) {
+            return ExternalPlaybackSyncStore.SendOutcome.FAILED;
+        }
+        // Completely clean fillInIntent (no component, package, action, or data URI)
+        // so the caller's explicit target and data URI remain intact.
+        final Intent fillIn = new Intent();
+        fillIn.putExtra("video_id", payload.videoId);
+        fillIn.putExtra("session_id", payload.sessionId);
+        fillIn.putExtra("position_ms", payload.positionMs);
+        fillIn.putExtra("duration_ms", payload.durationMs);
+        fillIn.putExtra("watched_ratio", payload.watchedRatio);
+        fillIn.putExtra("completed", payload.completed);
+        fillIn.putExtra("event", payload.event);
+        fillIn.putExtra("is_final", payload.isFinal);
+        fillIn.putExtra("canonical_url", payload.canonicalUrl);
+        fillIn.putExtra("watched_ms", payload.watchedMs);
+        if (payload.title != null) {
+            fillIn.putExtra("title", payload.title);
+        }
+        if (payload.channel != null) {
+            fillIn.putExtra("channel", payload.channel);
+        }
+        if (payload.thumbnailUrl != null) {
+            fillIn.putExtra("thumbnail_url", payload.thumbnailUrl);
+        }
+        try {
+            pendingIntent.send(ctx, 0, fillIn);
+            return ExternalPlaybackSyncStore.SendOutcome.SENT;
+        } catch (PendingIntent.CanceledException e) {
+            return ExternalPlaybackSyncStore.SendOutcome.CANCELED;
+        } catch (SecurityException e) {
+            android.util.Log.w("fushi-external-video", "progress sync permission denied: " + e);
+            return ExternalPlaybackSyncStore.SendOutcome.FAILED;
+        } catch (RuntimeException e) {
+            android.util.Log.w("fushi-external-video", "progress sync send failed: " + e);
+            return ExternalPlaybackSyncStore.SendOutcome.FAILED;
+        }
+    }
+
+    private static void handleDisposeSync(@Nullable Object arguments) {
+        if (arguments instanceof String) {
+            SYNC_STORE.dispose((String) arguments);
+        } else if (arguments instanceof Map) {
+            final Map<?, ?> args = (Map<?, ?>) arguments;
+            SYNC_STORE.dispose(asNonEmptyString(args.get("sessionId")));
+        }
+    }
+
+    @Nullable
+    private static PendingIntent readPendingIntentSafely(@NonNull Intent intent) {
+        try {
+            return IntentCompat.getParcelableExtra(
+                    intent, EXTRA_PROGRESS_PENDING_INTENT, PendingIntent.class);
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    @Nullable
+    private static String asNonEmptyString(@Nullable Object raw) {
+        if (!(raw instanceof CharSequence)) return null;
+        final String trimmed = raw.toString().trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    private static long asLong(@Nullable Object raw, long fallback) {
+        if (raw instanceof Number) {
+            return ((Number) raw).longValue();
+        }
+        if (raw instanceof String) {
+            try {
+                return Long.parseLong(((String) raw).trim());
+            } catch (NumberFormatException ignored) {
+                return fallback;
+            }
+        }
+        return fallback;
     }
 
     private static void enqueueAndNotify(@NonNull Map<String, Object> payload) {
@@ -231,6 +379,8 @@ public final class ExternalVideoChannel {
             final Bundle extras = intent.getExtras();
             if (extras == null) return out;
             for (String key : extras.keySet()) {
+                // Keep progress_pending_intent strictly in Java memory; never serialize to Dart.
+                if (EXTRA_PROGRESS_PENDING_INTENT.equals(key)) continue;
                 try {
                     final Object value = extras.get(key);
                     if (value instanceof Bundle) {

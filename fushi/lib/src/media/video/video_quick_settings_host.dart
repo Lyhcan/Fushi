@@ -87,6 +87,8 @@ class VideoQuickSettingsHost extends VideoSettingsHost {
     this.qualityOptionCount = 0,
     this.qualityCurrentLabel,
     this.onOpenQuality,
+    this.externalSyncDiscarded,
+    this.onSkipExternalSync,
     this.onDanmakuEnabledChanged,
     this.onDanmakuOnlineEnabledChanged,
     this.onDanmakuMaxActiveChanged,
@@ -258,6 +260,10 @@ class VideoQuickSettingsHost extends VideoSettingsHost {
   final int qualityOptionCount;
   final String? qualityCurrentLabel;
   final VoidCallback? onOpenQuality;
+
+  // ── 外部进度回传（仅外部打开且带 sync 会话时出现）────────────────────────
+  final bool Function()? externalSyncDiscarded;
+  final VoidCallback? onSkipExternalSync;
 
   // ── 弹幕（页面持久化 + 弹幕层即时刷新 / 实时预览）────────────────────────
   final Future<void> Function(bool value)? onDanmakuEnabledChanged;

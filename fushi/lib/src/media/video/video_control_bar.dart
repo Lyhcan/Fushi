@@ -116,6 +116,7 @@ int? videoControlItemBarPriority(VideoControlItem item) {
     case VideoControlItem.touchGestures:
     case VideoControlItem.pictureInPicture:
     case VideoControlItem.goToHome:
+    case VideoControlItem.skipExternalSync:
       return 35;
     case VideoControlItem.clipExport:
     case VideoControlItem.statistics:

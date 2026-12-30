@@ -168,4 +168,85 @@ class ExternalVideoIntentParserTest {
         assertEquals(4200L, withLegacyPosition["positionMs"])
         assertEquals(true, withLegacyPosition["invalidPayload"])
     }
+
+    @Test
+    fun `parses valid session_id and rejects blank or control chars`() {
+        val valid = ExternalVideoIntentParser.parse(
+            ExternalVideoIntentParser.ACTION_VIEW,
+            ExternalVideoIntentParser.ALIAS_EXTERNAL_VIEW,
+            0,
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            null,
+            mapOf("session_id" to "  550e8400-e29b-41d4-a716-446655440000  "),
+            null,
+        )
+        assertNotNull(valid)
+        assertEquals("550e8400-e29b-41d4-a716-446655440000", valid!!["syncSessionId"])
+
+        val invalid = ExternalVideoIntentParser.parse(
+            ExternalVideoIntentParser.ACTION_VIEW,
+            ExternalVideoIntentParser.ALIAS_EXTERNAL_VIEW,
+            0,
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            null,
+            mapOf("session_id" to "bad\nid"),
+            null,
+        )
+        assertNotNull(invalid)
+        assertNull(invalid!!["syncSessionId"])
+    }
+
+    @Test
+    fun `derives youtubeVideoId from canonical_url, data URI, and shared text when video_id is omitted`() {
+        val fromCanonical = ExternalVideoIntentParser.parse(
+            ExternalVideoIntentParser.ACTION_VIEW,
+            ExternalVideoIntentParser.ALIAS_EXTERNAL_VIEW,
+            0,
+            "https://cdn.example.com/video.mp4",
+            "video/mp4",
+            mapOf(
+                "canonical_url" to "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=12",
+                "session_id" to "sess-canonical",
+            ),
+            null,
+        )
+        assertEquals("dQw4w9WgXcQ", fromCanonical!!["youtubeVideoId"])
+
+        val fromShortLink = ExternalVideoIntentParser.parse(
+            ExternalVideoIntentParser.ACTION_VIEW,
+            ExternalVideoIntentParser.ALIAS_EXTERNAL_VIEW,
+            0,
+            "https://youtu.be/abcDEF123_-?t=30",
+            null,
+            mapOf("session_id" to "sess-short"),
+            null,
+        )
+        assertEquals("abcDEF123_-", fromShortLink!!["youtubeVideoId"])
+
+        val fromShorts = ExternalVideoIntentParser.parse(
+            ExternalVideoIntentParser.ACTION_VIEW,
+            ExternalVideoIntentParser.ALIAS_EXTERNAL_VIEW,
+            0,
+            "https://youtube.com/shorts/1234567890A?feature=share",
+            null,
+            null,
+            null,
+        )
+        assertEquals("1234567890A", fromShorts!!["youtubeVideoId"])
+
+        val fromShareText = ExternalVideoIntentParser.parse(
+            ExternalVideoIntentParser.ACTION_SEND,
+            ExternalVideoIntentParser.ALIAS_WATCH_SHARE,
+            0,
+            null,
+            "text/plain",
+            mapOf(
+                ExternalVideoIntentParser.EXTRA_TEXT to "Watch https://m.youtube.com/live/ZyX98765432).",
+                "session_id" to "sess-share",
+            ),
+            null,
+        )
+        assertEquals("ZyX98765432", fromShareText!!["youtubeVideoId"])
+        assertEquals("sess-share", fromShareText["syncSessionId"])
+    }
 }

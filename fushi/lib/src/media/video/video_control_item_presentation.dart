@@ -136,6 +136,8 @@ IconData videoControlItemIcon(
       return FushiIcons.pictureInPicture;
     case VideoControlItem.goToHome:
       return FushiIcons.home;
+    case VideoControlItem.skipExternalSync:
+      return FushiIcons.cloudOff;
     case VideoControlItem.statistics:
       return FushiIcons.statistics;
     case VideoControlItem.studyTimer:
@@ -240,6 +242,8 @@ String videoControlItemLabel(
       return t.video_control_picture_in_picture;
     case VideoControlItem.goToHome:
       return t.video_control_go_to_home;
+    case VideoControlItem.skipExternalSync:
+      return t.video_control_skip_external_sync;
     case VideoControlItem.statistics:
       return t.video_stats_title;
     case VideoControlItem.studyTimer:

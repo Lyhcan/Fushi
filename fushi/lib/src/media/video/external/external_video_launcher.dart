@@ -3,6 +3,8 @@ import 'dart:io' show HandshakeException, HttpException, SocketException;
 
 import 'package:fushi/i18n/strings.g.dart';
 import 'package:fushi/src/anki/source_review_navigation.dart';
+import 'package:fushi/src/media/video/external/external_playback_progress_reporter.dart'
+    show disposeExternalPlaybackSyncSession;
 import 'package:fushi/src/media/video/external/external_video_client.dart';
 import 'package:fushi/src/media/video/external/external_video_history_store.dart';
 import 'package:fushi/src/media/video/external/external_video_request.dart';
@@ -145,6 +147,9 @@ Future<void> launchExternalVideoRequest({
     if (media.isActiveVideoPlayer) {
       if (media.activeRemoteVideoId == request.id ||
           media.activeVideoUid == request.id) {
+        if (request.hasProgressSync) {
+          disposeExternalPlaybackSyncSession(request.syncSessionId);
+        }
         return;
       }
       final bool closed = await media.closeActive();
@@ -197,6 +202,7 @@ class _ExternalVideoLaunchPageState extends State<ExternalVideoLaunchPage> {
   bool _loading = true;
   bool _removing = false;
   bool _leaving = false;
+  bool _syncSessionDisposed = false;
   int _resolveGeneration = 0;
 
   ExternalMediaNavigation get _mediaNavigation =>
@@ -216,9 +222,17 @@ class _ExternalVideoLaunchPageState extends State<ExternalVideoLaunchPage> {
     unawaited(_resolve());
   }
 
+  void _disposeUnusedSyncSession() {
+    if (_syncSessionDisposed || _launch != null) return;
+    if (!widget.request.hasProgressSync) return;
+    _syncSessionDisposed = true;
+    disposeExternalPlaybackSyncSession(widget.request.syncSessionId);
+  }
+
   @override
   void dispose() {
     _resolveGeneration++;
+    _disposeUnusedSyncSession();
     _mediaNavigation.unregister(this);
     super.dispose();
   }
@@ -233,6 +247,7 @@ class _ExternalVideoLaunchPageState extends State<ExternalVideoLaunchPage> {
     if (_launch != null || !mounted) return true;
     _leaving = true;
     _resolveGeneration++;
+    _disposeUnusedSyncSession();
     _mediaNavigation.unregister(this);
     final NavigatorState navigator = Navigator.of(context);
     final ModalRoute<dynamic>? route = ModalRoute.of(context);
@@ -320,6 +335,7 @@ class _ExternalVideoLaunchPageState extends State<ExternalVideoLaunchPage> {
     if (_leaving || !mounted) return;
     _leaving = true;
     _resolveGeneration++;
+    _disposeUnusedSyncSession();
     unawaited(AndroidPictureInPicture.disarmAutoEnter());
     _mediaNavigation.unregister(this);
     setState(() {});

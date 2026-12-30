@@ -144,6 +144,8 @@ class ExternalVideoRequest {
     this.isTemporaryStream = false,
     this.originApp,
     this.returnToCallerOnExit = false,
+    this.syncSessionId,
+    this.hasProgressSync = false,
   });
 
   final String id;
@@ -162,6 +164,13 @@ class ExternalVideoRequest {
   final bool isTemporaryStream;
   final String? originApp;
   final bool returnToCallerOnExit;
+
+  /// Ephemeral in-memory sync session ID (never persisted in history).
+  final String? syncSessionId;
+
+  /// True only when Android registered an active in-memory `PendingIntent` for
+  /// [syncSessionId] and [youtubeVideoId]. Never persisted in history.
+  final bool hasProgressSync;
 
   String? get youtubeVideoId => youtubeRef?.videoId;
 
@@ -224,6 +233,9 @@ class ExternalVideoRequest {
     );
     final String? sharedText = _asString(payload['sharedText']);
     final String? explicitVideoId = _asString(payload['youtubeVideoId']);
+    final String? syncSessionId = _asString(payload['syncSessionId']);
+    final bool hasProgressSync =
+        payload['hasProgressSync'] == true && syncSessionId != null;
 
     final ExternalVideoOrigin origin = _resolveOrigin(
       action: action,
@@ -271,6 +283,8 @@ class ExternalVideoRequest {
         isTemporaryStream: false,
         originApp: originApp,
         returnToCallerOnExit: returnToCallerOnExit,
+        syncSessionId: hasProgressSync ? syncSessionId : null,
+        hasProgressSync: hasProgressSync,
       );
     }
 

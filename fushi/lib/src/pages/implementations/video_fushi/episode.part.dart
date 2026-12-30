@@ -84,6 +84,10 @@ extension _VideoEpisode on _VideoFushiPageState {
 
   /// 「播完」的收尾：上报停止，满足条件时进自动连播倒计时。
   void _finishPlaybackCompleted(int? positionMs) {
+    _externalProgressReporter?.onCompleted(
+      positionMs: positionMs ?? _controller?.positionMs ?? 0,
+      durationMs: _controller?.durationMs ?? 0,
+    );
     if (positionMs != null) {
       unawaited(
         _reportRemotePlaybackStopped(

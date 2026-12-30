@@ -33,6 +33,8 @@ public final class ExternalVideoIntentParser {
     public static final String ALIAS_EXTERNAL_VIEW_SHORT = ".ExternalVideoViewAlias";
 
     private static final Pattern YOUTUBE_ID_PATTERN = Pattern.compile("^[A-Za-z0-9_-]{11}$");
+    private static final Pattern FIRST_HTTP_URL_PATTERN = Pattern.compile("https?://\\S+", Pattern.CASE_INSENSITIVE);
+    private static final int MAX_SESSION_ID_LENGTH = 128;
 
     private static final String[] VIDEO_MIME_EXACT = new String[]{
             "application/vnd.apple.mpegurl",
@@ -180,9 +182,18 @@ public final class ExternalVideoIntentParser {
             out.put("canonicalUrl", canonicalUrl);
         }
 
-        final String videoId = sanitizeYoutubeId(asNonEmptyString(safeExtras.get("video_id")));
+        final String videoId = firstNonEmpty(
+                sanitizeYoutubeId(asNonEmptyString(safeExtras.get("video_id"))),
+                extractYoutubeIdFromUrl(canonicalUrl),
+                extractYoutubeIdFromUrl(rawUrl),
+                claimSend ? extractYoutubeIdFromUrl(extractFirstHttpUrlFromText(sharedText)) : null);
         if (videoId != null) {
             out.put("youtubeVideoId", videoId);
+        }
+
+        final String syncSessionId = sanitizeSessionId(asNonEmptyString(safeExtras.get("session_id")));
+        if (syncSessionId != null) {
+            out.put("syncSessionId", syncSessionId);
         }
 
         final String streamUrl = sanitizeStreamOrContent(asNonEmptyString(safeExtras.get("stream_url")));
@@ -248,6 +259,93 @@ public final class ExternalVideoIntentParser {
     @Nullable
     private static String sanitizeStreamOrContent(@Nullable String raw) {
         return isSafeStreamOrContentUrl(raw) ? raw.trim() : null;
+    }
+
+    @Nullable
+    public static String sanitizeSessionId(@Nullable String raw) {
+        if (raw == null) return null;
+        final String trimmed = raw.trim();
+        if (trimmed.isEmpty() || trimmed.length() > MAX_SESSION_ID_LENGTH) return null;
+        if (containsControlChars(trimmed)) return null;
+        return trimmed;
+    }
+
+    /**
+     * Extracts an 11-character YouTube video ID from a safe {@code http://}/{@code https://}
+     * YouTube URL ({@code youtu.be}, {@code watch?v=}, {@code /shorts/}, {@code /live/},
+     * {@code /embed/}, {@code /v/}). Returns {@code null} otherwise.
+     */
+    @Nullable
+    public static String extractYoutubeIdFromUrl(@Nullable String raw) {
+        if (!isSafeHttpUrl(raw)) return null;
+        try {
+            final URI uri = URI.create(raw.trim());
+            final String host = uri.getHost();
+            if (host == null) return null;
+            final String lowerHost = host.toLowerCase(Locale.ROOT);
+            final String path = uri.getPath() != null ? uri.getPath() : "";
+
+            if ("youtu.be".equals(lowerHost)) {
+                return firstPathSegmentAsYoutubeId(path);
+            }
+            final boolean isYoutubeHost = "youtube.com".equals(lowerHost)
+                    || lowerHost.endsWith(".youtube.com")
+                    || "youtube-nocookie.com".equals(lowerHost)
+                    || lowerHost.endsWith(".youtube-nocookie.com");
+            if (!isYoutubeHost) return null;
+
+            final String query = uri.getRawQuery();
+            if (query != null && !query.isEmpty()) {
+                for (String part : query.split("&")) {
+                    final int eq = part.indexOf('=');
+                    if (eq <= 0) continue;
+                    final String key = part.substring(0, eq);
+                    if ("v".equals(key)) {
+                        final String candidate = sanitizeYoutubeId(part.substring(eq + 1));
+                        if (candidate != null) return candidate;
+                    }
+                }
+            }
+
+            final String[] prefixes = new String[]{"/shorts/", "/live/", "/embed/", "/v/"};
+            for (String prefix : prefixes) {
+                if (path.startsWith(prefix)) {
+                    return firstPathSegmentAsYoutubeId(path.substring(prefix.length()));
+                }
+            }
+            return null;
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    @Nullable
+    private static String firstPathSegmentAsYoutubeId(@NonNull String path) {
+        int start = 0;
+        while (start < path.length() && path.charAt(start) == '/') {
+            start++;
+        }
+        if (start >= path.length()) return null;
+        final int slash = path.indexOf('/', start);
+        final String segment = slash >= 0 ? path.substring(start, slash) : path.substring(start);
+        return sanitizeYoutubeId(segment);
+    }
+
+    @Nullable
+    private static String extractFirstHttpUrlFromText(@Nullable String text) {
+        if (text == null || text.isEmpty()) return null;
+        final java.util.regex.Matcher matcher = FIRST_HTTP_URL_PATTERN.matcher(text);
+        if (!matcher.find()) return null;
+        String match = matcher.group();
+        while (!match.isEmpty()) {
+            final char last = match.charAt(match.length() - 1);
+            if (last == ')' || last == ']' || last == '.' || last == ',' || last == ';' || last == '>' || last == '"') {
+                match = match.substring(0, match.length() - 1);
+            } else {
+                break;
+            }
+        }
+        return isSafeHttpUrl(match) ? match : null;
     }
 
     @Nullable

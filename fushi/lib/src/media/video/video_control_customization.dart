@@ -203,6 +203,9 @@ enum VideoControlItem implements ControlItemSpec<VideoControlSlot> {
   // 直接回到 Fushi 主页（外部调用如 Flow Tube 时不切回来源 app）：默认不在播放器
   // 上，也不进「⋯」，用户在控件布局编辑器里拖进槽位才出现。
   goToHome('goToHome'),
+  // 跳过当前外部视频的进度回传（仅在有外部 sync 会话时显示）：默认不在播放器上，
+  // 也不进「⋯」，用户在控件布局编辑器里拖进槽位才出现。
+  skipExternalSync('skipExternalSync'),
   // 观看统计侧栏 / 手动停续学习计时（2026-11-07，对齐小说 ReaderControlItem.statistics /
   // studyTimer）。低频：默认移出播放器、进右上「⋯」（同片段导出），布局编辑器里可拖回。
   statistics('statistics'),
@@ -499,6 +502,7 @@ class VideoControlLayout {
       VideoControlItem.touchGestures: VideoControlSlot.hidden,
       VideoControlItem.pictureInPicture: VideoControlSlot.hidden,
       VideoControlItem.goToHome: VideoControlSlot.hidden,
+      VideoControlItem.skipExternalSync: VideoControlSlot.hidden,
       // 长步进：默认不在播放器上（进「⋯」），用户自行加。
       VideoControlItem.longSeekBackward: VideoControlSlot.hidden,
       VideoControlItem.longSeekForward: VideoControlSlot.hidden,
@@ -617,6 +621,7 @@ class VideoControlLayout {
           VideoControlItem.touchGestures: VideoControlSlot.hidden,
           VideoControlItem.pictureInPicture: VideoControlSlot.hidden,
           VideoControlItem.goToHome: VideoControlSlot.hidden,
+          VideoControlItem.skipExternalSync: VideoControlSlot.hidden,
           // 长步进：默认移出播放器、进右下「⋯」（同短步进）。
           VideoControlItem.longSeekBackward: VideoControlSlot.hidden,
           VideoControlItem.longSeekForward: VideoControlSlot.hidden,
@@ -866,6 +871,7 @@ class VideoControlLayout {
         VideoControlItem.touchGestures: VideoControlSlot.hidden,
         VideoControlItem.pictureInPicture: VideoControlSlot.hidden,
         VideoControlItem.goToHome: VideoControlSlot.hidden,
+        VideoControlItem.skipExternalSync: VideoControlSlot.hidden,
         // 新增的长步进：老布局同样落 removed（只进「⋯」），不挤已定制的栏。
         VideoControlItem.longSeekBackward: VideoControlSlot.hidden,
         VideoControlItem.longSeekForward: VideoControlSlot.hidden,

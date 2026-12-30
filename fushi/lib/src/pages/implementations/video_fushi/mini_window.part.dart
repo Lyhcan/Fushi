@@ -303,6 +303,10 @@ extension _VideoMiniWindow on _VideoFushiPageState {
     final RemoteVideoInfo? remoteInfo = _effectiveRemoteInfo;
     final RemoteVideoClient? remoteClient = _effectiveRemoteClient;
     final int remoteGeneration = _remotePlaybackGeneration;
+    _externalProgressReporter?.emitExit(
+      positionMs: remotePositionMs,
+      durationMs: controller?.durationMs,
+    );
     unawaited(controller?.pause());
     persistInBackground(
       persist: () => _remoteTeardown.track(

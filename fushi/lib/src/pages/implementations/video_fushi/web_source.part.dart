@@ -18,6 +18,7 @@ bool videoWebBackendSupportsControlItem(
     case VideoControlItem.clipExport:
     case VideoControlItem.danmaku:
     case VideoControlItem.pictureInPicture:
+    case VideoControlItem.skipExternalSync:
       return false;
     case VideoControlItem.audioTrack:
       return hasSiteAudioTracks;

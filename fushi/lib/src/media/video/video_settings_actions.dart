@@ -535,6 +535,30 @@ Widget buildVideoQualityEntryRow(SettingsContext context) {
   );
 }
 
+/// 跳过当前外部视频的进度回传（仅外部会话带 `progress_pending_intent` 时显示）。
+Widget buildVideoSkipExternalSyncRow(SettingsContext context) {
+  final VideoQuickSettingsHost host = videoQuickSettingsHostOf(context)!;
+  final bool discarded = host.externalSyncDiscarded?.call() ?? false;
+  return FushiListTileControl(
+    dense: true,
+    leading: const FushiIcon(FushiIcons.cloudOff),
+    title: Text(t.video_control_skip_external_sync),
+    subtitle: Text(
+      discarded
+          ? t.video_external_sync_skipped
+          : t.video_external_sync_skip_hint,
+    ),
+    trailing: discarded ? const FushiIcon(FushiIcons.check) : null,
+    enabled: !discarded,
+    onTap: discarded
+        ? null
+        : () {
+            host.onSkipExternalSync?.call();
+            context.refresh();
+          },
+  );
+}
+
 /// TODO-1351：「音频」分类的音轨切换区。内容由视频页构建（读 controller 的
 /// audioTracks + 当前轨 + 切轨回调），空时显示占位。
 Widget buildVideoAudioTrackSection(SettingsContext context) {

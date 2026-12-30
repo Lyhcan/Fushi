@@ -1473,6 +1473,13 @@ SettingsDestination buildVideoDestination() {
             video: VideoPlacement(group: VideoGroup.playback, order: 10),
             builder: buildVideoQualityEntryRow,
           ),
+          SettingsCustomItem(
+            id: 'video.player.skip_external_sync',
+            visible: (SettingsContext c) =>
+                videoQuickSettingsHostOf(c)?.onSkipExternalSync != null,
+            video: VideoPlacement(group: VideoGroup.playback, order: 12),
+            builder: buildVideoSkipExternalSyncRow,
+          ),
           // 倍速：MD3 全长滑条（0.5–2.0，0.1 步）；拖动实时预览（下发真实播放倍速，
           // 不落盘），松手提交并持久化。
           SettingsSliderItem(

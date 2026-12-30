@@ -638,8 +638,11 @@ import 'package:fushi_engine/media/video/subtitle/subtitle_language_preference.d
 import 'package:fushi_engine/media/video/subtitle/subtitle_language_target.dart';
 import 'package:fushi_engine/media/video/subtitle/video_subtitle_language_resolver.dart';
 import 'package:fushi_engine/media/video/anime_source_video_path.dart';
+import 'package:fushi/src/media/video/external/external_playback_progress_reporter.dart';
+import 'package:fushi/src/media/video/external/external_video_client.dart'
+    show ExternalVideoClient;
 import 'package:fushi/src/media/video/external/external_video_request.dart'
-    show ExternalVideoExpiredException;
+    show ExternalVideoExpiredException, ExternalVideoRequest;
 import 'package:fushi/src/media/video/online/anime_source_video_client.dart';
 import 'package:fushi/src/media/video/remote_subtitle_catalog.dart';
 import 'package:fushi/src/media/video/stremio/stremio_subtitle_fetch.dart'
@@ -4484,6 +4487,10 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
   /// PiP 期间独立的音频焦点与拔耳机监听租约（不依赖 `videoBackgroundPlay`）。
   VideoPipAudioFocusLease? _pipAudioFocusLease;
 
+  /// 外部客户端 1-way 进度回传（仅当 `ExternalVideoRequest.hasProgressSync` 为真）。
+  ExternalPlaybackProgressReporter? _externalProgressReporter;
+  final ValueNotifier<bool> _externalSyncDiscarded = ValueNotifier<bool>(false);
+
   /// mini 档自绘 chrome 当前是否被唤出（顶部拖动带 + 退出钮、居中大三键）。
   ///
   /// **与 [_videoControlsVisible] 解绑**：小窗常态只剩画面 + 字幕 + 底部细线，
@@ -4698,6 +4705,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
       'page open platform=${Platform.operatingSystem}',
     );
     _registerExternalNavigation();
+    _initExternalProgressSync();
     // 字幕列表侧栏按刘海 / 灵动岛所在边让位（BUG-3411）：横屏左 ↔ 右翻转时只有它变。
     sensorHousingEdge.addListener(_onSensorHousingEdgeChanged);
     appFloatingBallPointerInside.addListener(_onFloatingBallPointerChanged);
@@ -4843,7 +4851,17 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
         // 它只是 `paused` 前的过渡态（framework 补全的中间状态），桌面它则是「窗口
         // 最小化」的终态，那里历来不暂停视频。判据与取舍见
         // [VideoFushiPage.shouldPauseForBackground]。
-        if (state == AppLifecycleState.paused) _pauseForBackground();
+        if (state == AppLifecycleState.paused) {
+          _pauseForBackground();
+          if (!_exitingToCaller && !_exitingToHome && !_pipDismissed) {
+            _externalProgressReporter?.onBackgroundStop(
+              positionMs: _controller?.positionMs ?? 0,
+              durationMs: _controller?.durationMs ?? 0,
+              continuingInPipOrBackgroundAudio:
+                  _inPictureInPicture || _backgroundAudioActive,
+            );
+          }
+        }
       case AppLifecycleState.resumed:
         _pipDismissed = false;
         // 拍板台 42UUu_kcwD-media：后台放声音那段结束——让出系统媒体会话、字幕字数
@@ -8160,6 +8178,11 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
       controller.removeListener(_syncRemotePlaybackPausedState);
       controller.addListener(_syncRemotePlaybackPausedState);
     }
+    if (_externalProgressReporter != null) {
+      controller.removeListener(_syncExternalPlaybackProgress);
+      controller.addListener(_syncExternalPlaybackProgress);
+      _syncExternalPlaybackProgress();
+    }
     controller.removeListener(_onDiscNavigationChanged);
     controller.addListener(_onDiscNavigationChanged);
     controller.removeListener(_onRemoteDiscBufferingChanged);
@@ -9225,6 +9248,13 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
       _onDolbyVisionColorsUnsupportedChanged,
     );
     _controller?.removeListener(_syncRemotePlaybackPausedState);
+    _controller?.removeListener(_syncExternalPlaybackProgress);
+    _externalProgressReporter?.discardedListenable.removeListener(
+      _onExternalSyncDiscardedChanged,
+    );
+    _externalProgressReporter?.dispose();
+    _externalProgressReporter = null;
+    _externalSyncDiscarded.dispose();
     _detachControllerChapterListener();
     _controller?.setOnCompleted(null);
     unawaited(_clearWindowAspectRatioLock());
@@ -10645,6 +10675,61 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
   /// 关掉本页：先持久化进度 / 报远端停播，再 pop（同步判定，退出路径不 await，BUG-2119）。
   /// 网页站点后端离开观看页回浏览器时也走这里（`_exitWebToBrowser`，它先把压在本页上面的
   /// 路由弹掉，pop 到的才是本页）。
+  void _initExternalProgressSync() {
+    if (_externalProgressReporter != null) return;
+    final RemoteVideoClient? client = widget.remoteClient;
+    if (client is! ExternalVideoClient) return;
+    final ExternalVideoRequest req = client.request;
+    final String? sessionId = req.syncSessionId;
+    final String? videoId = req.youtubeVideoId;
+    if (!req.hasProgressSync || sessionId == null || videoId == null) return;
+    final ExternalPlaybackProgressReporter reporter =
+        ExternalPlaybackProgressReporter(
+          sessionId: sessionId,
+          videoId: videoId,
+          sink: MethodChannelExternalPlaybackSyncSink(),
+          canonicalUrl: req.canonicalUrl,
+          title: req.title,
+          channel: req.channelName,
+          thumbnailUrl: req.thumbnailUrl,
+        );
+    reporter.discardedListenable.addListener(_onExternalSyncDiscardedChanged);
+    _externalProgressReporter = reporter;
+  }
+
+  void _onExternalSyncDiscardedChanged() {
+    final ExternalPlaybackProgressReporter? reporter =
+        _externalProgressReporter;
+    if (reporter == null) return;
+    _externalSyncDiscarded.value = reporter.isDiscarded;
+  }
+
+  void _syncExternalPlaybackProgress() {
+    final ExternalPlaybackProgressReporter? reporter =
+        _externalProgressReporter;
+    final VideoPlayerController? controller = _controller;
+    if (reporter == null || controller == null) return;
+    reporter.onPlaybackUpdate(
+      isPlaying: controller.isPlaying,
+      isBuffering: controller.isBuffering,
+      positionMs: controller.positionMs ?? 0,
+      durationMs: controller.durationMs ?? 0,
+    );
+  }
+
+  void _skipExternalProgressSync() {
+    final ExternalPlaybackProgressReporter? reporter =
+        _externalProgressReporter;
+    if (reporter == null) return;
+    final bool changed = reporter.discard(
+      positionMs: _controller?.positionMs,
+      durationMs: _controller?.durationMs,
+    );
+    if (changed) {
+      _showOsd(t.video_external_sync_skipped, icon: FushiIcons.cloudOff);
+    }
+  }
+
   void _exitVideoPage() {
     if (_exitingToCaller) return;
     if (isMobilePlatform) unawaited(AndroidPictureInPicture.disarmAutoEnter());
@@ -10654,6 +10739,10 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     final RemoteVideoInfo? remoteInfo = _effectiveRemoteInfo;
     final RemoteVideoClient? remoteClient = _effectiveRemoteClient;
     final int remoteGeneration = _remotePlaybackGeneration;
+    _externalProgressReporter?.emitExit(
+      positionMs: remotePositionMs,
+      durationMs: controller?.durationMs,
+    );
     _releaseRemotePlayback(
       info: remoteInfo,
       client: remoteClient,
@@ -10734,6 +10823,10 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     final RemoteVideoInfo? remoteInfo = _effectiveRemoteInfo;
     final RemoteVideoClient? remoteClient = _effectiveRemoteClient;
     final int remoteGeneration = _remotePlaybackGeneration;
+    _externalProgressReporter?.emitExit(
+      positionMs: remotePositionMs,
+      durationMs: controller?.durationMs,
+    );
     _releaseRemotePlayback(
       info: remoteInfo,
       client: remoteClient,
@@ -10862,6 +10955,10 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
       if (!mounted) return true;
       if (!route.isCurrent) return false;
       // 导航到此才确定要关本页：上面任一处取消导航，本页留下且流仍可用（BUG-4461）。
+      _externalProgressReporter?.emitSwitch(
+        positionMs: controller?.positionMs,
+        durationMs: controller?.durationMs,
+      );
       _releaseRemotePlayback(
         info: _effectiveRemoteInfo,
         client: _effectiveRemoteClient,
@@ -12128,6 +12225,8 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
       // 计时键：手动暂停着 = secondary 选中态（「计时已停」是要一眼看到的状态）。
       case VideoControlItem.studyTimer:
         on = _studyClockManualPaused.value;
+      case VideoControlItem.skipExternalSync:
+        on = _externalSyncDiscarded.value;
       case VideoControlItem.subtitleTrack
           when panel == _VideoSidePanelKind.subtitle:
         on = true;
@@ -12166,6 +12265,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
         _liveChatVisible,
         _videoSidePanel,
         _studyClockManualPaused,
+        _externalSyncDiscarded,
       ]);
 
   /// 倍速≠1.0 时倍速按钮换成显示数值的 secondary tonal 胶囊（M3E）。
@@ -12593,6 +12693,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
       case VideoControlItem.touchGestures:
       case VideoControlItem.pictureInPicture:
       case VideoControlItem.goToHome:
+      case VideoControlItem.skipExternalSync:
       case VideoControlItem.statistics:
       case VideoControlItem.studyTimer:
       // 自定义「快捷键」按钮就是一个普通图标按钮：图标 / tooltip 由绑定动作决定
@@ -12798,6 +12899,8 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
         return true;
       case VideoControlItem.pictureInPicture:
         return _miniWindowAvailable;
+      case VideoControlItem.skipExternalSync:
+        return _externalProgressReporter != null;
       case VideoControlItem.customAction1:
       case VideoControlItem.customAction2:
       case VideoControlItem.customAction3:
@@ -13086,6 +13189,8 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
         return FushiIcons.pictureInPicture;
       case VideoControlItem.goToHome:
         return FushiIcons.home;
+      case VideoControlItem.skipExternalSync:
+        return FushiIcons.cloudOff;
       case VideoControlItem.statistics:
         return FushiIcons.statistics;
       // 图标按手动暂停旗换（[_studyClockManualPaused] 在 [_videoChromeToneListenable] 里）。
@@ -13201,6 +13306,10 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
         return t.video_control_picture_in_picture;
       case VideoControlItem.goToHome:
         return t.video_control_go_to_home;
+      case VideoControlItem.skipExternalSync:
+        return _externalSyncDiscarded.value
+            ? t.video_external_sync_skipped
+            : t.video_control_skip_external_sync;
       case VideoControlItem.statistics:
         return t.video_stats_title;
       // 文案是「按下去会怎样」（同小说计时键）。
@@ -13375,6 +13484,9 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
         break;
       case VideoControlItem.goToHome:
         _goToFushiHome();
+        break;
+      case VideoControlItem.skipExternalSync:
+        _skipExternalProgressSync();
         break;
       case VideoControlItem.statistics:
         _toggleVideoStatisticsPanel(sourceSlot: sourceSlot);
@@ -13580,6 +13692,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
             // 画中画与回到 Fushi 主页同理：默认不出现、不进「⋯」，用户拖上播放器才有。
             item != VideoControlItem.pictureInPicture &&
             item != VideoControlItem.goToHome &&
+            item != VideoControlItem.skipExternalSync &&
             item.isChipRenderable &&
             _shouldRenderControlItem(item))
           VideoBarEntry(
@@ -15009,6 +15122,12 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
       qualityOptionCount: _qualityOptionCount,
       qualityCurrentLabel: _qualityCurrentLabel,
       onOpenQuality: _hasQualityMenu ? _showQualityMenu : null,
+      externalSyncDiscarded: _externalProgressReporter != null
+          ? () => _externalSyncDiscarded.value
+          : null,
+      onSkipExternalSync: _externalProgressReporter != null
+          ? _skipExternalProgressSync
+          : null,
       // TODO-1351：轨切换收进设置面板对应 tab（音频轨在「音频」、字幕轨在「字幕」顶部），
       // 由页面构建内容（复用既有切轨/切源方法与数据），删掉外面浮的轨切换侧栏。
       audioTrackSection: _controller != null
