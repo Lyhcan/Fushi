@@ -122,28 +122,59 @@ extension _VideoPortrait on _VideoFushiPageState {
         fontFamily: appModel.subtitleFontFamily,
         fontSize: 22 * _videoUiScale,
       ),
-      pane: (EdgeInsets insets) => VideoPortraitPane(
-        tabs: _portraitTabs(controller),
-        selected: _portraitTab,
-        onSelect: (VideoPortraitTab tab) {
-          _portraitTab.value = tab;
-          if (_isSidebarOpen) {
-            final VideoSidebarTab? nextSidebar = switch (tab) {
-              VideoPortraitTab.subtitles => VideoSidebarTab.subtitles,
-              VideoPortraitTab.comments =>
-                _hasYoutubeComments ? VideoSidebarTab.comments : null,
-              VideoPortraitTab.chat =>
-                _hasLiveChat ? VideoSidebarTab.chat : null,
-              VideoPortraitTab.episodes || VideoPortraitTab.chapters => null,
-            };
-            if (nextSidebar != null) {
-              _activeSidebarTab.value = nextSidebar;
+      pane: (EdgeInsets insets) {
+        final ResolvedVideoSidebarPalette portraitPalette =
+            resolveVideoSidebarPalette(
+              context,
+              _sidebarStylePref,
+              isLandscape: false,
+            );
+        return VideoPortraitPane(
+          tabs: _portraitTabs(controller, resolvedPalette: portraitPalette),
+          selected: _portraitTab,
+          surfaceColor: portraitPalette.isFollowTheme
+              ? null
+              : portraitPalette.surfaceColor,
+          onLongPressTabBar: _openSidebarCustomizer,
+          onSelect: (VideoPortraitTab tab) {
+            _portraitTab.value = tab;
+            if (_isSidebarOpen) {
+              final VideoSidebarTab? nextSidebar = switch (tab) {
+                VideoPortraitTab.subtitles => VideoSidebarTab.subtitles,
+                VideoPortraitTab.comments =>
+                  _hasYoutubeComments ? VideoSidebarTab.comments : null,
+                VideoPortraitTab.chat =>
+                  _hasLiveChat ? VideoSidebarTab.chat : null,
+                VideoPortraitTab.episodes || VideoPortraitTab.chapters => null,
+              };
+              if (nextSidebar != null) {
+                _activeSidebarTab.value = nextSidebar;
+              }
             }
-          }
-        },
-        insets: insets,
-        trailing: <Widget>[_portraitMineQueueButton()],
-      ),
+          },
+          insets: insets,
+          trailing: <Widget>[
+            _portraitMineQueueButton(),
+            FushiTooltip(
+              message: t.video_sidebar_customize,
+              child: FushiIconButtonControl(
+                key: const ValueKey<String>('video-portrait-customize-sidebar'),
+                icon: const FushiIcon(FushiIcons.appearance, size: 18),
+                color: portraitPalette.isFollowTheme
+                    ? Theme.of(context).colorScheme.onSurfaceVariant
+                    : portraitPalette.secondaryTextColor,
+                style: IconButton.styleFrom(
+                  fixedSize: const Size.square(34),
+                  minimumSize: const Size.square(34),
+                  padding: EdgeInsets.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: _openSidebarCustomizer,
+              ),
+            ),
+          ],
+        );
+      },
       toolbar: _portraitToolbar(controller),
     );
     // 设置 / 速度 / 画质等侧栏挂在整页上（手机竖屏是贴底面板），不压进视频那一条。
@@ -159,7 +190,10 @@ extension _VideoPortrait on _VideoFushiPageState {
 
   /// 下半屏页签：字幕列表常驻；有选集（播放列表）才出选集，有内封章节才出章节，有聊天
   /// 回放才出聊天回放。
-  List<VideoPortraitTabSpec> _portraitTabs(VideoPlayerController controller) {
+  List<VideoPortraitTabSpec> _portraitTabs(
+    VideoPlayerController controller, {
+    required ResolvedVideoSidebarPalette resolvedPalette,
+  }) {
     return <VideoPortraitTabSpec>[
       VideoPortraitTabSpec(
         tab: VideoPortraitTab.subtitles,
@@ -173,6 +207,9 @@ extension _VideoPortrait on _VideoFushiPageState {
                 width: box.maxWidth,
                 safeInsets: EdgeInsets.only(bottom: insets.bottom),
                 colorScheme: _videoChromeColorScheme(context),
+                active: _portraitTab.value == VideoPortraitTab.subtitles,
+                resolvedPalette: resolvedPalette,
+                supportsSwitchSide: false,
               ),
         ),
       ),
@@ -215,10 +252,11 @@ extension _VideoPortrait on _VideoFushiPageState {
             ),
           ),
         ),
-      if (_hasYoutubeComments) _portraitCommentsTab(controller),
+      if (_hasYoutubeComments)
+        _portraitCommentsTab(controller, resolvedPalette: resolvedPalette),
       // YouTube live chat (realtime or replay) only appears when available.
       if (_liveChat case final VideoLiveChatController chat)
-        _portraitLiveChatTab(chat),
+        _portraitLiveChatTab(chat, resolvedPalette: resolvedPalette),
     ];
   }
 

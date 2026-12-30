@@ -7,6 +7,8 @@ import 'package:fushi/src/lookup/latin_word_lookup.dart';
 import 'package:fushi/src/lookup/lookup_edge_punctuation.dart';
 import 'package:fushi/src/media/video/touch_gestures/video_touch_gesture_catalog.dart'
     show VideoSwipeLookupHighlightStyle;
+import 'package:fushi/src/media/video/video_sidebar_style.dart'
+    show VideoSidebarHighlightStyle;
 import 'package:fushi/src/media/video/video_swipe_lookup_overlay_state.dart';
 import 'package:fushi/src/utils/adaptive/adaptive_platform.dart';
 import 'package:fushi/src/utils/components/fushi_design_tokens.dart';
@@ -52,13 +54,15 @@ double subtitleRowTextWidth({
   required double effectiveFontSize,
   required double timestampColumnWidth,
 }) {
+  final double timestampAndGap = timestampColumnWidth > 0
+      ? timestampColumnWidth + kSubtitleRowTimestampGap
+      : 0;
   final double width =
       rowWidth -
       kSubtitleRowPaddingLeft -
       kSubtitleRowPaddingRight -
       kSubtitleRowScrollbarGutter -
-      timestampColumnWidth -
-      kSubtitleRowTimestampGap -
+      timestampAndGap -
       subtitleRowActionsWidth(effectiveFontSize);
   return width < 48 ? 48 : width;
 }
@@ -936,6 +940,9 @@ class SubtitleTranscriptRow extends StatelessWidget {
     this.selected = false,
     this.hovered = false,
     this.favorited = false,
+    this.highlightStyle = VideoSidebarHighlightStyle.filledCard,
+    this.activeFillColor,
+    this.activeIndicatorColor,
     super.key,
   });
 
@@ -946,6 +953,9 @@ class SubtitleTranscriptRow extends StatelessWidget {
   final bool selected;
   final bool hovered;
   final bool favorited;
+  final VideoSidebarHighlightStyle highlightStyle;
+  final Color? activeFillColor;
+  final Color? activeIndicatorColor;
 
   /// 行正文前景色，与 [build] 的当前行底色成对：MD3 当前行 = primaryContainer
   /// 上的 onPrimaryContainer；Apple 当前行是中性灰填充，正文用 label。调用方
@@ -954,8 +964,19 @@ class SubtitleTranscriptRow extends StatelessWidget {
     BuildContext context,
     ColorScheme colorScheme, {
     required bool selected,
+    VideoSidebarHighlightStyle highlightStyle =
+        VideoSidebarHighlightStyle.filledCard,
+    Color? customTextColor,
+    Color? activeTextColor,
   }) {
-    if (!selected) return colorScheme.onSurface;
+    if (!selected) return customTextColor ?? colorScheme.onSurface;
+    if (activeTextColor != null) return activeTextColor;
+    if (highlightStyle == VideoSidebarHighlightStyle.leftBar ||
+        highlightStyle == VideoSidebarHighlightStyle.textOnly) {
+      return isGlassDesign(context)
+          ? appleColorsOf(context).accent
+          : colorScheme.primary;
+    }
     return isGlassDesign(context)
         ? appleColorsOf(context).label
         : colorScheme.onPrimaryContainer;
@@ -967,8 +988,21 @@ class SubtitleTranscriptRow extends StatelessWidget {
     BuildContext context,
     ColorScheme colorScheme, {
     required bool selected,
+    VideoSidebarHighlightStyle highlightStyle =
+        VideoSidebarHighlightStyle.filledCard,
+    Color? customTimestampColor,
+    Color? activeTextColor,
   }) {
-    if (!selected) return colorScheme.onSurfaceVariant;
+    if (!selected) return customTimestampColor ?? colorScheme.onSurfaceVariant;
+    if (activeTextColor != null) {
+      return highlightStyle == VideoSidebarHighlightStyle.filledCard
+          ? activeTextColor
+          : customTimestampColor ?? activeTextColor;
+    }
+    if (highlightStyle == VideoSidebarHighlightStyle.leftBar ||
+        highlightStyle == VideoSidebarHighlightStyle.textOnly) {
+      return customTimestampColor ?? colorScheme.onSurfaceVariant;
+    }
     return isGlassDesign(context)
         ? appleColorsOf(context).accent
         : colorScheme.onPrimaryContainer;
@@ -977,17 +1011,60 @@ class SubtitleTranscriptRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bool apple = isGlassDesign(context);
-    final Color background = selected
-        ? (apple ? appleColorsOf(context).fill : colorScheme.primaryContainer)
-        : favorited
-        ? colorScheme.tertiaryContainer.withValues(alpha: 0.32)
-        : hovered
-        ? colorScheme.onSurface.withValues(alpha: 0.06)
-        : Colors.transparent;
+    final Color defaultSelectedBg = apple
+        ? appleColorsOf(context).fill
+        : colorScheme.primaryContainer;
+    final Color indicator =
+        activeIndicatorColor ??
+        (apple ? appleColorsOf(context).accent : colorScheme.primary);
+
+    final Color background;
+    final Color? leftBarColor;
+    final double leftBarWidth;
+
+    if (selected) {
+      switch (highlightStyle) {
+        case VideoSidebarHighlightStyle.filledCard:
+          background = activeFillColor ?? defaultSelectedBg;
+          leftBarColor = favorited ? colorScheme.tertiary : null;
+          leftBarWidth = kSubtitleRowFavoriteBarWidth;
+        case VideoSidebarHighlightStyle.softTint:
+          background = activeFillColor ?? indicator.withValues(alpha: 0.14);
+          leftBarColor = indicator;
+          leftBarWidth = kSubtitleRowFavoriteBarWidth;
+        case VideoSidebarHighlightStyle.leftBar:
+          background = Colors.transparent;
+          leftBarColor = indicator;
+          leftBarWidth = 3.5;
+        case VideoSidebarHighlightStyle.textOnly:
+          background = Colors.transparent;
+          leftBarColor = favorited ? colorScheme.tertiary : null;
+          leftBarWidth = kSubtitleRowFavoriteBarWidth;
+      }
+    } else if (favorited) {
+      background = colorScheme.tertiaryContainer.withValues(alpha: 0.32);
+      leftBarColor = colorScheme.tertiary;
+      leftBarWidth = kSubtitleRowFavoriteBarWidth;
+    } else if (hovered) {
+      background = colorScheme.onSurface.withValues(alpha: 0.06);
+      leftBarColor = null;
+      leftBarWidth = 0;
+    } else {
+      background = Colors.transparent;
+      leftBarColor = null;
+      leftBarWidth = 0;
+    }
+
+    final bool hasLeftBar = leftBarColor != null && leftBarWidth > 0;
+    // Left bar is painted inside kSubtitleRowPaddingLeft so horizontal text
+    // width NEVER shifts between active and inactive rows (itemExtentBuilder).
     return Container(
       padding: EdgeInsets.only(
-        left: favorited
-            ? kSubtitleRowPaddingLeft - kSubtitleRowFavoriteBarWidth
+        left: hasLeftBar
+            ? (kSubtitleRowPaddingLeft - leftBarWidth).clamp(
+                0.0,
+                double.infinity,
+              )
             : kSubtitleRowPaddingLeft,
         right: kSubtitleRowPaddingRight + kSubtitleRowScrollbarGutter,
         top: kSubtitleRowPaddingVertical / 2,
@@ -995,12 +1072,9 @@ class SubtitleTranscriptRow extends StatelessWidget {
       ),
       decoration: BoxDecoration(
         color: background,
-        border: favorited
+        border: hasLeftBar
             ? Border(
-                left: BorderSide(
-                  color: colorScheme.tertiary,
-                  width: kSubtitleRowFavoriteBarWidth,
-                ),
+                left: BorderSide(color: leftBarColor, width: leftBarWidth),
               )
             : null,
       ),

@@ -103,6 +103,7 @@ class VideoQuickSettingsHost extends VideoSettingsHost {
     this.touchGestureConfigListenable,
     this.onTouchGestureConfigChanged,
     this.onOpenTouchGestureAreaEditor,
+    this.onOpenSidebarCustomizer,
   });
 
   /// 实际 app UI scale。视频路由把 [FushiAppUiScale] 中和为 1.0，面板内继承的
@@ -290,4 +291,8 @@ class VideoQuickSettingsHost extends VideoSettingsHost {
     VideoTouchAreaEditorRequest request,
   )?
   onOpenTouchGestureAreaEditor;
+
+  /// Opens the live `Customize sidebar` panel inside the player without
+  /// covering the open sidebar.
+  final VoidCallback? onOpenSidebarCustomizer;
 }

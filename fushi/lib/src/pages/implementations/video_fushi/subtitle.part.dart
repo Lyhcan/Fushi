@@ -99,10 +99,14 @@ extension _VideoSubtitle on _VideoFushiPageState {
 
   void _toggleSubtitleJumpList() {
     if (_routeToPortraitPane(VideoPortraitTab.subtitles)) return;
-    if (!_isSubtitleSidebarOpen) {
-      _openSidebarTab(VideoSidebarTab.subtitles);
-    } else {
+    if (!_isSidebarOpen) {
+      _openSidebarTab(_resolveDefaultSidebarTab());
+    } else if (_isSubtitleSidebarOpen) {
       _closeSubtitleJumpList();
+    } else if (_sidebarDefaultTabPref == VideoSidebarDefaultTab.lastUsed) {
+      _closeSidebar();
+    } else {
+      _openSidebarTab(VideoSidebarTab.subtitles);
     }
   }
 
@@ -5754,12 +5758,24 @@ extension _VideoSubtitle on _VideoFushiPageState {
     required double width,
     required EdgeInsets safeInsets,
     required ColorScheme colorScheme,
+    bool active = true,
     VoidCallback? onClose,
+    ResolvedVideoSidebarPalette? resolvedPalette,
+    bool supportsSwitchSide = false,
     Key? key,
   }) {
     return VideoSubtitleJumpPanel(
       key: key,
       safeAreaInsets: safeInsets,
+      side: _sidebarSidePref,
+      autoReturnSeconds: _sidebarAutoReturnSecondsPref,
+      freezeAutoReturnListenable: _lookupOverlayActive,
+      active: active,
+      styleConfig: _sidebarStylePref,
+      resolvedPalette: resolvedPalette,
+      onSwitchSide: supportsSwitchSide ? _toggleSidebarSideLive : null,
+      onCustomizeSidebar: _openSidebarCustomizer,
+      supportsSwitchSide: supportsSwitchSide,
       controller: controller,
       onTapCue: _handleSubtitleJumpTap,
       onLookupCue: _handleSubtitleListLookup,
@@ -5832,7 +5848,10 @@ extension _VideoSubtitle on _VideoFushiPageState {
     required double minWidth,
     required double maxWidth,
     required ColorScheme colorScheme,
+    required VideoSidebarSide side,
+    required double columnSafeInset,
   }) {
+    final double handleWidth = isMobilePlatform ? 14.0 : 8.0;
     return MouseRegion(
       cursor: SystemMouseCursors.resizeLeftRight,
       // BUG-930：进 / 出把手时翻 [_pointerOverSubtitleResizeHandle]，让侧栏
@@ -5843,18 +5862,87 @@ extension _VideoSubtitle on _VideoFushiPageState {
       onExit: (PointerExitEvent _) => _pointerOverSubtitleResizeHandle = false,
       child: GestureDetector(
         behavior: HitTestBehavior.translucent,
+        onHorizontalDragStart: (DragStartDetails details) {
+          _sidebarResizeOverdrag = 0.0;
+          _sidebarResizeIsTouch = isTouchLikePointerKind(details.kind);
+        },
         onHorizontalDragUpdate: (DragUpdateDetails details) {
-          final double base = _subtitleListWidthDrag ?? currentWidth;
-          final double next = (base - details.delta.dx).clamp(
-            minWidth,
-            maxWidth,
+          final double outward = VideoSidebarSwipePhysics.outwardDelta(
+            details.delta.dx,
+            side,
           );
+          if (_sidebarResizeOverdrag > 0) {
+            final double rawOverdrag = _sidebarResizeOverdrag + outward;
+            if (rawOverdrag > 0) {
+              _sidebarResizeOverdrag = rawOverdrag;
+              _sidebarPushAsideController.updateResizeOverdrag(
+                _sidebarResizeOverdrag,
+                panelWidth: minWidth + columnSafeInset,
+              );
+            } else {
+              _sidebarResizeOverdrag = 0.0;
+              _sidebarPushAsideController.updateResizeOverdrag(
+                0.0,
+                panelWidth: minWidth + columnSafeInset,
+              );
+              final double next = (minWidth - rawOverdrag).clamp(
+                minWidth,
+                maxWidth,
+              );
+              _rebuild(() => _subtitleListWidthDrag = next);
+            }
+            return;
+          }
+          final double base = _subtitleListWidthDrag ?? currentWidth;
+          final double rawNext = base - outward;
+          if (rawNext < minWidth) {
+            if (_subtitleListWidthDrag != minWidth) {
+              _rebuild(() => _subtitleListWidthDrag = minWidth);
+            }
+            _sidebarResizeOverdrag = minWidth - rawNext;
+            _sidebarPushAsideController.updateResizeOverdrag(
+              _sidebarResizeOverdrag,
+              panelWidth: minWidth + columnSafeInset,
+            );
+            return;
+          }
+          final double next = rawNext.clamp(minWidth, maxWidth);
           _rebuild(() => _subtitleListWidthDrag = next);
         },
         onHorizontalDragEnd: (DragEndDetails details) {
+          final double outwardVel = VideoSidebarSwipePhysics.outwardDelta(
+            details.velocity.pixelsPerSecond.dx,
+            side,
+          );
+          if (_sidebarResizeOverdrag > 0) {
+            final bool dismiss =
+                VideoSidebarSwipePhysics.shouldDismissByResizeOverdrag(
+                  overdragDp: _sidebarResizeOverdrag,
+                  outwardVelocityDpPerSec: outwardVel,
+                  isTouch: _sidebarResizeIsTouch,
+                );
+            final double overdragToClear = _sidebarResizeOverdrag;
+            _sidebarResizeOverdrag = 0.0;
+            _sidebarPushAsideController.endResizeOverdrag(
+              dismiss: dismiss,
+              outwardVelocityDpPerSec: outwardVel,
+            );
+            if (!dismiss && overdragToClear > 0) {
+              unawaited(appModel.setVideoSubtitleListWidth(minWidth));
+            }
+            _rebuild(() => _subtitleListWidthDrag = null);
+            return;
+          }
           final double? dragged = _subtitleListWidthDrag;
           if (dragged != null) {
             unawaited(appModel.setVideoSubtitleListWidth(dragged));
+          }
+          _rebuild(() => _subtitleListWidthDrag = null);
+        },
+        onHorizontalDragCancel: () {
+          if (_sidebarResizeOverdrag > 0) {
+            _sidebarResizeOverdrag = 0.0;
+            _sidebarPushAsideController.endResizeOverdrag(dismiss: false);
           }
           _rebuild(() => _subtitleListWidthDrag = null);
         },
@@ -5863,8 +5951,11 @@ extension _VideoSubtitle on _VideoFushiPageState {
           _rebuild(() => _subtitleListWidthDrag = null);
         },
         child: SizedBox(
-          width: 8,
-          child: Center(
+          width: handleWidth,
+          child: Align(
+            alignment: side == VideoSidebarSide.left
+                ? Alignment.centerRight
+                : Alignment.centerLeft,
             child: Container(
               width: 2,
               decoration: BoxDecoration(

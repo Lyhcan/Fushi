@@ -54,7 +54,8 @@ extension _VideoSidePanel on _VideoFushiPageState {
       alignment: _sidePanelAlignmentForSlot(sourceSlot),
     );
     // Close unified push-aside sidebar (subtitles / comments / chat).
-    if (_activeSidebarTab.value != null) {
+    if (_activeSidebarTab.value != null &&
+        kind != _VideoSidePanelKind.sidebarStyle) {
       _activeSidebarTab.value = null;
     }
     // TODO-638：开任何浮层都关掉 push-aside 剧集列表（与字幕列表同处右栏，互斥）。
@@ -95,6 +96,8 @@ extension _VideoSidePanel on _VideoFushiPageState {
         return t.video_danmaku_manual_match_title;
       case _VideoSidePanelKind.statistics:
         return t.video_stats_title;
+      case _VideoSidePanelKind.sidebarStyle:
+        return t.video_sidebar_customize;
     }
   }
 
@@ -117,6 +120,8 @@ extension _VideoSidePanel on _VideoFushiPageState {
         return FushiIcons.forum;
       case _VideoSidePanelKind.statistics:
         return FushiIcons.statistics;
+      case _VideoSidePanelKind.sidebarStyle:
+        return FushiIcons.appearance;
     }
   }
 
@@ -142,6 +147,8 @@ extension _VideoSidePanel on _VideoFushiPageState {
         return 480;
       case _VideoSidePanelKind.speed:
         return 320;
+      case _VideoSidePanelKind.sidebarStyle:
+        return 336;
     }
   }
 
@@ -174,6 +181,47 @@ extension _VideoSidePanel on _VideoFushiPageState {
         return _buildDanmakuMatchSidePanel();
       case _VideoSidePanelKind.statistics:
         return _buildVideoStatisticsPanel();
+      case _VideoSidePanelKind.sidebarStyle:
+        final VideoPortraitLayoutKind portraitKind = _portraitLayoutKind(
+          context,
+        );
+        final ResolvedVideoSidebarPalette palette = resolveVideoSidebarPalette(
+          context,
+          _sidebarStylePref,
+          isLandscape: portraitKind == VideoPortraitLayoutKind.none,
+        );
+        return VideoSidebarCustomizerPanel(
+          config: _sidebarStylePref,
+          resolvedPalette: palette,
+          side: _sidebarSidePref,
+          autoReturnSeconds: _sidebarAutoReturnSecondsPref,
+          defaultTab: _sidebarDefaultTabPref,
+          showSideControl: portraitKind == VideoPortraitLayoutKind.none,
+          compactTopSheet: portraitKind == VideoPortraitLayoutKind.stacked,
+          onConfigChanged: (VideoSidebarStyleConfig next) {
+            _rebuild(() => _sidebarStylePref = next);
+            unawaited(appModel.setVideoSidebarStyle(next));
+          },
+          onSideChanged: (VideoSidebarSide next) {
+            _rebuild(() => _sidebarSidePref = next);
+            unawaited(appModel.setVideoSidebarSide(next));
+          },
+          onAutoReturnChanged: (int seconds) {
+            _rebuild(() => _sidebarAutoReturnSecondsPref = seconds);
+            unawaited(appModel.setVideoSidebarAutoReturnSeconds(seconds));
+          },
+          onDefaultTabChanged: (VideoSidebarDefaultTab tab) {
+            _rebuild(() => _sidebarDefaultTabPref = tab);
+            unawaited(appModel.setVideoSidebarDefaultTab(tab));
+          },
+          onResetToTheme: () {
+            final VideoSidebarStyleConfig reset = _sidebarStylePref
+                .resetToTheme();
+            _rebuild(() => _sidebarStylePref = reset);
+            unawaited(appModel.setVideoSidebarStyle(reset));
+          },
+          onClose: _hideVideoSidePanel,
+        );
     }
   }
 
@@ -212,18 +260,28 @@ extension _VideoSidePanel on _VideoFushiPageState {
                               controller,
                             ),
                           );
+                          final bool isSidebarCustomizer =
+                              panelState.kind ==
+                              _VideoSidePanelKind.sidebarStyle;
+                          final VideoPortraitLayoutKind portraitKind =
+                              _portraitLayoutKind(context);
+                          final bool isStackedCustomizer =
+                              isSidebarCustomizer &&
+                              portraitKind == VideoPortraitLayoutKind.stacked;
                           return Offstage(
                             offstage: hidden,
-                            child: Stack(
-                              fit: StackFit.expand,
-                              children: <Widget>[
-                                GestureDetector(
-                                  behavior: HitTestBehavior.opaque,
-                                  onTap: _hideVideoSidePanel,
-                                ),
-                                panelContent,
-                              ],
-                            ),
+                            child: isStackedCustomizer
+                                ? panelContent
+                                : Stack(
+                                    fit: StackFit.expand,
+                                    children: <Widget>[
+                                      GestureDetector(
+                                        behavior: HitTestBehavior.opaque,
+                                        onTap: _hideVideoSidePanel,
+                                      ),
+                                      panelContent,
+                                    ],
+                                  ),
                           );
                         },
                   );
@@ -301,6 +359,9 @@ extension _VideoSidePanel on _VideoFushiPageState {
     VideoPlayerController controller,
   ) {
     final _VideoSidePanelKind kind = panelState.kind;
+    if (kind == _VideoSidePanelKind.sidebarStyle) {
+      return _buildSidebarCustomizerContent(controller);
+    }
     final ReaderPanelSwitcher? switcher = _videoPanelSwitcher(kind);
     final bool member = switcher != null;
     // 设置面板顶上就是分类页签，不画大标题页头（反馈 nGxUGtYot9）；字幕 / 音频
@@ -342,5 +403,116 @@ extension _VideoSidePanel on _VideoFushiPageState {
     );
     if (!member) return panel;
     return FushiAppUiScale(scale: _videoUiScale, child: panel);
+  }
+
+  /// Positions the live `Customize sidebar` panel so it NEVER covers the open
+  /// Sidebar:
+  /// - Landscape: dynamically tracks the OPPOSITE side of `_sidebarSidePref`
+  ///   and reserves exact clearance when `Translucent` overlay mode is active.
+  /// - Portrait `split`: anchors in the left video column.
+  /// - Portrait `stacked` (360dp phone): compact top sheet over the video band
+  ///   leaving the bottom subtitle list live-visible and interactive.
+  Widget _buildSidebarCustomizerContent(VideoPlayerController controller) {
+    final VideoPortraitLayoutKind portraitKind = _portraitLayoutKind(context);
+    final Size screen = MediaQuery.sizeOf(context);
+    final EdgeInsets pad = MediaQuery.paddingOf(context);
+    final ColorScheme cs = Theme.of(context).colorScheme;
+    final Widget body = _buildVideoSidePanelChild(
+      _VideoSidePanelKind.sidebarStyle,
+      controller,
+    );
+
+    if (portraitKind == VideoPortraitLayoutKind.stacked) {
+      final double sheetHeight = (screen.height * 0.44).clamp(240.0, 360.0);
+      return Stack(
+        fit: StackFit.expand,
+        children: <Widget>[
+          Positioned(
+            key: const ValueKey<String>('video-sidebar-customizer-top-sheet'),
+            top: 0,
+            left: 0,
+            right: 0,
+            height: sheetHeight,
+            child: Material(
+              elevation: 8,
+              color: cs.surfaceContainerLow,
+              borderRadius: const BorderRadius.vertical(
+                bottom: Radius.circular(18),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: Padding(
+                padding: EdgeInsets.only(
+                  top: pad.top,
+                  left: pad.left,
+                  right: pad.right,
+                ),
+                child: body,
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    if (portraitKind == VideoPortraitLayoutKind.split) {
+      final double splitPaneWidth = (screen.width * 0.42).clamp(280.0, 420.0);
+      final double available = (screen.width - splitPaneWidth - 20.0).clamp(
+        240.0,
+        360.0,
+      );
+      return VideoTranslucentSidePanel(
+        key: const ValueKey<String>('video-sidebar-customizer-shell'),
+        title: null,
+        icon: FushiIcons.appearance,
+        width: available,
+        alignment: Alignment.centerLeft,
+        bottomSheetWhenCompact: false,
+        opaque: true,
+        onClose: _hideVideoSidePanel,
+        child: body,
+      );
+    }
+
+    // Landscape: ALWAYS opposite the docked Sidebar!
+    final bool sidebarOnRight = _sidebarSidePref == VideoSidebarSide.right;
+    final Alignment liveAlignment = sidebarOnRight
+        ? Alignment.centerLeft
+        : Alignment.centerRight;
+    final ResolvedVideoSidebarPalette sidebarPalette =
+        resolveVideoSidebarPalette(
+          context,
+          _sidebarStylePref,
+          isLandscape: true,
+        );
+    final bool reserveOverlaySidebar =
+        sidebarPalette.usesOverlayMode && _isSidebarOpen;
+    final double sidebarColWidth = reserveOverlaySidebar
+        ? _currentSidebarColumnWidth(context)
+        : 0.0;
+    final double panelWidth = reserveOverlaySidebar
+        ? (screen.width - sidebarColWidth - 24.0).clamp(220.0, 336.0)
+        : _videoSidePanelWidth(_VideoSidePanelKind.sidebarStyle);
+
+    final Widget panel = VideoTranslucentSidePanel(
+      key: const ValueKey<String>('video-sidebar-customizer-shell'),
+      title: null,
+      icon: FushiIcons.appearance,
+      width: panelWidth,
+      alignment: liveAlignment,
+      bottomSheetWhenCompact: false,
+      opaque: true,
+      onClose: _hideVideoSidePanel,
+      child: body,
+    );
+
+    if (!reserveOverlaySidebar) return panel;
+    return Padding(
+      key: const ValueKey<String>('video-sidebar-customizer-overlay-clearance'),
+      padding: EdgeInsets.only(
+        left: sidebarOnRight ? 0 : sidebarColWidth + 12.0,
+        right: sidebarOnRight ? sidebarColWidth + 12.0 : 0,
+      ),
+      child: panel,
+    );
   }
 }

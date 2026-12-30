@@ -382,6 +382,8 @@ class VideoPortraitPane extends StatefulWidget {
     required this.onSelect,
     required this.insets,
     this.trailing = const <Widget>[],
+    this.onLongPressTabBar,
+    this.surfaceColor,
     super.key,
   });
 
@@ -392,6 +394,13 @@ class VideoPortraitPane extends StatefulWidget {
 
   /// 页签行尾部的动作（如待制卡列表入口）。
   final List<Widget> trailing;
+
+  /// Optional long-press callback on the tab bar (clean-mode escape hatch to
+  /// reopen `Customize sidebar`).
+  final VoidCallback? onLongPressTabBar;
+
+  /// Optional resolved surface color matching the selected sidebar preset.
+  final Color? surfaceColor;
 
   @override
   State<VideoPortraitPane> createState() => _VideoPortraitPaneState();
@@ -450,106 +459,113 @@ class _VideoPortraitPaneState extends State<VideoPortraitPane> {
           (VideoPortraitTabSpec s) => s.tab == value,
           orElse: () => tabs.first,
         );
-        return Padding(
+        final Widget paneBody = Padding(
           padding: EdgeInsets.only(top: insets.top),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
               if (tabs.length > 1 || trailing.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-                  child: Row(
-                    children: <Widget>[
-                      if (tabs.length > 1)
-                        Expanded(
-                          child: LayoutBuilder(
-                            builder: (BuildContext context, BoxConstraints box) {
-                              final bool useScrollableChips =
-                                  tabs.length >= 3 ||
-                                  box.maxWidth < tabs.length * 110;
-                              if (!useScrollableChips) {
-                                return adaptiveSegmentedButton<
-                                  VideoPortraitTab
-                                >(
-                                  context: context,
-                                  segments: <ButtonSegment<VideoPortraitTab>>[
-                                    for (final VideoPortraitTabSpec s in tabs)
-                                      ButtonSegment<VideoPortraitTab>(
-                                        value: s.tab,
-                                        icon: Icon(s.icon),
-                                        label: Text(
-                                          s.label,
-                                          key: ValueKey<String>(
-                                            'video-portrait-tab-${s.tab.name}',
-                                          ),
-                                        ),
-                                      ),
-                                  ],
-                                  selected: <VideoPortraitTab>{spec.tab},
-                                  onSelectionChanged:
-                                      (Set<VideoPortraitTab> next) {
-                                        if (next.isNotEmpty) {
-                                          widget.onSelect(next.first);
-                                        }
-                                      },
-                                );
-                              }
-                              return HorizontalDragScrollable(
-                                child: SingleChildScrollView(
-                                  key: const ValueKey<String>(
-                                    'video-portrait-tab-strip',
-                                  ),
-                                  scrollDirection: Axis.horizontal,
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: <Widget>[
-                                      for (
-                                        int i = 0;
-                                        i < tabs.length;
-                                        i++
-                                      ) ...<Widget>[
-                                        if (i > 0) const SizedBox(width: 6),
-                                        FushiChoiceChip(
-                                          key: _chipKeys.putIfAbsent(
-                                            tabs[i].tab,
-                                            GlobalKey.new,
-                                          ),
-                                          avatar: FushiIcon(
-                                            tabs[i].icon,
-                                            size: 16,
-                                          ),
+                GestureDetector(
+                  key: const ValueKey<String>('video-portrait-tab-bar'),
+                  behavior: HitTestBehavior.translucent,
+                  onLongPress: widget.onLongPressTabBar,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+                    child: Row(
+                      children: <Widget>[
+                        if (tabs.length > 1)
+                          Expanded(
+                            child: LayoutBuilder(
+                              builder: (BuildContext context, BoxConstraints box) {
+                                final bool useScrollableChips =
+                                    tabs.length >= 3 ||
+                                    box.maxWidth < tabs.length * 110;
+                                if (!useScrollableChips) {
+                                  return adaptiveSegmentedButton<
+                                    VideoPortraitTab
+                                  >(
+                                    context: context,
+                                    segments: <ButtonSegment<VideoPortraitTab>>[
+                                      for (final VideoPortraitTabSpec s in tabs)
+                                        ButtonSegment<VideoPortraitTab>(
+                                          value: s.tab,
+                                          icon: Icon(s.icon),
                                           label: Text(
-                                            tabs[i].label,
+                                            s.label,
                                             key: ValueKey<String>(
-                                              'video-portrait-tab-${tabs[i].tab.name}',
+                                              'video-portrait-tab-${s.tab.name}',
                                             ),
-                                            maxLines: 1,
-                                            softWrap: false,
                                           ),
-                                          selected: tabs[i].tab == spec.tab,
-                                          showCheckmark: false,
-                                          visualDensity: VisualDensity.compact,
-                                          materialTapTargetSize:
-                                              MaterialTapTargetSize.shrinkWrap,
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 8,
-                                            vertical: 2,
-                                          ),
-                                          onSelected: (bool _) =>
-                                              widget.onSelect(tabs[i].tab),
                                         ),
-                                      ],
                                     ],
+                                    selected: <VideoPortraitTab>{spec.tab},
+                                    onSelectionChanged:
+                                        (Set<VideoPortraitTab> next) {
+                                          if (next.isNotEmpty) {
+                                            widget.onSelect(next.first);
+                                          }
+                                        },
+                                  );
+                                }
+                                return HorizontalDragScrollable(
+                                  child: SingleChildScrollView(
+                                    key: const ValueKey<String>(
+                                      'video-portrait-tab-strip',
+                                    ),
+                                    scrollDirection: Axis.horizontal,
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: <Widget>[
+                                        for (
+                                          int i = 0;
+                                          i < tabs.length;
+                                          i++
+                                        ) ...<Widget>[
+                                          if (i > 0) const SizedBox(width: 6),
+                                          FushiChoiceChip(
+                                            key: _chipKeys.putIfAbsent(
+                                              tabs[i].tab,
+                                              GlobalKey.new,
+                                            ),
+                                            avatar: FushiIcon(
+                                              tabs[i].icon,
+                                              size: 16,
+                                            ),
+                                            label: Text(
+                                              tabs[i].label,
+                                              key: ValueKey<String>(
+                                                'video-portrait-tab-${tabs[i].tab.name}',
+                                              ),
+                                              maxLines: 1,
+                                              softWrap: false,
+                                            ),
+                                            selected: tabs[i].tab == spec.tab,
+                                            showCheckmark: false,
+                                            visualDensity:
+                                                VisualDensity.compact,
+                                            materialTapTargetSize:
+                                                MaterialTapTargetSize
+                                                    .shrinkWrap,
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 8,
+                                              vertical: 2,
+                                            ),
+                                            onSelected: (bool _) =>
+                                                widget.onSelect(tabs[i].tab),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
                                   ),
-                                ),
-                              );
-                            },
-                          ),
-                        )
-                      else
-                        const Spacer(),
-                      ...trailing,
-                    ],
+                                );
+                              },
+                            ),
+                          )
+                        else
+                          const Spacer(),
+                        ...trailing,
+                      ],
+                    ),
                   ),
                 ),
               Expanded(
@@ -571,6 +587,8 @@ class _VideoPortraitPaneState extends State<VideoPortraitPane> {
             ],
           ),
         );
+        if (widget.surfaceColor == null) return paneBody;
+        return ColoredBox(color: widget.surfaceColor!, child: paneBody);
       },
     );
   }

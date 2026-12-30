@@ -173,6 +173,7 @@ void main() {
         'video.player.danmaku_block_rules',
         'video.player.controls_editor',
         'video.player.touch_gestures',
+        'video.sidebar.customize_live',
       };
       final Map<String, SettingsItem> byId = <String, SettingsItem>{
         for (final SettingsItem item in allItems()) item.id: item,

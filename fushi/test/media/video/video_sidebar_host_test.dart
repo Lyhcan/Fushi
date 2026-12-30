@@ -3,6 +3,9 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fushi/src/media/video/video_sidebar_host.dart';
+import 'package:fushi/src/media/video/video_sidebar_policy.dart';
+import 'package:fushi/src/media/video/video_sidebar_style.dart';
+import 'package:fushi/src/media/video/video_sidebar_style_theme.dart';
 import 'package:fushi/src/utils/adaptive/adaptive_platform.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -381,6 +384,112 @@ void main() {
         find.descendant(of: host, matching: find.byType(ShaderMask)),
         findsNothing,
       );
+    },
+  );
+
+  testWidgets(
+    'left side mirrors close button to left outer edge at 240dp with 48x48 target and left safe inset',
+    (WidgetTester tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(fontFamily: 'RobotoTest'),
+          home: Scaffold(
+            body: Align(
+              alignment: Alignment.topLeft,
+              child: Builder(
+                builder: (BuildContext context) => VideoSidebarHost(
+                  activeTab: VideoSidebarTab.subtitles,
+                  availableTabs: const <VideoSidebarTab>[
+                    VideoSidebarTab.subtitles,
+                    VideoSidebarTab.comments,
+                    VideoSidebarTab.chat,
+                  ],
+                  onSelectTab: (_) {},
+                  onClose: () {},
+                  width: 240,
+                  side: VideoSidebarSide.left,
+                  safeAreaInsets: const EdgeInsets.only(left: 24, top: 8),
+                  colorScheme: Theme.of(context).colorScheme,
+                  bodyBuilder: (_, VideoSidebarTab tab, _, _) =>
+                      Text('tab-${tab.name}'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final Rect hostRect = tester.getRect(
+        find.byKey(const ValueKey<String>('video-sidebar-host')),
+      );
+      expect(hostRect.width, 264);
+
+      final Rect closeRect = tester.getRect(
+        find.byKey(const ValueKey<String>('video-sidebar-close')),
+      );
+      final Rect subtitlesTabRect = tester.getRect(
+        find.byKey(const ValueKey<String>('video-sidebar-tab-subtitles')),
+      );
+      expect(closeRect.left, greaterThanOrEqualTo(24));
+      expect(closeRect.right, lessThan(subtitlesTabRect.left));
+      expect(closeRect.width, greaterThanOrEqualTo(48));
+      expect(closeRect.height, greaterThanOrEqualTo(48));
+    },
+  );
+
+  testWidgets(
+    'long-press on tab strip invokes onCustomizeSidebar and custom palette overrides host surface',
+    (WidgetTester tester) async {
+      bool customized = false;
+      final VideoSidebarStyleConfig oled = VideoSidebarStyleConfig.defaults
+          .applyPreset(VideoSidebarStylePreset.pureOled);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(fontFamily: 'RobotoTest'),
+          home: Scaffold(
+            body: Builder(
+              builder: (BuildContext context) {
+                final ResolvedVideoSidebarPalette palette =
+                    resolveVideoSidebarPalette(
+                      context,
+                      oled,
+                      isLandscape: true,
+                    );
+                return VideoSidebarHost(
+                  activeTab: VideoSidebarTab.subtitles,
+                  availableTabs: const <VideoSidebarTab>[
+                    VideoSidebarTab.subtitles,
+                    VideoSidebarTab.comments,
+                  ],
+                  onSelectTab: (_) {},
+                  onClose: () {},
+                  width: 300,
+                  colorScheme: Theme.of(context).colorScheme,
+                  resolvedPalette: palette,
+                  onCustomizeSidebar: () => customized = true,
+                  bodyBuilder: (_, VideoSidebarTab tab, _, _) =>
+                      Text('tab-${tab.name}'),
+                );
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final Container hostContainer = tester.widget<Container>(
+        find.byKey(const ValueKey<String>('video-sidebar-host')),
+      );
+      final BoxDecoration? dec = hostContainer.decoration as BoxDecoration?;
+      expect(dec?.color, const Color(0xFF000000));
+
+      await tester.longPress(
+        find.byKey(const ValueKey<String>('video-sidebar-tab-strip')),
+      );
+      await tester.pumpAndSettle();
+      expect(customized, isTrue);
     },
   );
 }

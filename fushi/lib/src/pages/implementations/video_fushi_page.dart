@@ -373,6 +373,10 @@ import 'package:fushi/src/media/video/video_live_chat_controller.dart';
 import 'package:fushi/src/media/video/video_live_chat_panel.dart';
 import 'package:fushi/src/media/video/video_live_chat_replay.dart';
 import 'package:fushi/src/media/video/video_sidebar_host.dart';
+import 'package:fushi/src/media/video/video_sidebar_policy.dart';
+import 'package:fushi/src/media/video/video_sidebar_style.dart';
+import 'package:fushi/src/media/video/video_sidebar_style_theme.dart';
+import 'package:fushi/src/media/video/video_sidebar_customizer_panel.dart';
 import 'package:fushi/src/media/video/video_youtube_live_chat.dart';
 import 'package:fushi/src/media/video/video_resource_check.dart';
 import 'package:fushi/src/media/video/video_long_press_speed_badge.dart';
@@ -1734,6 +1738,10 @@ enum _VideoSidePanelKind {
   // 观看统计侧栏（2026-11-07，对齐小说统计侧栏）：本次会话秒表 + 暂停键 / 本集位置 /
   // 今天 / 本视频累计。开着**不停表**（[videoStudyClockLocallyCovered]）。
   statistics,
+  // Live sidebar customizer (presets, highlight styles, clean mode, colors,
+  // toolbar buttons). Coexists with an open push-aside sidebar on the
+  // opposite edge (or compact top sheet in portrait stacked).
+  sidebarStyle,
 }
 
 class _VideoSidePanelState {
@@ -2703,6 +2711,15 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
   String? _lastCommentsCountText;
   final VideoSidebarGamepadController _sidebarGamepadController =
       VideoSidebarGamepadController();
+  final VideoPushAsideController _sidebarPushAsideController =
+      VideoPushAsideController();
+  VideoSidebarSide _sidebarSidePref = VideoSidebarSide.right;
+  int _sidebarAutoReturnSecondsPref = kDefaultVideoSidebarAutoReturnSeconds;
+  VideoSidebarDefaultTab _sidebarDefaultTabPref =
+      VideoSidebarDefaultTab.subtitles;
+  VideoSidebarStyleConfig _sidebarStylePref = VideoSidebarStyleConfig.defaults;
+  double _sidebarResizeOverdrag = 0.0;
+  bool _sidebarResizeIsTouch = false;
 
   /// BUG-1907：请求字幕列表面板展开搜索框的计数器（每 +1 一次请求）。
   /// 见 `_requestSubtitleListSearch`——整表快捷键够不到面板，只能这样递话。
@@ -4757,7 +4774,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     // 上次没写完的「看完再制卡」列表：进页就把角标亮出来（best-effort）。
     unawaited(_refreshStagedMineCount());
     _activeSidebarTab.value = widget.initialSubtitleListVisible
-        ? VideoSidebarTab.subtitles
+        ? _resolveDefaultSidebarTab()
         : null;
     _commentsController = VideoCommentsController(
       probe: _probeYoutubeWatchNextForComments,
@@ -4804,6 +4821,11 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     appModel.prefsRepo.addListener(_onSubtitlePrefsChanged);
     _liveChatShowAuthorPref = appModel.videoLiveChatShowAuthor;
     appModel.prefsRepo.addListener(_onLiveChatPrefsChanged);
+    _sidebarSidePref = appModel.videoSidebarSide;
+    _sidebarAutoReturnSecondsPref = appModel.videoSidebarAutoReturnSeconds;
+    _sidebarDefaultTabPref = appModel.videoSidebarDefaultTab;
+    _sidebarStylePref = appModel.videoSidebarStyle;
+    appModel.prefsRepo.addListener(_onSidebarPrefsChanged);
     _touchGestureConfig = ValueNotifier<VideoTouchGestureConfig>(
       appModel.videoTouchGestures,
     );
@@ -9209,6 +9231,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
     _pipSyncSignal.dispose();
     appModel.prefsRepo.removeListener(_onSubtitlePrefsChanged);
     appModel.prefsRepo.removeListener(_onLiveChatPrefsChanged);
+    appModel.prefsRepo.removeListener(_onSidebarPrefsChanged);
     appModel.prefsRepo.removeListener(_onTouchGesturePrefsChanged);
     _subtitleMenuRevision.dispose();
     _immersiveLocked.removeListener(_touchGestureCancelSignal.poke);
@@ -15115,6 +15138,7 @@ class _VideoFushiPageState extends ConsumerState<VideoFushiPage>
           _setVideoSecondarySubtitleObscureReveal,
       onRespectAssStyleChanged: _setVideoRespectAssStyle,
       onSubtitleDodgeAnimatedChanged: _setVideoSubtitleDodgeAnimated,
+      onOpenSidebarCustomizer: _openSidebarCustomizer,
       // 着色器/mpv 配置面板内嵌（不弹独立对话框）：着色器勾选 → 持久化启用集 +
       // 解析绝对路径 + 实时应用；mpv 配置即改即生效。
       onApplyShaders: (List<String> enabledNames) async {

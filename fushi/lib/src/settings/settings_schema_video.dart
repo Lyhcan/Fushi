@@ -25,6 +25,8 @@ import 'package:fushi/src/media/video/video_mpv_config.dart';
 import 'package:fushi/src/media/video/video_orientation_policy.dart'
     show VideoEntryOrientation;
 import 'package:fushi/src/media/video/video_resume.dart';
+import 'package:fushi/src/media/video/video_sidebar_policy.dart';
+import 'package:fushi/src/media/video/video_sidebar_style.dart';
 import 'package:fushi/src/media/video/external/external_video_history_shelf.dart'
     show confirmClearExternalVideoHistory;
 import 'package:fushi/src/media/video/external/external_video_launcher.dart'
@@ -3276,6 +3278,255 @@ SettingsDestination buildVideoSubtitleDestination() {
               await settingsContext.appModel.setVideoSubtitleAutoUploadToHost(
                 value,
               );
+            },
+            defaultValue: true,
+          ),
+        ],
+      ),
+      SettingsSection(
+        id: 'video.section.sidebar',
+        presentation: SettingsSectionPresentation.alwaysExpanded,
+        title: t.settings_video_sidebar_section,
+        items: <SettingsItem>[
+          SettingsActionItem(
+            id: 'video.sidebar.customize_live',
+            title: t.video_sidebar_customize,
+            subtitle: t.video_sidebar_customize_hint,
+            icon: FushiIcons.appearance,
+            visible: videoHostVisible,
+            video: VideoPlacement(
+              group: VideoGroup.subtitle,
+              order: 158,
+              section: t.settings_video_sidebar_section,
+            ),
+            onTap: (SettingsContext settingsContext) async {
+              videoQuickSettingsHostOf(
+                settingsContext,
+              )?.onOpenSidebarCustomizer?.call();
+            },
+          ),
+          SettingsSegmentedItem<VideoSidebarSide>(
+            id: 'video.sidebar.side',
+            title: t.video_setting_sidebar_side,
+            subtitle: t.video_setting_sidebar_side_hint,
+            icon: FushiIcons.sidebar,
+            video: VideoPlacement(
+              group: VideoGroup.subtitle,
+              order: 160,
+              section: t.settings_video_sidebar_section,
+            ),
+            options: <SettingsSegmentOption<VideoSidebarSide>>[
+              SettingsSegmentOption<VideoSidebarSide>(
+                value: VideoSidebarSide.right,
+                label: t.video_setting_sidebar_side_right,
+              ),
+              SettingsSegmentOption<VideoSidebarSide>(
+                value: VideoSidebarSide.left,
+                label: t.video_setting_sidebar_side_left,
+              ),
+            ],
+            selected: (SettingsContext settingsContext) =>
+                settingsContext.appModel.videoSidebarSide,
+            onChanged:
+                (SettingsContext settingsContext, VideoSidebarSide side) async {
+                  await settingsContext.appModel.setVideoSidebarSide(side);
+                  settingsContext.refresh();
+                },
+            defaultValue: VideoSidebarSide.right,
+          ),
+          SettingsSegmentedItem<int>(
+            id: 'video.sidebar.auto_return',
+            title: t.video_setting_sidebar_auto_return,
+            subtitle: t.video_setting_sidebar_auto_return_hint,
+            icon: FushiIcons.timer,
+            video: VideoPlacement(
+              group: VideoGroup.subtitle,
+              order: 162,
+              section: t.settings_video_sidebar_section,
+            ),
+            options: <SettingsSegmentOption<int>>[
+              for (final int seconds in kVideoSidebarAutoReturnPresetsSeconds)
+                SettingsSegmentOption<int>(
+                  value: seconds,
+                  label: seconds == 0
+                      ? t.video_setting_sidebar_auto_return_off
+                      : t.video_setting_sidebar_auto_return_seconds(
+                          seconds: seconds,
+                        ),
+                ),
+            ],
+            selected: (SettingsContext settingsContext) =>
+                settingsContext.appModel.videoSidebarAutoReturnSeconds,
+            onChanged: (SettingsContext settingsContext, int seconds) async {
+              await settingsContext.appModel.setVideoSidebarAutoReturnSeconds(
+                seconds,
+              );
+              settingsContext.refresh();
+            },
+            defaultValue: kDefaultVideoSidebarAutoReturnSeconds,
+          ),
+          SettingsSegmentedItem<VideoSidebarDefaultTab>(
+            id: 'video.sidebar.default_tab',
+            title: t.video_setting_sidebar_default_tab,
+            subtitle: t.video_setting_sidebar_default_tab_hint,
+            icon: FushiIcons.tab,
+            video: VideoPlacement(
+              group: VideoGroup.subtitle,
+              order: 164,
+              section: t.settings_video_sidebar_section,
+            ),
+            options: <SettingsSegmentOption<VideoSidebarDefaultTab>>[
+              SettingsSegmentOption<VideoSidebarDefaultTab>(
+                value: VideoSidebarDefaultTab.subtitles,
+                label: t.video_setting_sidebar_default_tab_subtitles,
+              ),
+              SettingsSegmentOption<VideoSidebarDefaultTab>(
+                value: VideoSidebarDefaultTab.lastUsed,
+                label: t.video_setting_sidebar_default_tab_last_used,
+              ),
+            ],
+            selected: (SettingsContext settingsContext) =>
+                settingsContext.appModel.videoSidebarDefaultTab,
+            onChanged:
+                (
+                  SettingsContext settingsContext,
+                  VideoSidebarDefaultTab tab,
+                ) async {
+                  await settingsContext.appModel.setVideoSidebarDefaultTab(tab);
+                  settingsContext.refresh();
+                },
+            defaultValue: VideoSidebarDefaultTab.subtitles,
+          ),
+          SettingsSegmentedItem<VideoSidebarStylePreset>(
+            id: 'video.sidebar.preset',
+            title: t.video_sidebar_section_presets,
+            icon: FushiIcons.appearance,
+            video: VideoPlacement(
+              group: VideoGroup.subtitle,
+              order: 166,
+              section: t.settings_video_sidebar_section,
+            ),
+            options: <SettingsSegmentOption<VideoSidebarStylePreset>>[
+              SettingsSegmentOption<VideoSidebarStylePreset>(
+                value: VideoSidebarStylePreset.followTheme,
+                label: t.video_sidebar_preset_follow_theme,
+              ),
+              SettingsSegmentOption<VideoSidebarStylePreset>(
+                value: VideoSidebarStylePreset.minimal,
+                label: t.video_sidebar_preset_minimal,
+              ),
+              SettingsSegmentOption<VideoSidebarStylePreset>(
+                value: VideoSidebarStylePreset.pureOled,
+                label: t.video_sidebar_preset_pure_oled,
+              ),
+              SettingsSegmentOption<VideoSidebarStylePreset>(
+                value: VideoSidebarStylePreset.translucent,
+                label: t.video_sidebar_preset_translucent,
+              ),
+              SettingsSegmentOption<VideoSidebarStylePreset>(
+                value: VideoSidebarStylePreset.custom,
+                label: t.video_sidebar_preset_custom,
+              ),
+            ],
+            selected: (SettingsContext settingsContext) =>
+                settingsContext.appModel.videoSidebarStyle.preset,
+            onChanged:
+                (
+                  SettingsContext settingsContext,
+                  VideoSidebarStylePreset preset,
+                ) async {
+                  final VideoSidebarStyleConfig current =
+                      settingsContext.appModel.videoSidebarStyle;
+                  await settingsContext.appModel.setVideoSidebarStyle(
+                    current.applyPreset(preset),
+                  );
+                  settingsContext.refresh();
+                },
+            defaultValue: VideoSidebarStylePreset.followTheme,
+          ),
+          SettingsSegmentedItem<VideoSidebarHighlightStyle>(
+            id: 'video.sidebar.highlight_style',
+            title: t.video_sidebar_highlight_style,
+            icon: FushiIcons.dashboardCustomize,
+            video: VideoPlacement(
+              group: VideoGroup.subtitle,
+              order: 168,
+              section: t.settings_video_sidebar_section,
+            ),
+            options: <SettingsSegmentOption<VideoSidebarHighlightStyle>>[
+              SettingsSegmentOption<VideoSidebarHighlightStyle>(
+                value: VideoSidebarHighlightStyle.filledCard,
+                label: t.video_sidebar_highlight_filled_card,
+              ),
+              SettingsSegmentOption<VideoSidebarHighlightStyle>(
+                value: VideoSidebarHighlightStyle.softTint,
+                label: t.video_sidebar_highlight_soft_tint,
+              ),
+              SettingsSegmentOption<VideoSidebarHighlightStyle>(
+                value: VideoSidebarHighlightStyle.leftBar,
+                label: t.video_sidebar_highlight_left_bar,
+              ),
+              SettingsSegmentOption<VideoSidebarHighlightStyle>(
+                value: VideoSidebarHighlightStyle.textOnly,
+                label: t.video_sidebar_highlight_text_only,
+              ),
+            ],
+            selected: (SettingsContext settingsContext) =>
+                settingsContext.appModel.videoSidebarStyle.highlightStyle,
+            onChanged:
+                (
+                  SettingsContext settingsContext,
+                  VideoSidebarHighlightStyle style,
+                ) async {
+                  final VideoSidebarStyleConfig current =
+                      settingsContext.appModel.videoSidebarStyle;
+                  await settingsContext.appModel.setVideoSidebarStyle(
+                    current.withHighlightStyle(style),
+                  );
+                  settingsContext.refresh();
+                },
+            defaultValue: VideoSidebarHighlightStyle.filledCard,
+          ),
+          SettingsSwitchItem(
+            id: 'video.sidebar.show_timestamps',
+            title: t.video_sidebar_show_timestamps,
+            icon: FushiIcons.timer,
+            video: VideoPlacement(
+              group: VideoGroup.subtitle,
+              order: 170,
+              section: t.settings_video_sidebar_section,
+            ),
+            value: (SettingsContext settingsContext) =>
+                settingsContext.appModel.videoSidebarStyle.showTimestamps,
+            onChanged: (SettingsContext settingsContext, bool value) async {
+              final VideoSidebarStyleConfig current =
+                  settingsContext.appModel.videoSidebarStyle;
+              await settingsContext.appModel.setVideoSidebarStyle(
+                current.copyWith(showTimestamps: value),
+              );
+              settingsContext.refresh();
+            },
+            defaultValue: true,
+          ),
+          SettingsSwitchItem(
+            id: 'video.sidebar.show_subtitle_toolbar',
+            title: t.video_sidebar_show_subtitle_toolbar,
+            subtitle: t.video_sidebar_clean_mode_hint,
+            icon: FushiIcons.visibility,
+            video: VideoPlacement(
+              group: VideoGroup.subtitle,
+              order: 172,
+              section: t.settings_video_sidebar_section,
+            ),
+            value: (SettingsContext settingsContext) =>
+                settingsContext.appModel.videoSidebarStyle.showSubtitleToolbar,
+            onChanged: (SettingsContext settingsContext, bool value) async {
+              final VideoSidebarStyleConfig current =
+                  settingsContext.appModel.videoSidebarStyle;
+              await settingsContext.appModel.setVideoSidebarStyle(
+                current.copyWith(showSubtitleToolbar: value),
+              );
+              settingsContext.refresh();
             },
             defaultValue: true,
           ),

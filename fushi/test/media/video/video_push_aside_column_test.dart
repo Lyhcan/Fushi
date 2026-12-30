@@ -1,6 +1,10 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fushi/src/media/video/video_push_aside_column.dart';
+import 'package:fushi/src/media/video/video_sidebar_policy.dart';
+import 'package:fushi/src/utils/components/fushi_motion_tokens.dart'
+    show FushiMotion;
 
 const Key _panelKey = ValueKey<String>('panel');
 const Key _videoKey = ValueKey<String>('video');
@@ -16,6 +20,7 @@ class _Harness extends StatelessWidget {
     required this.onTapVideo,
     this.duration = _kDuration,
     this.width = 300,
+    this.freezeContentDuringTransition = true,
   });
 
   final bool open;
@@ -24,6 +29,7 @@ class _Harness extends StatelessWidget {
   final VoidCallback onTapVideo;
   final Duration duration;
   final double width;
+  final bool freezeContentDuringTransition;
 
   @override
   Widget build(BuildContext context) {
@@ -34,6 +40,7 @@ class _Harness extends StatelessWidget {
         width: width,
         duration: duration,
         curve: Curves.easeOut,
+        freezeContentDuringTransition: freezeContentDuringTransition,
         gapColor: _kGap,
         content: GestureDetector(
           behavior: HitTestBehavior.opaque,
@@ -71,10 +78,12 @@ void main() {
       bool open, {
       Duration duration = _kDuration,
       double width = 300,
+      bool freezeContentDuringTransition = true,
     }) => _Harness(
       open: open,
       duration: duration,
       width: width,
+      freezeContentDuringTransition: freezeContentDuringTransition,
       onBuildPanel: () => builds++,
       onLayoutPanel: () => layouts++,
       onTapVideo: () => videoTaps++,
@@ -247,5 +256,567 @@ void main() {
       await tester.pump();
       expect(videoWidth(tester), 1100);
     });
+
+    testWidgets('live Right <-> Left switch never remounts video child', (
+      WidgetTester tester,
+    ) async {
+      useView(tester);
+      int mounts = 0;
+      Widget buildSide(VideoSidebarSide side) => Directionality(
+        textDirection: TextDirection.ltr,
+        child: VideoPushAsideRow(
+          open: true,
+          width: 300,
+          side: side,
+          duration: _kDuration,
+          curve: Curves.easeOut,
+          gapColor: _kGap,
+          content: _MountCounter(onMount: () => mounts++),
+          builder: (_) => const SizedBox.expand(key: _panelKey),
+        ),
+      );
+
+      await tester.pumpWidget(buildSide(VideoSidebarSide.right));
+      expect(mounts, 1);
+      expect(tester.getTopLeft(find.byKey(_panelKey)).dx, 700);
+
+      await tester.pumpWidget(buildSide(VideoSidebarSide.left));
+      expect(mounts, 1, reason: 'BUG-3704: video slot must stay mounted');
+      expect(tester.getTopLeft(find.byKey(_panelKey)).dx, 0);
+      expect(tester.getTopLeft(find.byType(_MountCounter)).dx, 300);
+    });
+
+    testWidgets('interactive swipe dismisses past 36% and snaps back below', (
+      WidgetTester tester,
+    ) async {
+      useView(tester);
+      final VideoPushAsideController controller = VideoPushAsideController();
+      int dismissed = 0;
+
+      Widget buildWidget() => Directionality(
+        textDirection: TextDirection.ltr,
+        child: VideoPushAsideRow(
+          open: true,
+          width: 300,
+          side: VideoSidebarSide.right,
+          controller: controller,
+          onSwipeDismissed: () => dismissed++,
+          duration: _kDuration,
+          curve: Curves.easeOut,
+          gapColor: _kGap,
+          content: const SizedBox.expand(key: _videoKey),
+          builder: (_) => const SizedBox.expand(key: _panelKey),
+        ),
+      );
+
+      await tester.pumpWidget(buildWidget());
+      expect(panelLeft(tester), 700);
+
+      // Drag 20% outward then release -> snaps back open.
+      controller.beginInteractiveDrag();
+      controller.updateInteractiveDrag(60, panelWidth: 300);
+      await tester.pump();
+      expect(panelLeft(tester), closeTo(760, 0.5));
+      controller.endInteractiveDrag(outwardVelocityDpPerSec: 0);
+      await tester.pumpAndSettle();
+      expect(panelLeft(tester), 700);
+      expect(dismissed, 0);
+
+      // Drag 40% outward then release -> dismisses and notifies host.
+      controller.beginInteractiveDrag();
+      controller.updateInteractiveDrag(120, panelWidth: 300);
+      await tester.pump();
+      expect(panelLeft(tester), closeTo(820, 0.5));
+      controller.endInteractiveDrag(outwardVelocityDpPerSec: 0);
+      await tester.pumpAndSettle();
+      expect(dismissed, 1);
+    });
+
+    testWidgets('swipe region ignores inward-first drags and mouse drags', (
+      WidgetTester tester,
+    ) async {
+      useView(tester);
+      final VideoPushAsideController controller = VideoPushAsideController();
+      int dismissed = 0;
+
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: MediaQuery(
+            data: const MediaQueryData(size: Size(1000, 600)),
+            child: VideoPushAsideRow(
+              open: true,
+              width: 300,
+              side: VideoSidebarSide.right,
+              controller: controller,
+              onSwipeDismissed: () => dismissed++,
+              duration: _kDuration,
+              curve: Curves.easeOut,
+              gapColor: _kGap,
+              content: const SizedBox.expand(key: _videoKey),
+              builder: (_) => VideoSidebarSwipeDismissRegion(
+                side: VideoSidebarSide.right,
+                panelWidth: 300,
+                controller: controller,
+                child: const ColoredBox(
+                  key: _panelKey,
+                  color: Color(0xFF654321),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      // Inward-first drag (left on a right sidebar) then reversing outward must stay ignored.
+      final TestGesture inward = await tester.startGesture(
+        const Offset(800, 300),
+        kind: PointerDeviceKind.touch,
+      );
+      await inward.moveBy(const Offset(-40, 0));
+      await tester.pump();
+      await inward.moveBy(const Offset(200, 0));
+      await tester.pump();
+      await inward.up();
+      await tester.pumpAndSettle();
+      expect(dismissed, 0);
+      expect(panelLeft(tester), 700);
+
+      // Mouse drag must be ignored completely.
+      final TestGesture mouse = await tester.startGesture(
+        const Offset(800, 300),
+        kind: PointerDeviceKind.mouse,
+      );
+      await mouse.moveBy(const Offset(200, 0));
+      await tester.pump();
+      await mouse.up();
+      await tester.pumpAndSettle();
+      expect(dismissed, 0);
+
+      // Outward-first touch drag past 36% dismisses.
+      final TestGesture outward = await tester.startGesture(
+        const Offset(750, 300),
+        kind: PointerDeviceKind.touch,
+      );
+      await outward.moveBy(const Offset(160, 0));
+      await tester.pump();
+      await outward.up();
+      await tester.pumpAndSettle();
+      expect(dismissed, 1);
+    });
+
+    testWidgets('resize over-drag dismisses without shrinking panel width', (
+      WidgetTester tester,
+    ) async {
+      useView(tester);
+      final VideoPushAsideController controller = VideoPushAsideController();
+      int dismissed = 0;
+
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: VideoPushAsideRow(
+            open: true,
+            width: 240,
+            side: VideoSidebarSide.left,
+            controller: controller,
+            onSwipeDismissed: () => dismissed++,
+            duration: _kDuration,
+            curve: Curves.easeOut,
+            gapColor: _kGap,
+            content: const SizedBox.expand(key: _videoKey),
+            builder: (_) => const SizedBox.expand(key: _panelKey),
+          ),
+        ),
+      );
+
+      controller.updateResizeOverdrag(80, panelWidth: 240);
+      await tester.pump();
+      expect(tester.getSize(find.byKey(_panelKey)).width, 240);
+      controller.endResizeOverdrag(dismiss: true);
+      await tester.pumpAndSettle();
+      expect(dismissed, 1);
+    });
+
+    testWidgets(
+      'monotonic dismiss and snap-back with FushiMotion.standard (no jump on release)',
+      (WidgetTester tester) async {
+        useView(tester);
+        for (final double vel in <double>[0, 600, -60]) {
+          final VideoPushAsideController controller =
+              VideoPushAsideController();
+          int dismissed = 0;
+          await tester.pumpWidget(
+            Directionality(
+              textDirection: TextDirection.ltr,
+              child: VideoPushAsideRow(
+                key: ValueKey<String>('dismiss-$vel'),
+                open: true,
+                width: 300,
+                side: VideoSidebarSide.right,
+                freezeContentDuringTransition: false,
+                controller: controller,
+                onSwipeDismissed: () => dismissed++,
+                duration: _kDuration,
+                curve: FushiMotion.standard,
+                gapColor: _kGap,
+                content: const SizedBox.expand(key: _videoKey),
+                builder: (_) => const SizedBox.expand(key: _panelKey),
+              ),
+            ),
+          );
+
+          controller.beginInteractiveDrag();
+          controller.updateInteractiveDrag(120, panelWidth: 300);
+          await tester.pump();
+          double prev = panelLeft(tester);
+          expect(prev, closeTo(820, 0.5));
+
+          controller.endInteractiveDrag(outwardVelocityDpPerSec: vel);
+          for (int i = 0; i < 40; i++) {
+            await tester.pump(const Duration(milliseconds: 16));
+            if (find.byKey(_panelKey).evaluate().isEmpty) break;
+            final double curr = panelLeft(tester);
+            expect(
+              curr,
+              greaterThanOrEqualTo(prev - 1e-4),
+              reason:
+                  'dismiss vel=$vel jumped left on frame $i ($prev -> $curr)',
+            );
+            prev = curr;
+          }
+          await tester.pumpAndSettle();
+          expect(dismissed, 1, reason: 'dismiss vel=$vel');
+        }
+
+        // Snap-back below threshold (25% outward -> 775 dp) must move monotonically left to 700.
+        for (final double vel in <double>[0, 60, -400]) {
+          final VideoPushAsideController controller =
+              VideoPushAsideController();
+          int dismissed = 0;
+          await tester.pumpWidget(
+            Directionality(
+              textDirection: TextDirection.ltr,
+              child: VideoPushAsideRow(
+                key: ValueKey<String>('snap-$vel'),
+                open: true,
+                width: 300,
+                side: VideoSidebarSide.right,
+                freezeContentDuringTransition: false,
+                controller: controller,
+                onSwipeDismissed: () => dismissed++,
+                duration: _kDuration,
+                curve: FushiMotion.standard,
+                gapColor: _kGap,
+                content: const SizedBox.expand(key: _videoKey),
+                builder: (_) => const SizedBox.expand(key: _panelKey),
+              ),
+            ),
+          );
+
+          controller.beginInteractiveDrag();
+          controller.updateInteractiveDrag(75, panelWidth: 300);
+          await tester.pump();
+          double prev = panelLeft(tester);
+          expect(prev, closeTo(775, 0.5));
+
+          controller.endInteractiveDrag(outwardVelocityDpPerSec: vel);
+          for (int i = 0; i < 40; i++) {
+            await tester.pump(const Duration(milliseconds: 16));
+            final double curr = panelLeft(tester);
+            expect(
+              curr,
+              lessThanOrEqualTo(prev + 1e-4),
+              reason:
+                  'snap-back vel=$vel jumped right on frame $i ($prev -> $curr)',
+            );
+            prev = curr;
+          }
+          await tester.pumpAndSettle();
+          expect(panelLeft(tester), closeTo(700, 0.01));
+          expect(dismissed, 0);
+        }
+      },
+    );
+
+    testWidgets(
+      'monotonic resize over-drag dismiss and snap-back, and full drag waits for release',
+      (WidgetTester tester) async {
+        useView(tester);
+        final VideoPushAsideController controller = VideoPushAsideController();
+        int dismissed = 0;
+
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: VideoPushAsideRow(
+              open: true,
+              width: 240,
+              side: VideoSidebarSide.right,
+              freezeContentDuringTransition: false,
+              controller: controller,
+              onSwipeDismissed: () => dismissed++,
+              duration: _kDuration,
+              curve: FushiMotion.standard,
+              gapColor: _kGap,
+              content: const SizedBox.expand(key: _videoKey),
+              builder: (_) => const SizedBox.expand(key: _panelKey),
+            ),
+          ),
+        );
+
+        // Over-drag snap-back monotonicity.
+        controller.updateResizeOverdrag(48, panelWidth: 240);
+        await tester.pump();
+        double prev = panelLeft(tester);
+        expect(prev, closeTo(808, 0.5));
+        controller.endResizeOverdrag(
+          dismiss: false,
+          outwardVelocityDpPerSec: 40,
+        );
+        for (int i = 0; i < 40; i++) {
+          await tester.pump(const Duration(milliseconds: 16));
+          final double curr = panelLeft(tester);
+          expect(curr, lessThanOrEqualTo(prev + 1e-4));
+          prev = curr;
+        }
+        await tester.pumpAndSettle();
+        expect(panelLeft(tester), closeTo(760, 0.01));
+        expect(dismissed, 0);
+
+        // Over-drag dismiss monotonicity.
+        controller.updateResizeOverdrag(100, panelWidth: 240);
+        await tester.pump();
+        prev = panelLeft(tester);
+        expect(prev, closeTo(860, 0.5));
+        controller.endResizeOverdrag(
+          dismiss: true,
+          outwardVelocityDpPerSec: 500,
+        );
+        for (int i = 0; i < 40; i++) {
+          await tester.pump(const Duration(milliseconds: 16));
+          if (find.byKey(_panelKey).evaluate().isEmpty) break;
+          final double curr = panelLeft(tester);
+          expect(curr, greaterThanOrEqualTo(prev - 1e-4));
+          prev = curr;
+        }
+        await tester.pumpAndSettle();
+        expect(dismissed, 1);
+
+        // Full 100% drag while finger is still down must not dismiss early.
+        final VideoPushAsideController fullController =
+            VideoPushAsideController();
+        int fullDismissed = 0;
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: VideoPushAsideRow(
+              key: const ValueKey<String>('full-drag'),
+              open: true,
+              width: 300,
+              side: VideoSidebarSide.right,
+              freezeContentDuringTransition: false,
+              controller: fullController,
+              onSwipeDismissed: () => fullDismissed++,
+              duration: _kDuration,
+              curve: FushiMotion.standard,
+              gapColor: _kGap,
+              content: const SizedBox.expand(key: _videoKey),
+              builder: (_) => const SizedBox.expand(key: _panelKey),
+            ),
+          ),
+        );
+        fullController.beginInteractiveDrag();
+        fullController.updateInteractiveDrag(300, panelWidth: 300);
+        await tester.pump();
+        expect(fullDismissed, 0);
+        fullController.endInteractiveDrag(outwardVelocityDpPerSec: 0);
+        await tester.pump();
+        expect(fullDismissed, 1);
+      },
+    );
+
+    testWidgets(
+      'freezeContentDuringTransition=false resizes video 1:1 with zero gap',
+      (WidgetTester tester) async {
+        useView(tester);
+        await tester.pumpWidget(
+          harness(false, freezeContentDuringTransition: false),
+        );
+        expect(videoWidth(tester), 1000);
+
+        // Open transition.
+        await tester.pumpWidget(
+          harness(true, freezeContentDuringTransition: false),
+        );
+        for (int i = 0; i < 9; i++) {
+          await tester.pump(const Duration(milliseconds: 20));
+          expect(tester.getSize(gapBox()).width, 0);
+          expect(videoWidth(tester), closeTo(panelLeft(tester), 0.001));
+        }
+        await tester.pumpAndSettle();
+        expect(videoWidth(tester), 700);
+
+        // Close transition.
+        await tester.pumpWidget(
+          harness(false, freezeContentDuringTransition: false),
+        );
+        for (int i = 0; i < 9; i++) {
+          await tester.pump(const Duration(milliseconds: 20));
+          if (find.byKey(_panelKey).evaluate().isEmpty) break;
+          expect(tester.getSize(gapBox()).width, 0);
+          expect(videoWidth(tester), closeTo(panelLeft(tester), 0.001));
+        }
+        await tester.pumpAndSettle();
+        expect(videoWidth(tester), 1000);
+
+        // Interactive swipe-to-dismiss transition.
+        final VideoPushAsideController controller = VideoPushAsideController();
+        int dismissed = 0;
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: VideoPushAsideRow(
+              key: const ValueKey<String>('unfrozen-swipe'),
+              open: true,
+              width: 300,
+              side: VideoSidebarSide.right,
+              freezeContentDuringTransition: false,
+              controller: controller,
+              onSwipeDismissed: () => dismissed++,
+              duration: _kDuration,
+              curve: FushiMotion.standard,
+              gapColor: _kGap,
+              content: const SizedBox.expand(key: _videoKey),
+              builder: (_) => const SizedBox.expand(key: _panelKey),
+            ),
+          ),
+        );
+        controller.beginInteractiveDrag();
+        for (final double delta in <double>[40, 50, 50]) {
+          controller.updateInteractiveDrag(delta, panelWidth: 300);
+          await tester.pump();
+          expect(tester.getSize(gapBox()).width, 0);
+          expect(videoWidth(tester), closeTo(panelLeft(tester), 0.001));
+        }
+        controller.endInteractiveDrag(outwardVelocityDpPerSec: 0);
+        for (int i = 0; i < 40; i++) {
+          await tester.pump(const Duration(milliseconds: 16));
+          if (find.byKey(_panelKey).evaluate().isEmpty) break;
+          expect(tester.getSize(gapBox()).width, 0);
+          expect(videoWidth(tester), closeTo(panelLeft(tester), 0.001));
+        }
+        await tester.pumpAndSettle();
+        expect(dismissed, 1);
+        expect(videoWidth(tester), 1000);
+      },
+    );
+
+    testWidgets(
+      'freezeContentDuringTransition=true preserves BUG-3888 freeze during swipe',
+      (WidgetTester tester) async {
+        useView(tester);
+        final VideoPushAsideController controller = VideoPushAsideController();
+        int dismissed = 0;
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: VideoPushAsideRow(
+              open: true,
+              width: 300,
+              side: VideoSidebarSide.right,
+              freezeContentDuringTransition: true,
+              controller: controller,
+              onSwipeDismissed: () => dismissed++,
+              duration: _kDuration,
+              curve: FushiMotion.standard,
+              gapColor: _kGap,
+              content: const SizedBox.expand(key: _videoKey),
+              builder: (_) => const SizedBox.expand(key: _panelKey),
+            ),
+          ),
+        );
+        expect(videoWidth(tester), 700);
+        controller.beginInteractiveDrag();
+        controller.updateInteractiveDrag(120, panelWidth: 300);
+        await tester.pump();
+        expect(videoWidth(tester), 700);
+        expect(panelLeft(tester), closeTo(820, 0.5));
+        expect(tester.getSize(gapBox()).width, closeTo(120, 0.5));
+
+        controller.endInteractiveDrag(outwardVelocityDpPerSec: 0);
+        for (int i = 0; i < 3; i++) {
+          await tester.pump(const Duration(milliseconds: 16));
+          if (find.byKey(_panelKey).evaluate().isEmpty) break;
+          expect(videoWidth(tester), 700);
+        }
+        await tester.pumpAndSettle();
+        expect(dismissed, 1);
+        expect(videoWidth(tester), 1000);
+      },
+    );
+
+    testWidgets(
+      'overlayMode keeps Slot 0 full-width at index 0 for right and left docks',
+      (WidgetTester tester) async {
+        useView(tester);
+        for (final VideoSidebarSide side in VideoSidebarSide.values) {
+          await tester.pumpWidget(
+            Directionality(
+              textDirection: TextDirection.ltr,
+              child: VideoPushAsideRow(
+                open: true,
+                width: 300,
+                side: side,
+                overlayMode: true,
+                duration: Duration.zero,
+                curve: Curves.linear,
+                gapColor: _kGap,
+                content: const SizedBox.expand(key: _videoKey),
+                builder: (_) => const SizedBox.expand(key: _panelKey),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          expect(videoWidth(tester), 1000);
+          expect(gapBox(), findsNothing);
+          if (side == VideoSidebarSide.right) {
+            expect(panelLeft(tester), 700);
+          } else {
+            expect(panelLeft(tester), 0);
+          }
+          // Slot 0 remains first child, Slot 1 remains second child (BUG-3704).
+          final Stack stack = tester.widget<Stack>(find.byType(Stack).first);
+          expect(
+            stack.children[0].key,
+            const ValueKey<String>('video-push-aside-content-slot'),
+          );
+          expect(
+            stack.children[1].key,
+            const ValueKey<String>('video-push-aside-panel-slot'),
+          );
+        }
+      },
+    );
   });
+}
+
+class _MountCounter extends StatefulWidget {
+  const _MountCounter({required this.onMount});
+  final VoidCallback onMount;
+
+  @override
+  State<_MountCounter> createState() => _MountCounterState();
+}
+
+class _MountCounterState extends State<_MountCounter> {
+  @override
+  void initState() {
+    super.initState();
+    widget.onMount();
+  }
+
+  @override
+  Widget build(BuildContext context) => const SizedBox.expand();
 }

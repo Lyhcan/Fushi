@@ -85,6 +85,8 @@ import 'package:http/io_client.dart';
 import 'package:remove_emoji/remove_emoji.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:fushi/src/models/subtab_domain.dart';
+import 'package:fushi/src/media/video/video_sidebar_policy.dart';
+import 'package:fushi/src/media/video/video_sidebar_style.dart';
 import 'package:fushi/src/utils/misc/screen_wakelock.dart';
 import 'package:fushi/src/utils/misc/system_tts.dart'
     show systemTtsDictionaryLanguages;
@@ -7893,6 +7895,39 @@ class AppModel
 
   Future<void> setVideoSubtitleListWidth(double value) =>
       prefsRepo.setVideoSubtitleListWidth(value);
+
+  /// Landscape push-aside sidebar dock side (`right` default / `left`).
+  VideoSidebarSide get videoSidebarSide => prefsRepo.videoSidebarSide;
+
+  Future<void> setVideoSidebarSide(VideoSidebarSide value) =>
+      prefsRepo.setVideoSidebarSide(value);
+
+  /// Delay in seconds before subtitle auto-scroll resumes after manual scroll (`0` = Off).
+  int get videoSidebarAutoReturnSeconds =>
+      prefsRepo.videoSidebarAutoReturnSeconds;
+
+  Future<void> setVideoSidebarAutoReturnSeconds(int value) =>
+      prefsRepo.setVideoSidebarAutoReturnSeconds(value);
+
+  /// Default tab opened when toggling the sidebar (`subtitles` / `last_used`).
+  VideoSidebarDefaultTab get videoSidebarDefaultTab =>
+      prefsRepo.videoSidebarDefaultTab;
+
+  Future<void> setVideoSidebarDefaultTab(VideoSidebarDefaultTab value) =>
+      prefsRepo.setVideoSidebarDefaultTab(value);
+
+  /// Device-local last opened sidebar tab name (`subtitles` / `comments` / `chat`).
+  String get lastVideoSidebarTab => prefsRepo.lastVideoSidebarTab;
+
+  Future<void> setLastVideoSidebarTab(String value) =>
+      prefsRepo.setLastVideoSidebarTab(value);
+
+  /// Sidebar visual preset, highlight style, clean-mode toggles, custom colors,
+  /// and toolbar button order/visibility.
+  VideoSidebarStyleConfig get videoSidebarStyle => prefsRepo.videoSidebarStyle;
+
+  Future<void> setVideoSidebarStyle(VideoSidebarStyleConfig value) =>
+      prefsRepo.setVideoSidebarStyle(value);
 
   /// 播放列表自动连播开关（TODO-639，落 Drift preferences，默认开）。
   bool get videoAutoPlayNext => prefsRepo.videoAutoPlayNext;

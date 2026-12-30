@@ -12,6 +12,9 @@ import 'package:fushi/src/media/media_search_text.dart';
 import 'package:fushi/src/media/video/video_m3e_panel_theme.dart';
 import 'package:fushi/src/media/video/video_player_controller.dart';
 import 'package:fushi/src/media/video/video_sidebar_gamepad_host.dart';
+import 'package:fushi/src/media/video/video_sidebar_policy.dart';
+import 'package:fushi/src/media/video/video_sidebar_style.dart';
+import 'package:fushi/src/media/video/video_sidebar_style_theme.dart';
 import 'package:fushi/src/shortcuts/context_menu_trigger.dart';
 import 'package:fushi/src/shortcuts/platform_modifier_state.dart';
 import 'package:fushi/src/utils/components/fushi_adaptive_action_strip.dart';
@@ -22,6 +25,7 @@ import 'package:fushi/src/utils/components/copy_feedback.dart';
 import 'package:fushi/src/utils/components/fushi_design_tokens.dart';
 import 'package:fushi/src/utils/components/fushi_material_components.dart';
 import 'package:fushi/src/utils/components/fushi_motion_tokens.dart';
+import 'package:fushi/src/utils/components/fushi_press_scale.dart';
 import 'package:fushi/src/utils/components/fushi_toolbar.dart';
 import 'package:fushi/src/utils/components/glass/fushi_glass_buttons.dart';
 import 'package:fushi/src/utils/components/glass/fushi_glass_feedback.dart';
@@ -482,6 +486,7 @@ typedef VideoSubtitleRowLayoutSignature = ({
   String? fontFamily,
   TextDirection direction,
   double timestampColumnWidth,
+  bool showTimestamps,
 });
 
 /// 字幕列表行高测量缓存，**跨面板实例共享**（反馈 C9uvk6cMxF：字幕栏「打开就很卡」）。
@@ -658,12 +663,40 @@ class VideoSubtitleJumpPanel extends StatefulWidget {
     this.fontFamily,
     this.width = 320,
     this.safeAreaInsets = EdgeInsets.zero,
+    this.side = VideoSidebarSide.right,
+    this.autoReturnSeconds = kDefaultVideoSidebarAutoReturnSeconds,
+    this.freezeAutoReturnListenable,
+    this.active = true,
     this.onExportFavorites,
     this.searchActivators = const <ShortcutActivator>[],
     this.searchRequests,
     this.layout = VideoSubtitleListLayout.auto,
     this.gamepadController,
+    this.styleConfig = VideoSidebarStyleConfig.defaults,
+    this.resolvedPalette,
+    this.onSwitchSide,
+    this.onCustomizeSidebar,
+    this.supportsSwitchSide = false,
   });
+
+  /// Visual preset, highlight style, clean-mode toggles, custom colors, and
+  /// toolbar button order/visibility.
+  final VideoSidebarStyleConfig styleConfig;
+
+  /// Optional pre-resolved palette shared with `VideoSidebarHost` so all tabs
+  /// render identical surface/accent/text colors.
+  final ResolvedVideoSidebarPalette? resolvedPalette;
+
+  /// Optional 1-tap callback to toggle `Left ↔ Right` sidebar dock side in
+  /// landscape.
+  final VoidCallback? onSwitchSide;
+
+  /// Optional callback to open the live `Customize sidebar` panel.
+  final VoidCallback? onCustomizeSidebar;
+
+  /// Whether `Switch sidebar side` is supported in the current layout (`true`
+  /// in landscape, `false` in portrait).
+  final bool supportsSwitchSide;
 
   /// Optional controller allowing a game controller to browse lines, page,
   /// jump (A), and open lookup / row actions (X) without stealing desktop
@@ -802,6 +835,18 @@ class VideoSubtitleJumpPanel extends StatefulWidget {
   /// 一行后面补上 [EdgeInsets.bottom]。[width] 是内容宽，不含右侧安全区。
   final EdgeInsets safeAreaInsets;
 
+  /// Dock side in landscape; mirrors the standalone close button and safe area.
+  final VideoSidebarSide side;
+
+  /// Delay in seconds before auto-scroll resumes after manual scrolling (`0` = Off).
+  final int autoReturnSeconds;
+
+  /// Optional signal (e.g. dictionary popup open) that suspends auto-return.
+  final ValueListenable<bool>? freezeAutoReturnListenable;
+
+  /// Whether the Subtitles tab is currently visible/active in its host.
+  final bool active;
+
   /// BUG-1907：「导出收藏语句」。
   ///
   /// 面板不碰文件 IO —— 它连 `AppModel` 都没有，落盘/分享要平台分流
@@ -921,6 +966,12 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
   void Function(AudioCue cue, int graphemeIndex, Rect charRect)?
   get _lookupCue => _tapLookup ? widget.onLookupCue : null;
   bool _scrollPostFrameScheduled = false;
+  late final VideoSidebarAutoReturnController _autoReturnController;
+  bool _isProgrammaticScroll = false;
+  int _programmaticScrollGen = 0;
+  bool _userTouchingList = false;
+  bool _rowMenuOpen = false;
+  bool _editingCue = false;
   // BUG-878：字号档位以持久化初值为种子（clamp 防越界），不再每次重开都回默认档。
   late int _fontScaleIndex = widget.initialFontScaleIndex.clamp(
     0,
@@ -1032,15 +1083,43 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
   double get _timestampColumnWidth =>
       subtitleTimestampColumnWidth(_effectiveFontSize, _hasHourTimestamps);
 
+  double get _effectiveTimestampColumnWidth =>
+      widget.styleConfig.showTimestamps ? _timestampColumnWidth : 0.0;
+
+  ResolvedVideoSidebarPalette _paletteOf(BuildContext context) {
+    final ResolvedVideoSidebarPalette? provided = widget.resolvedPalette;
+    if (provided != null) return provided;
+    final Size size = MediaQuery.sizeOf(context);
+    return resolveVideoSidebarPalette(
+      context,
+      widget.styleConfig,
+      isLandscape: size.width >= size.height,
+    );
+  }
+
+  List<VideoSubtitleToolbarAction> _visibleToolbarActions() =>
+      resolveVisibleSubtitleToolbarActions(
+        widget.styleConfig,
+        supportsSwitchSide:
+            widget.supportsSwitchSide && widget.onSwitchSide != null,
+        supportsShowEffects: true,
+        supportsTapLookup: widget.onLookupCue != null,
+        supportsFontSize: true,
+        supportsCustomize: widget.onCustomizeSidebar != null,
+      );
+
   /// 行内字幕文本列的可用宽度（与 [_buildRow] 的实际布局同源，见 [subtitleRowTextWidth]）。
   double _rowTextWidth(double rowWidth, {bool favorited = false}) {
+    final double tsWidth = _effectiveTimestampColumnWidth;
+    final double tsAndGap = tsWidth > 0
+        ? tsWidth + kSubtitleRowTimestampGap
+        : 0;
     if (_m3e) {
       final double width =
           rowWidth -
           _kM3eRowPadLeft -
           _kM3eRowPadRight -
-          _timestampColumnWidth -
-          kSubtitleRowTimestampGap -
+          tsAndGap -
           (favorited ? _m3eStarSize + _kM3eStarGap : 0) -
           (_m3eActionColumn ? _m3eActionColumnWidth + _kM3eStarGap : 0);
       return width < 48 ? 48 : width;
@@ -1048,7 +1127,7 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
     return subtitleRowTextWidth(
       rowWidth: rowWidth,
       effectiveFontSize: _effectiveFontSize,
-      timestampColumnWidth: _timestampColumnWidth,
+      timestampColumnWidth: tsWidth,
     );
   }
 
@@ -1120,13 +1199,15 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
   }) {
     // 排版环境签名：宽度 / 字号 / textScaler / 字体 / 书写方向 / 时间戳列宽任一
     // 变化，旧行高全部作废（M3E / 经典两种行几何靠 key 前缀区分，可以并存）。
+    final bool showTs = widget.styleConfig.showTimestamps;
     _rowExtentCache.bind((
       width: rowWidth,
       fontSize: _effectiveFontSize,
       scaler: _textScaler,
       fontFamily: widget.fontFamily,
       direction: _textDirection,
-      timestampColumnWidth: _timestampColumnWidth,
+      timestampColumnWidth: _effectiveTimestampColumnWidth,
+      showTimestamps: showTs,
     ));
     // M3E：收藏行在时间戳胶囊下多一颗星，行高可能变高——收藏态进缓存键。
     final bool favorited = _m3e && widget.isCueFavorited(cue);
@@ -1135,7 +1216,7 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
         ? ''
         : 'e${effectSpan.hashCode}';
     final String key =
-        '${_m3e ? 'm' : 'c'}${bold ? 1 : 0}${favorited ? 1 : 0}$effectKey\u0000${cue.text}';
+        '${_m3e ? 'm' : 'c'}${bold ? 1 : 0}${favorited ? 1 : 0}${showTs ? 't' : 'n'}$effectKey\u0000${cue.text}';
     final double? cached = _rowExtentCache[key];
     if (cached != null) return cached;
     final double extent = _measureRowExtent(
@@ -1224,28 +1305,32 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
     // Row 高度 = 子项高度最大值：文本、时间戳单行、动作图标。
     double content = textHeight;
     _rowExtentCache.measurements++;
-    final double timestampHeight = _rowExtentCache.timestampLineHeight ??=
-        _measureTextHeight(
-          text: '0:00',
-          style: TextStyle(fontSize: _effectiveFontSize - 1),
-          maxWidth: double.infinity,
-        );
+    final bool showTs = widget.styleConfig.showTimestamps;
+    final double timestampHeight = showTs
+        ? (_rowExtentCache.timestampLineHeight ??= _measureTextHeight(
+            text: '0:00',
+            style: TextStyle(fontSize: _effectiveFontSize - 1),
+            maxWidth: double.infinity,
+          ))
+        : 0.0;
     if (_m3e) {
       // M3E 行：行高 = max(时间戳胶囊高, 正文高, 收藏星) + 内边距；动作是叠层，
       // 不占行高。胶囊高按渲染同款样式真量（[_m3eChipTextStyle]）。
-      final double chip =
-          _measureTextHeight(
-            text: '0:00',
-            style: _m3eChipTextStyle(),
-            maxWidth: double.infinity,
-            heightBehavior: _kM3eChipHeightBehavior,
-          ) +
-          _kM3eChipPadVertical;
-      if (content < chip) content = chip;
+      if (showTs) {
+        final double chip =
+            _measureTextHeight(
+              text: '0:00',
+              style: _m3eChipTextStyle(),
+              maxWidth: double.infinity,
+              heightBehavior: _kM3eChipHeightBehavior,
+            ) +
+            _kM3eChipPadVertical;
+        if (content < chip) content = chip;
+      }
       if (favorited && content < _m3eStarSize) content = _m3eStarSize;
       return _kM3eRowPadVertical + content + _kM3eRowGap;
     }
-    if (content < timestampHeight) content = timestampHeight;
+    if (showTs && content < timestampHeight) content = timestampHeight;
     final double actionHeight = _effectiveFontSize + 6;
     if (content < actionHeight) content = actionHeight;
     // BUG-2057：行高**只由内容决定**，不再另设保底下界。行内可点内容（时间戳单行、
@@ -1315,6 +1400,11 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
   @override
   void initState() {
     super.initState();
+    _autoReturnController = VideoSidebarAutoReturnController(
+      onReturnToCurrent: _handleAutoReturnToCurrent,
+      onChanged: _onAutoReturnChanged,
+      initialGuards: _currentAutoReturnGuards(),
+    );
     _lastControllerCueIndex = _followCueIndex();
     _lastActiveCueRawIndex = _representativeRaw(
       widget.controller.currentCueIndex,
@@ -1333,6 +1423,7 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
     // （M3E / 经典）与排版环境估算，这些只能从 context 读。
     widget.controller.addListener(_onControllerChanged);
     widget.searchRequests?.addListener(_onSearchRequested);
+    widget.freezeAutoReturnListenable?.addListener(_syncAutoReturnGuards);
     // PR#1032 审查 B1：挂载即对齐水位线。Ctrl+F 在列表关着时按下，页面会先开列表再立刻 +1，
     // 而面板要到下一帧才 mount —— 那一刻 notifier 上零监听者。只靠 addListener 的边沿
     // 通知必然丢掉这次请求（症状：第一次 Ctrl+F 只把列表开出来，要再按一次才出搜索框）。
@@ -1408,6 +1499,17 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
     _stepFont(event.scrollDelta.dy < 0 ? 1 : -1);
   }
 
+  void _handleWheelSignal(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent) return;
+    if (isZoomModifierPressed()) {
+      _handleZoomWheel(event);
+      return;
+    }
+    if (event.scrollDelta.dy != 0 && !_isProgrammaticScroll) {
+      _autoReturnController.onManualScrollActivity();
+    }
+  }
+
   /// BUG-879：字幕列表 Shift-悬停查词（面板级单一入口，复用 [_hitTestRows] 的 RenderParagraph
   /// 反查——不为每次 hover 新建 TextPainter 重排整行，与画面字幕 overlay 的几何反查一样轻，
   /// 消除「列表查词比画面字幕卡」）。门控（开了「悬停即查词」则纯悬停、否则按住 Shift）+
@@ -1479,6 +1581,18 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
       _handledSearchRequests = 0;
       _syncSearchRequests();
     }
+    if (oldWidget.freezeAutoReturnListenable !=
+        widget.freezeAutoReturnListenable) {
+      oldWidget.freezeAutoReturnListenable?.removeListener(
+        _syncAutoReturnGuards,
+      );
+      widget.freezeAutoReturnListenable?.addListener(_syncAutoReturnGuards);
+    }
+    if (oldWidget.styleConfig.showTimestamps !=
+        widget.styleConfig.showTimestamps) {
+      _resetRowExtentMemo();
+    }
+    _syncAutoReturnGuards();
     _clearCueCaches();
   }
 
@@ -1493,6 +1607,8 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
     HardwareKeyboard.instance.removeHandler(_handleHardwareKey);
     widget.controller.removeListener(_onControllerChanged);
     widget.searchRequests?.removeListener(_onSearchRequested);
+    widget.freezeAutoReturnListenable?.removeListener(_syncAutoReturnGuards);
+    _autoReturnController.dispose();
     _scrollController.dispose();
     _searchController.dispose();
     _searchFocusNode.dispose();
@@ -1561,6 +1677,7 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
     final bool followChanged = followIndex != _lastControllerCueIndex;
     final bool activeChanged = activeRaw != _lastActiveCueRawIndex;
     final bool loadingChanged = cuesLoading != _lastSubtitleCuesLoading;
+    _syncAutoReturnGuards();
     if (!cuesChanged && !followChanged && !activeChanged && !loadingChanged) {
       return;
     }
@@ -1592,6 +1709,7 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
       _gamepadSelectedIndex = initial;
       _gamepadBrowsing = true;
     });
+    _syncAutoReturnGuards();
     _scrollGamepadSelectionIntoView(cues, visibleIndexes, initial);
   }
 
@@ -1603,6 +1721,7 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
     }
     if (!_gamepadBrowsing) {
       setState(() => _gamepadBrowsing = true);
+      _syncAutoReturnGuards();
     }
     final ScrollPosition p = _scrollController.position;
     if (!p.hasContentDimensions) return false;
@@ -1622,6 +1741,7 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
       _gamepadSelectedIndex = null;
       _gamepadBrowsing = false;
     });
+    _syncAutoReturnGuards();
   }
 
   bool _onGamepadSelectAtGlobalPosition(Offset globalPos) {
@@ -1644,6 +1764,7 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
       _gamepadSelectedIndex = hitIndex;
       _gamepadBrowsing = true;
     });
+    _syncAutoReturnGuards();
     return true;
   }
 
@@ -1658,6 +1779,7 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
       _gamepadSelectedIndex = next;
       _gamepadBrowsing = true;
     });
+    _syncAutoReturnGuards();
     _scrollGamepadSelectionIntoView(cues, visibleIndexes, next);
     return true;
   }
@@ -1774,8 +1896,116 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
     return const Rect.fromLTWH(0, 0, 1, 1);
   }
 
+  VideoSidebarAutoReturnGuards _currentAutoReturnGuards() =>
+      VideoSidebarAutoReturnGuards(
+        autoScrollEnabled: _autoScroll,
+        autoReturnSeconds: widget.autoReturnSeconds,
+        isPlaying: widget.controller.isPlaying,
+        lookupOpen: widget.freezeAutoReturnListenable?.value ?? false,
+        searchOpen: _searchOpen,
+        isSubtitlesTabActive: widget.active,
+        isAllFilter: _filter == VideoSubtitleListFilter.all,
+        userTouchingList: _userTouchingList,
+        rowMenuOrEditOpen: _rowMenuOpen || _editingCue,
+        gamepadBrowsing: _gamepadBrowsing,
+      );
+
+  void _syncAutoReturnGuards() {
+    if (!mounted) return;
+    _autoReturnController.updateGuards(_currentAutoReturnGuards());
+  }
+
+  void _onAutoReturnChanged() {
+    if (!mounted) return;
+    setState(() {});
+  }
+
+  void _handleAutoReturnToCurrent() {
+    if (!mounted) return;
+    _lastScrolledIndex = -1;
+    _scheduleScrollToCurrentCue();
+  }
+
+  void _handleTapCue(AudioCue cue) {
+    _autoReturnController.onUserSeekTap();
+    widget.onTapCue(cue);
+  }
+
+  Future<void> _runProgrammaticScroll(Future<void> Function() action) async {
+    final int gen = ++_programmaticScrollGen;
+    _isProgrammaticScroll = true;
+    try {
+      await action();
+    } finally {
+      if (gen == _programmaticScrollGen) {
+        _isProgrammaticScroll = false;
+      }
+    }
+  }
+
+  bool _handleListScrollNotification(ScrollNotification notification) {
+    if (notification is ScrollStartNotification) {
+      if (notification.dragDetails != null) {
+        _userTouchingList = true;
+        _syncAutoReturnGuards();
+        _autoReturnController.onManualScrollActivity();
+      }
+    } else if (notification is ScrollUpdateNotification) {
+      if (notification.dragDetails != null && !_isProgrammaticScroll) {
+        _autoReturnController.onManualScrollActivity();
+      }
+    } else if (notification is ScrollEndNotification) {
+      if (_userTouchingList) {
+        _userTouchingList = false;
+        _syncAutoReturnGuards();
+      }
+    } else if (notification is UserScrollNotification) {
+      if (notification.direction != ScrollDirection.idle &&
+          !_isProgrammaticScroll) {
+        _autoReturnController.onManualScrollActivity();
+      }
+    }
+    return false;
+  }
+
+  Widget _buildBackToCurrentPill(BuildContext context) {
+    final bool show = _autoReturnController.showBackToCurrentPill;
+    return Positioned(
+      left: 0,
+      right: 0,
+      bottom: 12 + widget.safeAreaInsets.bottom,
+      child: IgnorePointer(
+        ignoring: !show,
+        child: AnimatedSlide(
+          offset: show ? Offset.zero : const Offset(0, 0.6),
+          duration: fushiMotionDuration(context, FushiMotion.short),
+          curve: FushiMotion.enter,
+          child: AnimatedOpacity(
+            opacity: show ? 1 : 0,
+            duration: fushiMotionDuration(context, FushiMotion.short),
+            curve: FushiMotion.standard,
+            child: Center(
+              child: FushiPressScale(
+                child: FushiFilledButton.tonalIcon(
+                  key: const ValueKey<String>('video-subtitle-back-to-current'),
+                  onPressed: _autoReturnController.returnNow,
+                  icon: const FushiIcon(FushiIcons.arrowDown),
+                  label: Text(t.video_subtitle_list_back_to_current),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   void _scheduleScrollToCurrentCue() {
-    if (!_autoScroll || _gamepadBrowsing) return;
+    if (!_autoScroll ||
+        _gamepadBrowsing ||
+        !_autoReturnController.isFollowing) {
+      return;
+    }
     if (_scrollPostFrameScheduled) return;
     _scrollPostFrameScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1785,7 +2015,11 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
   }
 
   void _scrollToCurrentCueIfNeeded() {
-    if (!_autoScroll || _gamepadBrowsing) return;
+    if (!_autoScroll ||
+        _gamepadBrowsing ||
+        !_autoReturnController.isFollowing) {
+      return;
+    }
     final int rawIndex = _followCueIndex();
     final List<AudioCue> cues = widget.controller.cues;
     if (rawIndex < 0 || rawIndex >= cues.length) return;
@@ -1809,7 +2043,11 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
     // 再精确居中（TODO-340）。
     final BuildContext? rowContext = _rowKeys[currentIndex]?.currentContext;
     if (rowContext != null) {
-      FushiFocusScroll.ensureVisible(rowContext, duration: duration);
+      unawaited(
+        _runProgrammaticScroll(
+          () => FushiFocusScroll.ensureVisible(rowContext, duration: duration),
+        ),
+      );
       return;
     }
     final double viewport = _scrollController.position.viewportDimension;
@@ -1836,17 +2074,29 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
     );
     final double distance = (clamped - _scrollController.position.pixels).abs();
     final bool farAway = distance > viewport * 3;
-    if (farAway) {
-      _scrollController.jumpTo(clamped);
-    } else {
-      _scrollController.animateTo(clamped, duration: duration, curve: curve);
-    }
+    unawaited(
+      _runProgrammaticScroll(() async {
+        if (farAway) {
+          _scrollController.jumpTo(clamped);
+        } else {
+          await _scrollController.animateTo(
+            clamped,
+            duration: duration,
+            curve: curve,
+          );
+        }
+      }),
+    );
     // 粗滚后下一帧目标行多半已挂载，再精确居中一次。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final BuildContext? settled = _rowKeys[currentIndex]?.currentContext;
       if (settled != null) {
-        FushiFocusScroll.ensureVisible(settled, duration: duration);
+        unawaited(
+          _runProgrammaticScroll(
+            () => FushiFocusScroll.ensureVisible(settled, duration: duration),
+          ),
+        );
       }
     });
   }
@@ -1856,6 +2106,7 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
       _autoScroll = !_autoScroll;
       if (_autoScroll) _lastScrolledIndex = -1;
     });
+    _syncAutoReturnGuards();
     // TODO-613：通知页面层把新开关落 Drift preferences（null 时纯本地切换）。
     widget.onAutoScrollChanged?.call(_autoScroll);
     if (_autoScroll) {
@@ -1912,6 +2163,7 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
       _clearCueCaches();
     });
     // xlzGuK5YmD：通知页面层记住这次的页签。
+    _syncAutoReturnGuards();
     widget.onFilterChanged?.call(picked);
     _scheduleScrollToCurrentCue();
   }
@@ -1985,6 +2237,7 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
         _clearCueCaches();
       }
     });
+    _syncAutoReturnGuards();
     if (next) {
       _focusSearchAfterFrame();
     }
@@ -2237,96 +2490,168 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
     //
     // 这里用 CallbackShortcuts 是恰当的：它「匹配即 handled」，而打开搜索框本来就
     // 没有「让开、别消费」的情形（与 BUG-1864 那个页级空格覆盖层不同）。
+    final ResolvedVideoSidebarPalette palette = _paletteOf(context);
+    final bool showToolbar = widget.styleConfig.showSubtitleToolbar;
+    final bool showCleanClose = !showToolbar && widget.onClose != null;
+    final bool showCleanFavoritesEscape =
+        !showToolbar && _filter == VideoSubtitleListFilter.favorites;
+    final double cleanTopPadding = showCleanClose ? 46.0 : 0.0;
+    final Color panelSurface = palette.isFollowTheme
+        ? VideoSubtitleJumpPanel.columnSurfaceColor(
+            context,
+            colorScheme: cs,
+            layout: widget.layout,
+          )
+        : palette.surfaceColor;
     final Widget panel = Material(
       type: MaterialType.transparency,
       child: Container(
         // 贴边布局列：不透明、不圆角，安全区只给内容让位（见 [safeAreaInsets]）。
-        width: widget.width + widget.safeAreaInsets.right,
+        width: widget.width + widget.safeAreaInsets.horizontal,
         padding: EdgeInsets.only(
           top: widget.safeAreaInsets.top,
+          left: widget.safeAreaInsets.left,
           right: widget.safeAreaInsets.right,
         ),
-        color: VideoSubtitleJumpPanel.columnSurfaceColor(
-          context,
-          colorScheme: cs,
-          layout: widget.layout,
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+        color: panelSurface,
+        child: Stack(
           children: <Widget>[
-            _buildHeader(cs, cues),
-            const FushiDividerControl(height: 1),
-            Expanded(
-              // BUG-878：Ctrl / ⌘ + 滚轮缩字号（浏览器式）。Listener 不消费滚轮信号，
-              // 裸滚轮照常下探给 ListView 滚动；Ctrl 按住时 ListView 已切禁滚物理，故只缩
-              // 字号不滚动。translucent 覆盖含空态 / 加载态整块，任意处 Ctrl+滚轮均可缩放。
-              child: Listener(
-                behavior: HitTestBehavior.translucent,
-                onPointerSignal: _handleZoomWheel,
-                // BUG-879：面板级 Shift-悬停查词（复用 RenderParagraph 反查，轻量）。
-                onPointerHover: _handleListShiftHover,
-                child: showLoading
-                    ? _buildLoading(cs)
-                    : cues.isEmpty || visibleIndexes.isEmpty
-                    ? _buildEmpty(cs, cuesLoaded: cues.isNotEmpty)
-                    // 行高按真实文本布局测量（[_rowExtentForCue]，BUG-1034），与
-                    // itemExtentBuilder 的硬约束一致，长句换行不会被裁掉末行。每行包
-                    // 一个 GlobalKey（存 _rowKeys，按 rawIndex）供 ensureVisible 自动滚动。
-                    : ListView.builder(
-                        controller: _scrollController,
-                        // 经典面板同样铺进底部安全区，只给最后一行留出被遮的一截。
-                        // 不传（0）时保持 null：沿用 ListView 自取 MediaQuery 内边距的旧行为。
-                        padding: widget.safeAreaInsets.bottom > 0
-                            ? EdgeInsets.only(
-                                bottom: widget.safeAreaInsets.bottom,
-                              )
-                            : null,
-                        // BUG-878：Ctrl / ⌘ 按住时禁列表滚动，让 Ctrl+滚轮只缩字号
-                        // （[_handleZoomWheel]）；松开恢复默认滚动物理。
-                        physics: _zoomModifierHeld
-                            ? const NeverScrollableScrollPhysics()
-                            : null,
-                        itemExtentBuilder:
-                            (int i, SliverLayoutDimensions dimensions) {
-                              if (i < 0 || i >= visibleIndexes.length) {
-                                return null;
-                              }
-                              return _visibleRowExtent(
-                                cues,
-                                visibleIndexes,
-                                i,
-                                dimensions.crossAxisExtent,
-                              );
-                            },
-                        itemCount: visibleIndexes.length,
-                        itemBuilder: (BuildContext _, int i) {
-                          final int rawIndex = visibleIndexes[i];
-                          final AudioCue cue = _rowCue(cues, rawIndex);
-                          final bool selected = rawIndex == currentIndex;
-                          final bool gamepadSelected =
-                              i == _gamepadSelectedIndex;
-                          final bool trackKey =
-                              selected ||
-                              gamepadSelected ||
-                              rawIndex == _scrollTargetRawIndex;
-                          final Key rowKey = trackKey
-                              ? _rowKeys.putIfAbsent(rawIndex, GlobalKey.new)
-                              : ValueKey<int>(rawIndex);
-                          return MetaData(
-                            behavior: HitTestBehavior.translucent,
-                            metaData: VideoSidebarRowHitTag(
-                              owner: this,
-                              index: i,
-                            ),
-                            child: KeyedSubtree(
-                              key: rowKey,
-                              child: _buildRow(cs, cue, i, rawIndex, selected),
-                            ),
-                          );
-                        },
-                      ),
-              ),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                if (showToolbar) ...<Widget>[
+                  _buildHeader(cs, cues),
+                  const FushiDividerControl(height: 1),
+                ] else ...<Widget>[
+                  if (showCleanFavoritesEscape)
+                    _buildCleanFavoritesEscapeChip(context, cs, palette),
+                  if (_searchOpen)
+                    _buildClassicSearchBar(
+                      context,
+                      cs,
+                      topPadding: showCleanClose ? 44.0 : 6.0,
+                    ),
+                ],
+                Expanded(
+                  // BUG-878：Ctrl / ⌘ + 滚轮缩字号（浏览器式）。Listener 不消费滚轮信号，
+                  // 裸滚轮照常下探给 ListView 滚动；Ctrl 按住时 ListView 已切禁滚物理，故只缩
+                  // 字号不滚动。translucent 覆盖含空态 / 加载态整块，任意处 Ctrl+滚轮均可缩放。
+                  child: Listener(
+                    behavior: HitTestBehavior.translucent,
+                    onPointerDown: (_) {
+                      _userTouchingList = true;
+                      _syncAutoReturnGuards();
+                    },
+                    onPointerUp: (_) {
+                      _userTouchingList = false;
+                      _syncAutoReturnGuards();
+                    },
+                    onPointerCancel: (_) {
+                      _userTouchingList = false;
+                      _syncAutoReturnGuards();
+                    },
+                    onPointerSignal: _handleWheelSignal,
+                    // BUG-879：面板级 Shift-悬停查词（复用 RenderParagraph 反查，轻量）。
+                    onPointerHover: _handleListShiftHover,
+                    child: showLoading
+                        ? _buildLoading(cs)
+                        : cues.isEmpty || visibleIndexes.isEmpty
+                        ? _buildEmpty(cs, cuesLoaded: cues.isNotEmpty)
+                        // 行高按真实文本布局测量（[_rowExtentForCue]，BUG-1034），与
+                        // itemExtentBuilder 的硬约束一致，长句换行不会被裁掉末行。每行包
+                        // 一个 GlobalKey（存 _rowKeys，按 rawIndex）供 ensureVisible 自动滚动。
+                        : Stack(
+                            children: <Widget>[
+                              Positioned.fill(
+                                child: NotificationListener<ScrollNotification>(
+                                  onNotification: _handleListScrollNotification,
+                                  child: ListView.builder(
+                                    controller: _scrollController,
+                                    // 经典面板同样铺进底部安全区，只给最后一行留出被遮的一截。
+                                    // Clean mode without tabs adds top breathing room so the
+                                    // floating X never overlaps the first row before scrolling.
+                                    padding:
+                                        (widget.safeAreaInsets.bottom > 0 ||
+                                            cleanTopPadding > 0)
+                                        ? EdgeInsets.only(
+                                            top: cleanTopPadding,
+                                            bottom:
+                                                widget.safeAreaInsets.bottom,
+                                          )
+                                        : null,
+                                    // BUG-878：Ctrl / ⌘ 按住时禁列表滚动，让 Ctrl+滚轮只缩字号
+                                    // （[_handleZoomWheel]）；松开恢复默认滚动物理。
+                                    physics: _zoomModifierHeld
+                                        ? const NeverScrollableScrollPhysics()
+                                        : null,
+                                    itemExtentBuilder:
+                                        (
+                                          int i,
+                                          SliverLayoutDimensions dimensions,
+                                        ) {
+                                          if (i < 0 ||
+                                              i >= visibleIndexes.length) {
+                                            return null;
+                                          }
+                                          return _visibleRowExtent(
+                                            cues,
+                                            visibleIndexes,
+                                            i,
+                                            dimensions.crossAxisExtent,
+                                          );
+                                        },
+                                    itemCount: visibleIndexes.length,
+                                    itemBuilder: (BuildContext _, int i) {
+                                      final int rawIndex = visibleIndexes[i];
+                                      final AudioCue cue = _rowCue(
+                                        cues,
+                                        rawIndex,
+                                      );
+                                      final bool selected =
+                                          rawIndex == currentIndex;
+                                      final bool gamepadSelected =
+                                          i == _gamepadSelectedIndex;
+                                      final bool trackKey =
+                                          selected ||
+                                          gamepadSelected ||
+                                          rawIndex == _scrollTargetRawIndex;
+                                      final Key rowKey = trackKey
+                                          ? _rowKeys.putIfAbsent(
+                                              rawIndex,
+                                              GlobalKey.new,
+                                            )
+                                          : ValueKey<int>(rawIndex);
+                                      return MetaData(
+                                        behavior: HitTestBehavior.translucent,
+                                        metaData: VideoSidebarRowHitTag(
+                                          owner: this,
+                                          index: i,
+                                        ),
+                                        child: KeyedSubtree(
+                                          key: rowKey,
+                                          child: _buildRow(
+                                            cs,
+                                            palette,
+                                            cue,
+                                            i,
+                                            rawIndex,
+                                            selected,
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ),
+                              ),
+                              _buildBackToCurrentPill(context),
+                            ],
+                          ),
+                  ),
+                ),
+              ],
             ),
+            if (showCleanClose)
+              _buildCleanModeCloseButton(context, cs, palette),
           ],
         ),
       ),
@@ -2341,63 +2666,223 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
     );
   }
 
+  Widget _buildCleanModeCloseButton(
+    BuildContext context,
+    ColorScheme cs,
+    ResolvedVideoSidebarPalette palette,
+  ) {
+    final bool isLeft = widget.side == VideoSidebarSide.left;
+    final Color bg = palette.isFollowTheme
+        ? cs.surfaceContainerHighest.withValues(alpha: 0.88)
+        : palette.harmonizedColorScheme.surfaceContainerHigh.withValues(
+            alpha: 0.90,
+          );
+    final Color fg = palette.isFollowTheme
+        ? cs.onSurface
+        : palette.primaryTextColor;
+    return Positioned(
+      top: 6,
+      left: isLeft ? 8 : null,
+      right: isLeft ? null : 8,
+      child: Semantics(
+        button: true,
+        label: MaterialLocalizations.of(context).closeButtonTooltip,
+        hint: widget.onCustomizeSidebar != null
+            ? t.video_sidebar_clean_mode_hint
+            : null,
+        child: FushiTooltip(
+          message: MaterialLocalizations.of(context).closeButtonTooltip,
+          child: GestureDetector(
+            key: const ValueKey<String>('video-subtitle-clean-close'),
+            onLongPress: widget.onCustomizeSidebar,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: bg,
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: palette.isFollowTheme
+                      ? cs.outlineVariant.withValues(alpha: 0.5)
+                      : palette.dividerColor,
+                ),
+              ),
+              child: FushiIconButtonControl(
+                key: const ValueKey<String>('video-subtitle-list-close'),
+                onPressed: widget.onClose,
+                style: IconButton.styleFrom(
+                  fixedSize: const Size.square(36),
+                  minimumSize: const Size.square(36),
+                  padding: EdgeInsets.zero,
+                  tapTargetSize: MaterialTapTargetSize.padded,
+                ),
+                color: fg,
+                icon: const FushiIcon(FushiIcons.close, size: 18),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCleanFavoritesEscapeChip(
+    BuildContext context,
+    ColorScheme cs,
+    ResolvedVideoSidebarPalette palette,
+  ) {
+    final bool isLeft = widget.side == VideoSidebarSide.left;
+    final bool reserveClose = widget.onClose != null;
+    final Color accent = palette.isFollowTheme
+        ? cs.primary
+        : palette.accentColor;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        reserveClose && isLeft ? 52 : 10,
+        8,
+        reserveClose && !isLeft ? 52 : 10,
+        4,
+      ),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: FushiPressScale(
+          child: InkWell(
+            key: const ValueKey<String>('video-subtitle-favorites-escape'),
+            borderRadius: BorderRadius.circular(16),
+            onTap: () => _setFilter(const <VideoSubtitleListFilter>{
+              VideoSubtitleListFilter.all,
+            }),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: accent.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: accent.withValues(alpha: 0.4)),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    FushiIcon(
+                      FushiIcons.filled(FushiIcons.star),
+                      size: 13,
+                      color: accent,
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        t.video_sidebar_favorites_show_all,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: accent,
+                          fontSize: (widget.fontSize - 2).clamp(11.0, 14.0),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildClassicSearchBar(
+    BuildContext context,
+    ColorScheme cs, {
+    double topPadding = 6.0,
+  }) => Padding(
+    padding: EdgeInsets.only(top: topPadding, left: 10, right: 12, bottom: 4),
+    child: FushiTextFieldControl(
+      controller: _searchController,
+      focusNode: _searchFocusNode,
+      onChanged: _onSearchChanged,
+      textInputAction: TextInputAction.search,
+      style: TextStyle(fontSize: widget.fontSize),
+      decoration: InputDecoration(
+        isDense: true,
+        hintText: t.video_subtitle_list_search_hint,
+        hintStyle: TextStyle(fontSize: widget.fontSize - 1),
+        prefixIcon: FushiIcon(FushiIcons.search, size: widget.fontSize + 2),
+        prefixIconConstraints: BoxConstraints(
+          minWidth: widget.fontSize + 14,
+          minHeight: widget.fontSize + 2,
+        ),
+        suffixIcon: _searchQuery.isEmpty
+            ? null
+            : FushiIconButtonControl(
+                tooltip: MaterialLocalizations.of(context).cancelButtonLabel,
+                icon: FushiIcon(FushiIcons.close, size: widget.fontSize + 2),
+                visualDensity: VisualDensity.compact,
+                onPressed: () {
+                  _searchController.clear();
+                  _onSearchChanged('');
+                },
+              ),
+        border: const OutlineInputBorder(),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+      ),
+    ),
+  );
+
   Widget _buildHeader(ColorScheme cs, List<AudioCue> cues) {
     final double iconSize = widget.fontSize + 4;
     final bool showExport =
         _filter == VideoSubtitleListFilter.favorites &&
         widget.onExportFavorites != null;
     final double mergeThreshold = widget.onClose == null ? 360.0 : 400.0;
-    final Widget classicToolbar = FushiToolbar(
-      dense: true,
-      groups: <List<Widget>>[
-        <Widget>[
-          // BUG-1907：搜索开关。放第一行是因为它是**列表模式**开关，与字号/自动
-          // 滚动/关闭同族；导出则放第二行「收藏 N 句」旁边（它导的就是那批句子）。
-          FushiIconButtonControl(
-            tooltip: t.video_subtitle_list_search,
-            icon: FushiIcon(
-              _searchOpen ? FushiIcons.searchOff : FushiIcons.search,
-              size: iconSize,
+    final bool isLeft = widget.side == VideoSidebarSide.left;
+    final List<VideoSubtitleToolbarAction> visibleActions =
+        _visibleToolbarActions();
+    final List<Widget> classicActionItems = <Widget>[
+      for (final VideoSubtitleToolbarAction action in visibleActions)
+        ...switch (action) {
+          VideoSubtitleToolbarAction.search => <Widget>[
+            FushiIconButtonControl(
+              tooltip: t.video_subtitle_list_search,
+              icon: FushiIcon(
+                _searchOpen ? FushiIcons.searchOff : FushiIcons.search,
+                size: iconSize,
+              ),
+              color: _searchOpen ? cs.primary : cs.onSurfaceVariant,
+              onPressed: () => _toggleSearch(),
+              visualDensity: VisualDensity.compact,
+              style: _kHeaderIconButtonStyle,
             ),
-            color: _searchOpen ? cs.primary : cs.onSurfaceVariant,
-            onPressed: () => _toggleSearch(),
-            visualDensity: VisualDensity.compact,
-            style: _kHeaderIconButtonStyle,
-          ),
-          FushiIconButtonControl(
-            tooltip: t.video_subtitle_list_font_smaller,
-            icon: FushiIcon(FushiIcons.textDecrease, size: iconSize),
-            color: _fontScaleIndex > 0 ? cs.onSurfaceVariant : cs.outline,
-            onPressed: _fontScaleIndex > 0 ? () => _stepFont(-1) : null,
-            visualDensity: VisualDensity.compact,
-            style: _kHeaderIconButtonStyle,
-          ),
-          FushiIconButtonControl(
-            tooltip: t.video_subtitle_list_font_larger,
-            icon: FushiIcon(FushiIcons.textIncrease, size: iconSize),
-            color: _fontScaleIndex < _kFontScaleSteps.length - 1
-                ? cs.onSurfaceVariant
-                : cs.outline,
-            onPressed: _fontScaleIndex < _kFontScaleSteps.length - 1
-                ? () => _stepFont(1)
-                : null,
-            visualDensity: VisualDensity.compact,
-            style: _kHeaderIconButtonStyle,
-          ),
-          FushiIconButtonControl(
-            tooltip: t.video_subtitle_list_auto_scroll,
-            icon: FushiIcon(
-              _autoScroll
-                  ? FushiIcons.alignCenterVertical
-                  : FushiIcons.pauseCircle,
-              size: iconSize,
+          ],
+          VideoSubtitleToolbarAction.autoScroll => <Widget>[
+            FushiIconButtonControl(
+              tooltip: t.video_subtitle_list_auto_scroll,
+              icon: FushiIcon(
+                _autoScroll
+                    ? FushiIcons.alignCenterVertical
+                    : FushiIcons.pauseCircle,
+                size: iconSize,
+              ),
+              color: _autoScroll ? cs.primary : cs.onSurfaceVariant,
+              onPressed: _toggleAutoScroll,
+              visualDensity: VisualDensity.compact,
+              style: _kHeaderIconButtonStyle,
             ),
-            color: _autoScroll ? cs.primary : cs.onSurfaceVariant,
-            onPressed: _toggleAutoScroll,
-            visualDensity: VisualDensity.compact,
-            style: _kHeaderIconButtonStyle,
-          ),
-          if (widget.onLookupCue != null)
+          ],
+          VideoSubtitleToolbarAction.showEffects => <Widget>[
+            FushiIconButtonControl(
+              key: const ValueKey<String>('video-subtitle-list-show-effects'),
+              tooltip: t.video_subtitle_list_show_effects,
+              icon: FushiIcon(FushiIcons.animation, size: iconSize),
+              color: _showEffects ? cs.primary : cs.onSurfaceVariant,
+              isSelected: _showEffects,
+              onPressed: _toggleShowEffects,
+              visualDensity: VisualDensity.compact,
+              style: _kHeaderIconButtonStyle,
+            ),
+          ],
+          VideoSubtitleToolbarAction.tapLookup => <Widget>[
             FushiIconButtonControl(
               key: const ValueKey<String>('video-subtitle-list-tap-lookup'),
               tooltip: t.video_subtitle_list_tap_lookup,
@@ -2410,19 +2895,69 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
               visualDensity: VisualDensity.compact,
               style: _kHeaderIconButtonStyle,
             ),
-        ],
-        if (widget.onClose != null)
-          <Widget>[
-            // TODO-637：字幕列表是「带 × 的非阻塞侧栏」——头部带回右上角 × 关闭按钮。
+          ],
+          VideoSubtitleToolbarAction.fontSize => <Widget>[
             FushiIconButtonControl(
-              tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
-              icon: FushiIcon(FushiIcons.close, size: iconSize),
-              color: cs.onSurfaceVariant,
-              onPressed: widget.onClose,
+              tooltip: t.video_subtitle_list_font_smaller,
+              icon: FushiIcon(FushiIcons.textDecrease, size: iconSize),
+              color: _fontScaleIndex > 0 ? cs.onSurfaceVariant : cs.outline,
+              onPressed: _fontScaleIndex > 0 ? () => _stepFont(-1) : null,
+              visualDensity: VisualDensity.compact,
+              style: _kHeaderIconButtonStyle,
+            ),
+            FushiIconButtonControl(
+              tooltip: t.video_subtitle_list_font_larger,
+              icon: FushiIcon(FushiIcons.textIncrease, size: iconSize),
+              color: _fontScaleIndex < _kFontScaleSteps.length - 1
+                  ? cs.onSurfaceVariant
+                  : cs.outline,
+              onPressed: _fontScaleIndex < _kFontScaleSteps.length - 1
+                  ? () => _stepFont(1)
+                  : null,
               visualDensity: VisualDensity.compact,
               style: _kHeaderIconButtonStyle,
             ),
           ],
+          VideoSubtitleToolbarAction.switchSide => <Widget>[
+            FushiIconButtonControl(
+              key: const ValueKey<String>('video-subtitle-list-switch-side'),
+              tooltip: t.video_sidebar_action_switch_side,
+              icon: FushiIcon(FushiIcons.swap, size: iconSize),
+              color: cs.onSurfaceVariant,
+              onPressed: widget.onSwitchSide,
+              visualDensity: VisualDensity.compact,
+              style: _kHeaderIconButtonStyle,
+            ),
+          ],
+          VideoSubtitleToolbarAction.customizeSidebar => <Widget>[
+            FushiIconButtonControl(
+              key: const ValueKey<String>('video-subtitle-list-customize'),
+              tooltip: t.video_sidebar_customize,
+              icon: FushiIcon(FushiIcons.appearance, size: iconSize),
+              color: cs.onSurfaceVariant,
+              onPressed: widget.onCustomizeSidebar,
+              visualDensity: VisualDensity.compact,
+              style: _kHeaderIconButtonStyle,
+            ),
+          ],
+        },
+    ];
+    final List<Widget> classicCloseGroup = <Widget>[
+      // TODO-637：字幕列表是「带 × 的非阻塞侧栏」——头部带回 × 关闭按钮（随侧栏位置停靠外缘）。
+      FushiIconButtonControl(
+        key: const ValueKey<String>('video-subtitle-list-close'),
+        tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
+        icon: FushiIcon(FushiIcons.close, size: iconSize),
+        color: cs.onSurfaceVariant,
+        onPressed: widget.onClose,
+        visualDensity: VisualDensity.compact,
+        style: _kHeaderIconButtonStyle,
+      ),
+    ];
+    final Widget classicToolbar = FushiToolbar(
+      dense: true,
+      groups: <List<Widget>>[
+        if (classicActionItems.isNotEmpty) classicActionItems,
       ],
     );
     final Widget classicFilter = FushiSegmentedButton<VideoSubtitleListFilter>(
@@ -2445,21 +2980,11 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
         textStyle: TextStyle(fontSize: widget.fontSize - 1),
       ),
     );
-    final Widget showEffectsButton = FushiIconButtonControl(
-      key: const ValueKey<String>('video-subtitle-list-show-effects'),
-      tooltip: t.video_subtitle_list_show_effects,
-      icon: FushiIcon(FushiIcons.animation, size: iconSize),
-      color: _showEffects ? cs.primary : cs.onSurfaceVariant,
-      isSelected: _showEffects,
-      onPressed: _toggleShowEffects,
-      visualDensity: VisualDensity.compact,
-      style: _kHeaderIconButtonStyle,
-    );
 
     return Padding(
       padding: EdgeInsets.only(
-        left: widget.onClose == null ? 10 : 14,
-        right: 4,
+        left: widget.onClose == null ? 10 : (isLeft ? 4 : 14),
+        right: isLeft ? 14 : 4,
         top: 4,
         bottom: 4,
       ),
@@ -2480,8 +3005,6 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
                   children: <Widget>[
                     classicFilter,
                     const SizedBox(width: _kClassicFilterRowGap),
-                    showEffectsButton,
-                    const SizedBox(width: _kClassicFilterRowGap),
                     Expanded(
                       child: Align(
                         alignment: Alignment.centerRight,
@@ -2501,8 +3024,10 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
                 children: <Widget>[
                   Row(
                     children: <Widget>[
+                      if (isLeft && widget.onClose != null)
+                        ...classicCloseGroup,
                       if (widget.onClose != null)
-                        Expanded(
+                        Flexible(
                           child: Text(
                             widget.title,
                             maxLines: 1,
@@ -2515,7 +3040,18 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
                           ),
                         ),
                       if (widget.onClose != null)
-                        classicToolbar
+                        Flexible(
+                          flex: 3,
+                          child: Align(
+                            alignment: Alignment.centerRight,
+                            child: HorizontalDragScrollable(
+                              child: SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                child: classicToolbar,
+                              ),
+                            ),
+                          ),
+                        )
                       else
                         Expanded(
                           child: Align(
@@ -2528,6 +3064,8 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
                             ),
                           ),
                         ),
+                      if (!isLeft && widget.onClose != null)
+                        ...classicCloseGroup,
                     ],
                   ),
                   // 拍板台 left3646（选 A：筛选区优先、计数让位）。
@@ -2554,7 +3092,6 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
                         ),
                       ),
                       const SizedBox(width: _kClassicFilterRowGap),
-                      showEffectsButton,
                       if (showExport)
                         FushiIconButtonControl(
                           tooltip: t.video_subtitle_list_export_favorites,
@@ -2709,6 +3246,7 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
 
   Widget _buildRow(
     ColorScheme cs,
+    ResolvedVideoSidebarPalette palette,
     AudioCue cue,
     int index,
     int rawIndex,
@@ -2722,21 +3260,27 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
     if (textKey != null) _rowHitCues[index] = cue;
     final bool hovered = index == _hoveredIndex;
     final bool gamepadSelected = index == _gamepadSelectedIndex;
-    // 收藏（[favorited]）是持久属性，不抢「正在播 / hover」的背景色：用左侧竖色条 +
-    // 行内实心星标记，与两种瞬态背景正交叠加（BUG-264）。背景优先级仍为
-    // current > hover。
     final bool favorited = widget.isCueFavorited(cue);
-    // 当前行前景色与 SubtitleTranscriptRow 的当前行底色成对（MD3 tonal 容器 /
-    // Apple 中性填充），由共享行统一给出。
+    final bool showTs = widget.styleConfig.showTimestamps;
+    final VideoSidebarHighlightStyle hlStyle =
+        widget.styleConfig.highlightStyle;
     final Color tsColor = SubtitleTranscriptRow.secondaryColorOf(
       context,
       cs,
       selected: selected,
+      highlightStyle: hlStyle,
+      customTimestampColor: palette.isFollowTheme
+          ? null
+          : palette.secondaryTextColor,
+      activeTextColor: palette.isFollowTheme ? null : palette.activeTextColor,
     );
     final Color textColor = SubtitleTranscriptRow.textColorOf(
       context,
       cs,
       selected: selected,
+      highlightStyle: hlStyle,
+      customTextColor: palette.isFollowTheme ? null : palette.primaryTextColor,
+      activeTextColor: palette.isFollowTheme ? null : palette.activeTextColor,
     );
     return MouseRegion(
       onEnter: (_) => setState(() => _hoveredIndex = index),
@@ -2750,7 +3294,7 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
           // 行点击 = seek 到该句（与 asbplayer transcript 一致）。文本字符查词由文本区
           // 叠加的 translucent hit-test 层承载（[onLookupCue] 非 null 时），它赢手势竞技场、
           // 截断本 InkWell，故点字查词、点空白 / 时间戳 seek，两不冲突（BUG-263）。
-          onTap: () => widget.onTapCue(cue),
+          onTap: () => _handleTapCue(cue),
           child: DecoratedBox(
             position: DecorationPosition.foreground,
             decoration: gamepadSelected
@@ -2767,22 +3311,31 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
               selected: selected,
               hovered: hovered,
               favorited: favorited,
-              leading: SizedBox(
-                width: _timestampColumnWidth,
-                child: Text(
-                  formatCueTimestamp(cue.startMs),
-                  maxLines: 1,
-                  softWrap: false,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: tsColor,
-                    fontSize: _effectiveFontSize - 1,
-                    fontFeatures: const <FontFeature>[
-                      FontFeature.tabularFigures(),
-                    ],
-                  ),
-                ),
-              ),
+              highlightStyle: hlStyle,
+              activeFillColor: palette.isFollowTheme
+                  ? null
+                  : palette.activeFillColor,
+              activeIndicatorColor: palette.isFollowTheme
+                  ? null
+                  : palette.activeIndicatorColor,
+              leading: showTs
+                  ? SizedBox(
+                      width: _timestampColumnWidth,
+                      child: Text(
+                        formatCueTimestamp(cue.startMs),
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: tsColor,
+                          fontSize: _effectiveFontSize - 1,
+                          fontFeatures: const <FontFeature>[
+                            FontFeature.tabularFigures(),
+                          ],
+                        ),
+                      ),
+                    )
+                  : null,
               text: _buildRowText(
                 cue,
                 textColor,
@@ -2852,7 +3405,7 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
       richSpan: effectSpan,
       textKey: textKey,
       onLookup: (int index, Rect rect) => onLookup(cue, index, rect),
-      onBackgroundTap: () => widget.onTapCue(cue),
+      onBackgroundTap: () => _handleTapCue(cue),
     );
   }
 
@@ -2878,7 +3431,7 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
           tooltip: t.video_subtitle_list_jump,
           color: iconColor,
           size: iconSize,
-          onPressed: () => widget.onTapCue(cue),
+          onPressed: () => _handleTapCue(cue),
         ),
         // 复制后按钮就地切成 ✓ / 「已复制」（OSD 在视频区，视线之外）。成功与否由
         // [VideoSubtitleJumpPanel.onCopyCue] 的返回值说了算，面板不重算判据。
@@ -2910,6 +3463,19 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
 
   Widget _buildM3ePanel(BuildContext context) {
     final ColorScheme cs = Theme.of(context).colorScheme;
+    final ResolvedVideoSidebarPalette palette = _paletteOf(context);
+    final bool showToolbar = widget.styleConfig.showSubtitleToolbar;
+    final bool showCleanClose = !showToolbar && widget.onClose != null;
+    final bool showCleanFavoritesEscape =
+        !showToolbar && _filter == VideoSubtitleListFilter.favorites;
+    final double cleanTopPadding = showCleanClose ? 46.0 : 4.0;
+    final Color panelSurface = palette.isFollowTheme
+        ? VideoSubtitleJumpPanel.columnSurfaceColor(
+            context,
+            colorScheme: widget.colorScheme,
+            layout: widget.layout,
+          )
+        : palette.surfaceColor;
     final List<AudioCue> cues = widget.controller.cues;
     final List<int> visibleIndexes = _visibleCueIndexes(cues);
     _resetRowExtentMemo();
@@ -2932,7 +3498,7 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
         // 铺到面板底、只给最后一行留出被遮的那一截（反馈 Lgp-nUrh6V）。
         padding: EdgeInsets.fromLTRB(
           _kM3eListPaddingH,
-          4,
+          cleanTopPadding,
           _kM3eListPaddingH,
           8 + widget.safeAreaInsets.bottom,
         ),
@@ -2964,7 +3530,15 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
             metaData: VideoSidebarRowHitTag(owner: this, index: i),
             child: KeyedSubtree(
               key: rowKey,
-              child: _buildM3eRow(context, cs, cue, i, rawIndex, selected),
+              child: _buildM3eRow(
+                context,
+                cs,
+                palette,
+                cue,
+                i,
+                rawIndex,
+                selected,
+              ),
             ),
           );
         },
@@ -2977,47 +3551,97 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
       type: MaterialType.transparency,
       child: ColoredBox(
         key: const ValueKey<String>('video-subtitle-jump-panel-surface'),
-        color: VideoSubtitleJumpPanel.columnSurfaceColor(
-          context,
-          colorScheme: widget.colorScheme,
-          layout: widget.layout,
-        ),
+        color: panelSurface,
         child: Padding(
           padding: EdgeInsets.only(
             top: widget.safeAreaInsets.top,
+            left: widget.safeAreaInsets.left,
             right: widget.safeAreaInsets.right,
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+          child: Stack(
             children: <Widget>[
-              _buildM3eHeader(context, cs, cues),
-              Expanded(
-                child: Listener(
-                  behavior: HitTestBehavior.translucent,
-                  onPointerSignal: _handleZoomWheel,
-                  onPointerHover: _handleListShiftHover,
-                  // 列表区受面板约束（Expanded），上下各 16 渐隐，行不再溢出面板。
-                  child: ShaderMask(
-                    blendMode: BlendMode.dstIn,
-                    shaderCallback: (Rect rect) {
-                      final double h = rect.height <= 0 ? 1 : rect.height;
-                      final double edge = (16 / h).clamp(0.0, 0.5);
-                      return LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: const <Color>[
-                          Color(0x00000000),
-                          Color(0xFF000000),
-                          Color(0xFF000000),
-                          Color(0x00000000),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  if (showToolbar)
+                    _buildM3eHeader(context, cs, cues)
+                  else ...<Widget>[
+                    if (showCleanFavoritesEscape)
+                      _buildCleanFavoritesEscapeChip(context, cs, palette),
+                    if (_searchOpen)
+                      Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          10,
+                          showCleanClose ? 44 : 8,
+                          10,
+                          4,
+                        ),
+                        child: FushiSearchBar(
+                          hintText: t.video_subtitle_list_search_hint,
+                          controller: _searchController,
+                          focusNode: _searchFocusNode,
+                          onQueryChanged: _onSearchChanged,
+                          onSubmitted: _onSearchChanged,
+                          escapeBehavior:
+                              FushiSearchEscapeBehavior.clearThenUnfocus,
+                        ),
+                      ),
+                  ],
+                  Expanded(
+                    child: Listener(
+                      behavior: HitTestBehavior.translucent,
+                      onPointerDown: (_) {
+                        _userTouchingList = true;
+                        _syncAutoReturnGuards();
+                      },
+                      onPointerUp: (_) {
+                        _userTouchingList = false;
+                        _syncAutoReturnGuards();
+                      },
+                      onPointerCancel: (_) {
+                        _userTouchingList = false;
+                        _syncAutoReturnGuards();
+                      },
+                      onPointerSignal: _handleWheelSignal,
+                      onPointerHover: _handleListShiftHover,
+                      // 列表区受面板约束（Expanded），上下各 16 渐隐，行不再溢出面板。
+                      child: Stack(
+                        children: <Widget>[
+                          Positioned.fill(
+                            child: NotificationListener<ScrollNotification>(
+                              onNotification: _handleListScrollNotification,
+                              child: ShaderMask(
+                                blendMode: BlendMode.dstIn,
+                                shaderCallback: (Rect rect) {
+                                  final double h = rect.height <= 0
+                                      ? 1
+                                      : rect.height;
+                                  final double edge = (16 / h).clamp(0.0, 0.5);
+                                  return LinearGradient(
+                                    begin: Alignment.topCenter,
+                                    end: Alignment.bottomCenter,
+                                    colors: const <Color>[
+                                      Color(0x00000000),
+                                      Color(0xFF000000),
+                                      Color(0xFF000000),
+                                      Color(0x00000000),
+                                    ],
+                                    stops: <double>[0, edge, 1 - edge, 1],
+                                  ).createShader(rect);
+                                },
+                                child: body,
+                              ),
+                            ),
+                          ),
+                          _buildBackToCurrentPill(context),
                         ],
-                        stops: <double>[0, edge, 1 - edge, 1],
-                      ).createShader(rect);
-                    },
-                    child: body,
+                      ),
+                    ),
                   ),
-                ),
+                ],
               ),
+              if (showCleanClose)
+                _buildCleanModeCloseButton(context, cs, palette),
             ],
           ),
         ),
@@ -3151,95 +3775,122 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
       ),
     );
 
+    final List<VideoSubtitleToolbarAction> visibleActions =
+        _visibleToolbarActions();
     Widget buildActionStrip(double maxWidth) => FushiAdaptiveActionStrip(
       maxWidth: maxWidth,
       key: const ValueKey<String>('video-subtitle-list-header-actions'),
       moreKey: const ValueKey<String>('video-subtitle-list-header-more'),
       actions: <FushiAdaptiveAction>[
-        FushiAdaptiveAction(
-          icon: _searchOpen ? FushiIcons.searchOff : FushiIcons.search,
-          label: t.video_subtitle_list_search,
-          onPressed: () => _toggleSearch(),
-          selected: _searchOpen,
-          inlineBuilder: (BuildContext _) => toolButton(
-            icon: _searchOpen ? FushiIcons.searchOff : FushiIcons.search,
-            tooltip: t.video_subtitle_list_search,
-            selected: _searchOpen,
-            onPressed: () => _toggleSearch(),
-          ),
-        ),
-        FushiAdaptiveAction(
-          icon: _autoScroll
-              ? FushiIcons.alignCenterVertical
-              : FushiIcons.pauseCircle,
-          label: t.video_subtitle_list_auto_scroll,
-          onPressed: _toggleAutoScroll,
-          selected: _autoScroll,
-          inlineBuilder: (BuildContext _) => toolButton(
-            icon: _autoScroll
-                ? FushiIcons.alignCenterVertical
-                : FushiIcons.pauseCircle,
-            tooltip: t.video_subtitle_list_auto_scroll,
-            selected: _autoScroll,
-            onPressed: _toggleAutoScroll,
-          ),
-        ),
-        // H7r4mf_z2n / left3545：「显示特效字幕」开关（列表里给特效行套字幕
-        // 自带样式），与自动滚动 / 点字幕查词同一种切换钮，按工具栏规范平铺、
-        // 放不下时随其余动作收进「⋯」。
-        FushiAdaptiveAction(
-          icon: FushiIcons.animation,
-          label: t.video_subtitle_list_show_effects,
-          onPressed: _toggleShowEffects,
-          selected: _showEffects,
-          inlineBuilder: (BuildContext _) => KeyedSubtree(
-            key: const ValueKey<String>('video-subtitle-list-show-effects'),
-            child: toolButton(
-              icon: FushiIcons.animation,
-              tooltip: t.video_subtitle_list_show_effects,
-              selected: _showEffects,
-              onPressed: _toggleShowEffects,
-            ),
-          ),
-        ),
-        if (widget.onLookupCue != null)
-          FushiAdaptiveAction(
-            icon: _tapLookup ? FushiIcons.lookup : FushiIcons.touch,
-            label: t.video_subtitle_list_tap_lookup,
-            onPressed: _toggleTapLookup,
-            selected: _tapLookup,
-            inlineBuilder: (BuildContext _) => KeyedSubtree(
-              key: const ValueKey<String>('video-subtitle-list-tap-lookup'),
-              child: toolButton(
-                icon: _tapLookup ? FushiIcons.lookup : FushiIcons.touch,
-                tooltip: t.video_subtitle_list_tap_lookup,
-                selected: _tapLookup,
-                onPressed: _toggleTapLookup,
+        for (final VideoSubtitleToolbarAction action in visibleActions)
+          switch (action) {
+            VideoSubtitleToolbarAction.search => FushiAdaptiveAction(
+              icon: _searchOpen ? FushiIcons.searchOff : FushiIcons.search,
+              label: t.video_subtitle_list_search,
+              onPressed: () => _toggleSearch(),
+              selected: _searchOpen,
+              inlineBuilder: (BuildContext _) => toolButton(
+                icon: _searchOpen ? FushiIcons.searchOff : FushiIcons.search,
+                tooltip: t.video_subtitle_list_search,
+                selected: _searchOpen,
+                onPressed: () => _toggleSearch(),
               ),
             ),
-          ),
-        FushiAdaptiveAction(
-          icon: FushiIcons.add,
-          label: t.video_subtitle_list_font_larger,
-          onPressed: null,
-          // 「− 100% +」步进器：两个 48 命中区 + 40 宽读数。
-          inlineSlots: 3,
-          inlineBuilder: (BuildContext _) => fontStepper,
-          foldedEntries: (BuildContext _) => <PopupMenuEntry<VoidCallback>>[
-            FushiPopupMenuItem<VoidCallback>(
-              value: () => _stepFont(-1),
-              icon: FushiIcons.remove,
-              label: t.video_subtitle_list_font_smaller,
-              enabled: canSmaller,
+            VideoSubtitleToolbarAction.autoScroll => FushiAdaptiveAction(
+              icon: _autoScroll
+                  ? FushiIcons.alignCenterVertical
+                  : FushiIcons.pauseCircle,
+              label: t.video_subtitle_list_auto_scroll,
+              onPressed: _toggleAutoScroll,
+              selected: _autoScroll,
+              inlineBuilder: (BuildContext _) => toolButton(
+                icon: _autoScroll
+                    ? FushiIcons.alignCenterVertical
+                    : FushiIcons.pauseCircle,
+                tooltip: t.video_subtitle_list_auto_scroll,
+                selected: _autoScroll,
+                onPressed: _toggleAutoScroll,
+              ),
             ),
-            FushiPopupMenuItem<VoidCallback>(
-              value: () => _stepFont(1),
+            VideoSubtitleToolbarAction.showEffects => FushiAdaptiveAction(
+              icon: FushiIcons.animation,
+              label: t.video_subtitle_list_show_effects,
+              onPressed: _toggleShowEffects,
+              selected: _showEffects,
+              inlineBuilder: (BuildContext _) => KeyedSubtree(
+                key: const ValueKey<String>('video-subtitle-list-show-effects'),
+                child: toolButton(
+                  icon: FushiIcons.animation,
+                  tooltip: t.video_subtitle_list_show_effects,
+                  selected: _showEffects,
+                  onPressed: _toggleShowEffects,
+                ),
+              ),
+            ),
+            VideoSubtitleToolbarAction.tapLookup => FushiAdaptiveAction(
+              icon: _tapLookup ? FushiIcons.lookup : FushiIcons.touch,
+              label: t.video_subtitle_list_tap_lookup,
+              onPressed: _toggleTapLookup,
+              selected: _tapLookup,
+              inlineBuilder: (BuildContext _) => KeyedSubtree(
+                key: const ValueKey<String>('video-subtitle-list-tap-lookup'),
+                child: toolButton(
+                  icon: _tapLookup ? FushiIcons.lookup : FushiIcons.touch,
+                  tooltip: t.video_subtitle_list_tap_lookup,
+                  selected: _tapLookup,
+                  onPressed: _toggleTapLookup,
+                ),
+              ),
+            ),
+            VideoSubtitleToolbarAction.fontSize => FushiAdaptiveAction(
               icon: FushiIcons.add,
               label: t.video_subtitle_list_font_larger,
-              enabled: canLarger,
+              onPressed: null,
+              // 「− 100% +」步进器：两个 48 命中区 + 40 宽读数。
+              inlineSlots: 3,
+              inlineBuilder: (BuildContext _) => fontStepper,
+              foldedEntries: (BuildContext _) => <PopupMenuEntry<VoidCallback>>[
+                FushiPopupMenuItem<VoidCallback>(
+                  value: () => _stepFont(-1),
+                  icon: FushiIcons.remove,
+                  label: t.video_subtitle_list_font_smaller,
+                  enabled: canSmaller,
+                ),
+                FushiPopupMenuItem<VoidCallback>(
+                  value: () => _stepFont(1),
+                  icon: FushiIcons.add,
+                  label: t.video_subtitle_list_font_larger,
+                  enabled: canLarger,
+                ),
+              ],
             ),
-          ],
-        ),
+            VideoSubtitleToolbarAction.switchSide => FushiAdaptiveAction(
+              icon: FushiIcons.swap,
+              label: t.video_sidebar_action_switch_side,
+              onPressed: widget.onSwitchSide,
+              inlineBuilder: (BuildContext _) => KeyedSubtree(
+                key: const ValueKey<String>('video-subtitle-list-switch-side'),
+                child: toolButton(
+                  icon: FushiIcons.swap,
+                  tooltip: t.video_sidebar_action_switch_side,
+                  onPressed: widget.onSwitchSide,
+                ),
+              ),
+            ),
+            VideoSubtitleToolbarAction.customizeSidebar => FushiAdaptiveAction(
+              icon: FushiIcons.appearance,
+              label: t.video_sidebar_customize,
+              onPressed: widget.onCustomizeSidebar,
+              inlineBuilder: (BuildContext _) => KeyedSubtree(
+                key: const ValueKey<String>('video-subtitle-list-customize'),
+                child: toolButton(
+                  icon: FushiIcons.appearance,
+                  tooltip: t.video_sidebar_customize,
+                  onPressed: widget.onCustomizeSidebar,
+                ),
+              ),
+            ),
+          },
       ],
     );
 
@@ -3248,6 +3899,7 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
         : FushiTooltip(
             message: MaterialLocalizations.of(context).closeButtonTooltip,
             child: FushiIconButtonControl(
+              key: const ValueKey<String>('video-subtitle-list-close'),
               onPressed: widget.onClose,
               // 与同一行工具按钮同尺寸（36 视觉 / 48 命中区）。
               style: IconButton.styleFrom(
@@ -3262,10 +3914,16 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
             ),
           );
 
+    final bool isLeft = widget.side == VideoSidebarSide.left;
     final double mergeThreshold = widget.onClose == null ? 360.0 : 400.0;
 
     return Padding(
-      padding: EdgeInsets.fromLTRB(12, widget.onClose == null ? 2 : 4, 8, 4),
+      padding: EdgeInsets.fromLTRB(
+        isLeft ? 8 : 12,
+        widget.onClose == null ? 2 : 4,
+        isLeft ? 12 : 8,
+        4,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
@@ -3280,6 +3938,10 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
               if (singleRow) {
                 return Row(
                   children: <Widget>[
+                    if (isLeft && closeButton != null) ...<Widget>[
+                      closeButton,
+                      const SizedBox(width: 4),
+                    ],
                     filter,
                     const SizedBox(width: _kFilterRowGap),
                     Expanded(
@@ -3291,7 +3953,7 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
                             ),
                       ),
                     ),
-                    if (closeButton != null) ...<Widget>[
+                    if (!isLeft && closeButton != null) ...<Widget>[
                       const SizedBox(width: 4),
                       closeButton,
                     ],
@@ -3304,18 +3966,24 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
                 children: <Widget>[
                   Row(
                     children: <Widget>[
+                      if (isLeft && closeButton != null) ...<Widget>[
+                        closeButton,
+                        const SizedBox(width: 4),
+                      ],
                       // 工具按钮默认全部平铺（命中区 ≥48dp，不再 FittedBox 整体缩小），
                       // 面板窄到放不下才从最低优先级起收进「⋯」。
                       Expanded(
                         child: LayoutBuilder(
                           builder: (BuildContext _, BoxConstraints actionBox) =>
                               Align(
-                                alignment: Alignment.centerLeft,
+                                alignment: isLeft
+                                    ? Alignment.centerRight
+                                    : Alignment.centerLeft,
                                 child: buildActionStrip(actionBox.maxWidth),
                               ),
                         ),
                       ),
-                      if (closeButton != null) ...<Widget>[
+                      if (!isLeft && closeButton != null) ...<Widget>[
                         const SizedBox(width: 4),
                         closeButton,
                       ],
@@ -3436,6 +4104,7 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
   Widget _buildM3eRow(
     BuildContext context,
     ColorScheme cs,
+    ResolvedVideoSidebarPalette palette,
     AudioCue cue,
     int index,
     int rawIndex,
@@ -3451,62 +4120,141 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
     final bool favorited = widget.isCueFavorited(cue);
     final bool copied = rawIndex == _copiedRawIndex;
     final bool showActions = hovered || focusWithin || copied;
+    final bool showTs = widget.styleConfig.showTimestamps;
+    final VideoSidebarHighlightStyle hlStyle =
+        widget.styleConfig.highlightStyle;
     final Duration stateDuration = fushiMotionDuration(
       context,
       FushiMotion.medium,
     );
-    // 行平铺在面板上：闲置不画底（面板本身就是表面），只有当前句 / 悬停才出色块。
     final Color hoverSurface = FushiDesignTokens.of(context).surfaces.overlay;
+    final Color indicatorColor = palette.isFollowTheme
+        ? cs.primary
+        : palette.activeIndicatorColor;
+    final Color basePrimaryText = palette.isFollowTheme
+        ? cs.onSurface
+        : palette.primaryTextColor;
+    final Color baseSecondaryText = palette.isFollowTheme
+        ? cs.onSurfaceVariant
+        : palette.secondaryTextColor;
+    final Color selectedBg;
+    final bool showLeftBar;
+    final double leftBarWidth;
+    final Color textColor;
+    final Color secondary;
+    final Color chipForeground;
+
+    if (selected) {
+      switch (hlStyle) {
+        case VideoSidebarHighlightStyle.filledCard:
+          selectedBg = palette.isFollowTheme
+              ? cs.primaryContainer
+              : palette.activeFillColor;
+          showLeftBar = true;
+          leftBarWidth = 4;
+          textColor = palette.isFollowTheme
+              ? cs.onPrimaryContainer
+              : palette.activeTextColor;
+          secondary = palette.isFollowTheme
+              ? cs.onPrimaryContainer
+              : palette.secondaryTextColor;
+          chipForeground = palette.isFollowTheme
+              ? cs.onPrimaryContainer
+              : palette.activeTextColor;
+        case VideoSidebarHighlightStyle.softTint:
+          selectedBg = palette.isFollowTheme
+              ? cs.primaryContainer.withValues(alpha: 0.42)
+              : palette.activeFillColor;
+          showLeftBar = true;
+          leftBarWidth = 3;
+          textColor = palette.isFollowTheme
+              ? cs.onSurface
+              : palette.activeTextColor;
+          secondary = baseSecondaryText;
+          chipForeground = palette.isFollowTheme
+              ? cs.onSecondaryContainer
+              : palette.secondaryTextColor;
+        case VideoSidebarHighlightStyle.leftBar:
+          selectedBg = Colors.transparent;
+          showLeftBar = true;
+          leftBarWidth = 3.5;
+          textColor = palette.isFollowTheme
+              ? cs.primary
+              : palette.activeTextColor;
+          secondary = baseSecondaryText;
+          chipForeground = palette.isFollowTheme
+              ? cs.primary
+              : palette.activeTextColor;
+        case VideoSidebarHighlightStyle.textOnly:
+          selectedBg = Colors.transparent;
+          showLeftBar = false;
+          leftBarWidth = 0;
+          textColor = palette.isFollowTheme
+              ? cs.primary
+              : palette.activeTextColor;
+          secondary = baseSecondaryText;
+          chipForeground = palette.isFollowTheme
+              ? cs.primary
+              : palette.activeTextColor;
+      }
+    } else {
+      selectedBg = Colors.transparent;
+      showLeftBar = false;
+      leftBarWidth = 0;
+      textColor = basePrimaryText;
+      secondary = baseSecondaryText;
+      chipForeground = palette.isFollowTheme
+          ? cs.onSecondaryContainer
+          : palette.secondaryTextColor;
+    }
+
     final Color background = selected
-        ? cs.primaryContainer
+        ? selectedBg
         : hovered
         ? hoverSurface
         : hoverSurface.withValues(alpha: 0);
-    final Color textColor = selected ? cs.onPrimaryContainer : cs.onSurface;
-    final Color secondary = selected
-        ? cs.onPrimaryContainer
-        : cs.onSurfaceVariant;
-    final Color chipForeground = selected
-        ? cs.onPrimaryContainer
-        : cs.onSecondaryContainer;
     const BorderRadius radius = BorderRadius.all(
       Radius.circular(_kM3eRowRadius),
     );
     final double iconSize = _effectiveFontSize + 2;
 
-    final Widget leading = SizedBox(
-      width: _timestampColumnWidth,
-      child: Align(
-        alignment: Alignment.topLeft,
-        // 时间戳：小 tonal 胶囊。
-        child: AnimatedContainer(
-          duration: stateDuration,
-          curve: FushiMotion.standard,
-          padding: const EdgeInsets.symmetric(
-            horizontal: 6,
-            vertical: _kM3eChipPadVertical / 2,
-          ),
-          decoration: ShapeDecoration(
-            // 当前句之外：低饱和 secondary tonal 胶囊。
-            color: selected
-                ? cs.onPrimaryContainer.withValues(alpha: 0.12)
-                : cs.secondaryContainer.withValues(alpha: 0.55),
-            shape: const StadiumBorder(),
-          ),
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.centerLeft,
-            child: Text(
-              formatCueTimestamp(cue.startMs),
-              maxLines: 1,
-              softWrap: false,
-              textHeightBehavior: _kM3eChipHeightBehavior,
-              style: _m3eChipTextStyle(color: chipForeground),
+    final Widget? leading = showTs
+        ? SizedBox(
+            width: _timestampColumnWidth,
+            child: Align(
+              alignment: Alignment.topLeft,
+              // 时间戳：小 tonal 胶囊。
+              child: AnimatedContainer(
+                duration: stateDuration,
+                curve: FushiMotion.standard,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 6,
+                  vertical: _kM3eChipPadVertical / 2,
+                ),
+                decoration: ShapeDecoration(
+                  // 当前句之外：低饱和 secondary tonal 胶囊。
+                  color: selected
+                      ? (hlStyle == VideoSidebarHighlightStyle.filledCard
+                            ? textColor.withValues(alpha: 0.12)
+                            : indicatorColor.withValues(alpha: 0.14))
+                      : cs.secondaryContainer.withValues(alpha: 0.55),
+                  shape: const StadiumBorder(),
+                ),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    formatCueTimestamp(cue.startMs),
+                    maxLines: 1,
+                    softWrap: false,
+                    textHeightBehavior: _kM3eChipHeightBehavior,
+                    style: _m3eChipTextStyle(color: chipForeground),
+                  ),
+                ),
+              ),
             ),
-          ),
-        ),
-      ),
-    );
+          )
+        : null;
 
     final Widget actions = AnimatedOpacity(
       opacity: showActions ? 1 : 0,
@@ -3544,7 +4292,7 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
                     tooltip: t.video_subtitle_list_jump,
                     color: secondary,
                     size: iconSize,
-                    onPressed: () => widget.onTapCue(cue),
+                    onPressed: () => _handleTapCue(cue),
                   ),
                   SubtitleTranscriptAction(
                     icon: copied ? FushiIcons.check : FushiIcons.copy,
@@ -3618,7 +4366,7 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
                 child: Material(
                   type: MaterialType.transparency,
                   child: InkWell(
-                    onTap: () => widget.onTapCue(cue),
+                    onTap: () => _handleTapCue(cue),
                     child: Stack(
                       children: <Widget>[
                         Padding(
@@ -3631,8 +4379,10 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
                           child: Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: <Widget>[
-                              leading,
-                              const SizedBox(width: kSubtitleRowTimestampGap),
+                              if (leading != null) ...<Widget>[
+                                leading,
+                                const SizedBox(width: kSubtitleRowTimestampGap),
+                              ],
                               Expanded(
                                 child: _buildRowText(
                                   cue,
@@ -3674,26 +4424,28 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
                             ],
                           ),
                         ),
-                        // 当前句：贴色块左缘的 4px 指示条（上下留 8，弹簧淡入）。
-                        Positioned(
-                          left: 0,
-                          top: 8,
-                          bottom: 8,
-                          width: 4,
-                          child: AnimatedOpacity(
-                            opacity: selected ? 1 : 0,
-                            duration: stateDuration,
-                            curve: FushiMotion.standard,
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
-                                color: cs.primary,
-                                borderRadius: const BorderRadius.horizontal(
-                                  right: Radius.circular(2),
+                        // 当前句：贴色块左缘的指示条（上下留 8，弹簧淡入），
+                        // 画在 _kM3eRowPadLeft 内以免改换正文宽度。
+                        if (showLeftBar)
+                          Positioned(
+                            left: 0,
+                            top: 8,
+                            bottom: 8,
+                            width: leftBarWidth,
+                            child: AnimatedOpacity(
+                              opacity: selected ? 1 : 0,
+                              duration: stateDuration,
+                              curve: FushiMotion.standard,
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  color: indicatorColor,
+                                  borderRadius: const BorderRadius.horizontal(
+                                    right: Radius.circular(2),
+                                  ),
                                 ),
                               ),
                             ),
                           ),
-                        ),
                         // 触屏行尾动作：聚焦 / 刚复制才浮出，不占文本列宽；同色渐隐底盖住
                         // 正文末尾，不叠字（桌面走上面的独立动作列）。
                         if (!_m3eActionColumn)
@@ -3725,84 +4477,112 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
     final bool canEdit = widget.onEditCue != null;
     final bool canRestore =
         widget.onRestoreCue != null && cue.uneditedCue != null;
-    final int? choice = await showFushiMenu<int>(
-      context: context,
-      position: RelativeRect.fromRect(
-        Rect.fromLTWH(local.dx, local.dy, 0, 0),
-        Offset.zero & overlay.size,
-      ),
-      items: <PopupMenuEntry<int>>[
-        PopupMenuItem<int>(
-          value: 0,
-          child: Row(
-            children: <Widget>[
-              const FushiIcon(FushiIcons.play, size: 20),
-              const SizedBox(width: 12),
-              Flexible(child: Text(t.video_subtitle_list_jump)),
-            ],
-          ),
+    _rowMenuOpen = true;
+    _syncAutoReturnGuards();
+    int? choice;
+    try {
+      choice = await showFushiMenu<int>(
+        context: context,
+        position: RelativeRect.fromRect(
+          Rect.fromLTWH(local.dx, local.dy, 0, 0),
+          Offset.zero & overlay.size,
         ),
-        PopupMenuItem<int>(
-          value: 1,
-          child: Row(
-            children: <Widget>[
-              const FushiIcon(FushiIcons.copy, size: 20),
-              const SizedBox(width: 12),
-              Flexible(child: Text(t.copy)),
-            ],
+        items: <PopupMenuEntry<int>>[
+          PopupMenuItem<int>(
+            value: 0,
+            child: Row(
+              children: <Widget>[
+                const FushiIcon(FushiIcons.play, size: 20),
+                const SizedBox(width: 12),
+                Flexible(child: Text(t.video_subtitle_list_jump)),
+              ],
+            ),
           ),
-        ),
-        PopupMenuItem<int>(
-          value: 2,
-          child: Row(
-            children: <Widget>[
-              FushiIcon(
-                favorited
-                    ? FushiIcons.filled(FushiIcons.star)
-                    : FushiIcons.star,
-                size: 20,
+          PopupMenuItem<int>(
+            value: 1,
+            child: Row(
+              children: <Widget>[
+                const FushiIcon(FushiIcons.copy, size: 20),
+                const SizedBox(width: 12),
+                Flexible(child: Text(t.copy)),
+              ],
+            ),
+          ),
+          PopupMenuItem<int>(
+            value: 2,
+            child: Row(
+              children: <Widget>[
+                FushiIcon(
+                  favorited
+                      ? FushiIcons.filled(FushiIcons.star)
+                      : FushiIcons.star,
+                  size: 20,
+                ),
+                const SizedBox(width: 12),
+                Flexible(child: Text(t.collection_sentence)),
+              ],
+            ),
+          ),
+          if (canEdit)
+            PopupMenuItem<int>(
+              value: 3,
+              child: Row(
+                children: <Widget>[
+                  const FushiIcon(FushiIcons.edit, size: 20),
+                  const SizedBox(width: 12),
+                  Flexible(child: Text(t.video_subtitle_list_edit)),
+                ],
               ),
-              const SizedBox(width: 12),
-              Flexible(child: Text(t.collection_sentence)),
-            ],
-          ),
-        ),
-        if (canEdit)
-          PopupMenuItem<int>(
-            value: 3,
-            child: Row(
-              children: <Widget>[
-                const FushiIcon(FushiIcons.edit, size: 20),
-                const SizedBox(width: 12),
-                Flexible(child: Text(t.video_subtitle_list_edit)),
-              ],
             ),
-          ),
-        if (canRestore)
-          PopupMenuItem<int>(
-            value: 4,
-            child: Row(
-              children: <Widget>[
-                const FushiIcon(FushiIcons.undo, size: 20),
-                const SizedBox(width: 12),
-                Flexible(child: Text(t.video_subtitle_list_edit_restore)),
-              ],
+          if (canRestore)
+            PopupMenuItem<int>(
+              value: 4,
+              child: Row(
+                children: <Widget>[
+                  const FushiIcon(FushiIcons.undo, size: 20),
+                  const SizedBox(width: 12),
+                  Flexible(child: Text(t.video_subtitle_list_edit_restore)),
+                ],
+              ),
             ),
-          ),
-      ],
-    );
+          if (widget.onCustomizeSidebar != null)
+            PopupMenuItem<int>(
+              value: 5,
+              child: Row(
+                children: <Widget>[
+                  const FushiIcon(FushiIcons.appearance, size: 20),
+                  const SizedBox(width: 12),
+                  Flexible(child: Text(t.video_sidebar_customize)),
+                ],
+              ),
+            ),
+        ],
+      );
+    } finally {
+      _rowMenuOpen = false;
+      _syncAutoReturnGuards();
+    }
     if (!mounted) return;
     switch (choice) {
       case 0:
-        widget.onTapCue(cue);
+        _handleTapCue(cue);
       case 1:
         if (widget.onCopyCue(cue)) _markCueCopied(rawIndex);
       case 2:
         await widget.onFavoriteCue(cue);
       case 3:
-        await widget.onEditCue?.call(cue);
+        _editingCue = true;
+        _syncAutoReturnGuards();
+        try {
+          await widget.onEditCue?.call(cue);
+        } finally {
+          _editingCue = false;
+          _syncAutoReturnGuards();
+        }
       case 4:
         await widget.onRestoreCue?.call(cue);
+      case 5:
+        widget.onCustomizeSidebar?.call();
       default:
         break;
     }

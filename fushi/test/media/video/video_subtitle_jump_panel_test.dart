@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fushi/src/media/video/video_player_controller.dart';
+import 'package:fushi/src/media/video/video_sidebar_policy.dart';
+import 'package:fushi/src/media/video/video_sidebar_style.dart';
 import 'package:fushi/src/media/video/video_subtitle_jump_panel.dart';
 import 'package:fushi/src/shortcuts/platform_modifier_state.dart';
 import 'package:fushi/i18n/strings.g.dart';
@@ -2522,6 +2524,489 @@ void main() {
         controller.debugUpdateCueForPosition(1800);
         await tester.pump();
         expect(weightOf('Reloaded line'), FontWeight.w600);
+      },
+    );
+
+    testWidgets(
+      'manual scroll pauses auto-scroll, shows Back to current pill, and tap cue or pill resumes',
+      (WidgetTester tester) async {
+        final VideoPlayerController controller = VideoPlayerController();
+        controller.setCues(<AudioCue>[
+          for (int i = 0; i < 40; i++)
+            _cue(i, i * 2000, (i + 1) * 2000 - 100, 'Subtitle line $i'),
+        ]);
+        addTearDown(controller.dispose);
+        final ValueNotifier<bool> lookupOpen = ValueNotifier<bool>(false);
+        addTearDown(lookupOpen.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 320,
+                height: 400,
+                child: VideoSubtitleJumpPanel(
+                  controller: controller,
+                  onTapCue: (_) {},
+                  onCopyCue: (_) => true,
+                  onFavoriteCue: (_) async {},
+                  isCueFavorited: (_) => false,
+                  colorScheme: ThemeData.dark().colorScheme,
+                  title: 'Subtitles',
+                  emptyHint: 'Empty',
+                  width: 320,
+                  initialAutoScroll: true,
+                  autoReturnSeconds: 5,
+                  freezeAutoReturnListenable: lookupOpen,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final Finder pill = find.byKey(
+          const ValueKey<String>('video-subtitle-back-to-current'),
+        );
+        double pillOpacity() => tester
+            .widget<AnimatedOpacity>(
+              find.ancestor(of: pill, matching: find.byType(AnimatedOpacity)),
+            )
+            .opacity;
+
+        expect(pillOpacity(), 0);
+
+        // Manual drag pauses auto-scroll and shows pill.
+        await tester.drag(find.byType(ListView), const Offset(0, -240));
+        await tester.pumpAndSettle();
+        expect(pillOpacity(), 1);
+
+        // Tapping the pill immediately hides it and resumes following.
+        await tester.tap(pill);
+        await tester.pumpAndSettle();
+        expect(pillOpacity(), 0);
+
+        // Drag again, then tap a cue row to seek -> hides pill immediately.
+        await tester.drag(find.byType(ListView), const Offset(0, -240));
+        await tester.pumpAndSettle();
+        expect(pillOpacity(), 1);
+        final Finder visibleRow = find.text('Subtitle line 10');
+        await tester.ensureVisible(visibleRow);
+        await tester.pump();
+        await tester.tap(visibleRow);
+        await tester.pumpAndSettle();
+        expect(pillOpacity(), 0);
+      },
+    );
+
+    testWidgets(
+      'auto-scroll turned off keeps Back to current pill hidden on manual drag',
+      (WidgetTester tester) async {
+        final VideoPlayerController controller = VideoPlayerController();
+        controller.setCues(<AudioCue>[
+          for (int i = 0; i < 40; i++)
+            _cue(i, i * 2000, (i + 1) * 2000 - 100, 'Line $i'),
+        ]);
+        addTearDown(controller.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 320,
+                height: 400,
+                child: VideoSubtitleJumpPanel(
+                  controller: controller,
+                  onTapCue: (_) {},
+                  onCopyCue: (_) => true,
+                  onFavoriteCue: (_) async {},
+                  isCueFavorited: (_) => false,
+                  colorScheme: ThemeData.dark().colorScheme,
+                  title: 'Subtitles',
+                  emptyHint: 'Empty',
+                  width: 320,
+                  initialAutoScroll: false,
+                  autoReturnSeconds: 3,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.drag(find.byType(ListView), const Offset(0, -240));
+        await tester.pumpAndSettle();
+
+        final Finder pill = find.byKey(
+          const ValueKey<String>('video-subtitle-back-to-current'),
+        );
+        final double opacity = tester
+            .widget<AnimatedOpacity>(
+              find.ancestor(of: pill, matching: find.byType(AnimatedOpacity)),
+            )
+            .opacity;
+        expect(opacity, 0);
+      },
+    );
+
+    testWidgets(
+      'left side mirrors standalone close button to left outer edge and respects left safe inset',
+      (WidgetTester tester) async {
+        final VideoPlayerController controller = VideoPlayerController();
+        controller.setCues(<AudioCue>[_cue(0, 0, 2000, 'Hello')]);
+        addTearDown(controller.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: 300,
+                  height: 400,
+                  child: VideoSubtitleJumpPanel(
+                    controller: controller,
+                    onTapCue: (_) {},
+                    onCopyCue: (_) => true,
+                    onFavoriteCue: (_) async {},
+                    isCueFavorited: (_) => false,
+                    onClose: () {},
+                    colorScheme: ThemeData.dark().colorScheme,
+                    title: 'Subtitles',
+                    emptyHint: 'Empty',
+                    width: 280,
+                    side: VideoSidebarSide.left,
+                    safeAreaInsets: const EdgeInsets.only(left: 20, top: 8),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final Rect closeRect = tester.getRect(
+          find.byKey(const ValueKey<String>('video-subtitle-list-close')),
+        );
+        expect(closeRect.left, greaterThanOrEqualTo(20));
+        expect(closeRect.left, lessThan(80));
+      },
+    );
+
+    testWidgets('all 4 highlight styles render cleanly in M3E and Classic', (
+      WidgetTester tester,
+    ) async {
+      final VideoPlayerController controller = VideoPlayerController();
+      addTearDown(controller.dispose);
+      controller.setCues(<AudioCue>[
+        _cue(0, 0, 2000, 'First active subtitle line'),
+        _cue(1, 2000, 4000, 'Second subtitle line'),
+      ]);
+      controller.debugUpdateCueForPosition(500);
+
+      for (final VideoSubtitleListLayout layout in <VideoSubtitleListLayout>[
+        VideoSubtitleListLayout.m3e,
+        VideoSubtitleListLayout.classic,
+      ]) {
+        for (final VideoSidebarHighlightStyle style
+            in VideoSidebarHighlightStyle.values) {
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: ThemeData(useMaterial3: true),
+              home: Scaffold(
+                body: Builder(
+                  builder: (BuildContext context) => VideoSubtitleJumpPanel(
+                    controller: controller,
+                    layout: layout,
+                    styleConfig: VideoSidebarStyleConfig.defaults
+                        .withHighlightStyle(style),
+                    onTapCue: (_) {},
+                    onCopyCue: (_) => true,
+                    onFavoriteCue: (_) async {},
+                    isCueFavorited: (_) => false,
+                    onClose: () {},
+                    colorScheme: Theme.of(context).colorScheme,
+                    title: 'Subtitles',
+                    emptyHint: 'Empty',
+                    width: 320,
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          expect(find.text('First active subtitle line'), findsOneWidget);
+        }
+      }
+    });
+
+    testWidgets(
+      'showTimestamps: false hides timestamps, expands text width, and updates row extent cache',
+      (WidgetTester tester) async {
+        final double withTs = subtitleRowTextWidth(
+          rowWidth: 320,
+          effectiveFontSize: 14,
+          timestampColumnWidth: 48,
+        );
+        final double withoutTs = subtitleRowTextWidth(
+          rowWidth: 320,
+          effectiveFontSize: 14,
+          timestampColumnWidth: 0,
+        );
+        expect(withoutTs, greaterThan(withTs));
+
+        final VideoPlayerController controller = VideoPlayerController();
+        addTearDown(controller.dispose);
+        controller.setCues(<AudioCue>[
+          _cue(0, 45000, 48000, 'A longer subtitle line to check wrapping'),
+        ]);
+        controller.debugUpdateCueForPosition(45500);
+
+        for (final bool showTimestamps in <bool>[true, false, true]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: ThemeData(useMaterial3: true),
+              home: Scaffold(
+                body: Builder(
+                  builder: (BuildContext context) => VideoSubtitleJumpPanel(
+                    controller: controller,
+                    styleConfig: VideoSidebarStyleConfig.defaults.copyWith(
+                      showTimestamps: showTimestamps,
+                    ),
+                    onTapCue: (_) {},
+                    onCopyCue: (_) => true,
+                    onFavoriteCue: (_) async {},
+                    isCueFavorited: (_) => false,
+                    onClose: () {},
+                    colorScheme: Theme.of(context).colorScheme,
+                    title: 'Subtitles',
+                    emptyHint: 'Empty',
+                    width: 300,
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          expect(
+            find.text('0:45'),
+            showTimestamps ? findsOneWidget : findsNothing,
+          );
+        }
+      },
+    );
+
+    testWidgets(
+      'Clean Mode handles tabbed vs standalone close button, top breathing room, favorites escape chip, and Ctrl+F search',
+      (WidgetTester tester) async {
+        final VideoPlayerController controller = VideoPlayerController();
+        addTearDown(controller.dispose);
+        controller.setCues(<AudioCue>[
+          _cue(0, 0, 2000, 'Opening subtitle line'),
+          _cue(1, 2000, 4000, 'Second subtitle line'),
+        ]);
+        final ValueNotifier<int> searchReq = ValueNotifier<int>(0);
+        addTearDown(searchReq.dispose);
+        bool customized = false;
+
+        // 1) Standalone (no tabs, onClose != null): floating X + breathing room + long-press customize.
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData(useMaterial3: true),
+            home: Scaffold(
+              body: Builder(
+                builder: (BuildContext context) => VideoSubtitleJumpPanel(
+                  controller: controller,
+                  styleConfig: VideoSidebarStyleConfig.defaults.copyWith(
+                    showSubtitleToolbar: false,
+                  ),
+                  initialFilter: VideoSubtitleListFilter.favorites,
+                  searchRequests: searchReq,
+                  onCustomizeSidebar: () => customized = true,
+                  onTapCue: (_) {},
+                  onCopyCue: (_) => true,
+                  onFavoriteCue: (AudioCue c) async {},
+                  isCueFavorited: (AudioCue c) => c.startMs == 0,
+                  onClose: () {},
+                  colorScheme: Theme.of(context).colorScheme,
+                  title: 'Subtitles',
+                  emptyHint: 'Empty',
+                  width: 320,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('video-subtitle-clean-close')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('video-subtitle-favorites-escape')),
+          findsOneWidget,
+        );
+
+        // Long-press on floating X opens Customize sidebar
+        await tester.longPress(
+          find.byKey(const ValueKey<String>('video-subtitle-clean-close')),
+        );
+        await tester.pumpAndSettle();
+        expect(customized, isTrue);
+
+        // Tap Favorites · Show all resets filter to All (both lines visible)
+        await tester.tap(
+          find.byKey(const ValueKey<String>('video-subtitle-favorites-escape')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Second subtitle line'), findsOneWidget);
+
+        // First row starts below the floating X breathing-room padding
+        final Rect closeRect = tester.getRect(
+          find.byKey(const ValueKey<String>('video-subtitle-clean-close')),
+        );
+        final Rect firstRowRect = tester.getRect(
+          find.text('Opening subtitle line'),
+        );
+        expect(firstRowRect.top, greaterThanOrEqualTo(closeRect.bottom - 2));
+
+        // Search request (Ctrl+F) still opens search input while toolbar is hidden
+        searchReq.value = 1;
+        await tester.pumpAndSettle();
+        expect(find.byType(EditableText), findsOneWidget);
+
+        // 2) Tabbed (onClose == null): no duplicate floating X
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData(useMaterial3: true),
+            home: Scaffold(
+              body: Builder(
+                builder: (BuildContext context) => VideoSubtitleJumpPanel(
+                  controller: controller,
+                  styleConfig: VideoSidebarStyleConfig.defaults.copyWith(
+                    showSubtitleToolbar: false,
+                  ),
+                  onTapCue: (_) {},
+                  onCopyCue: (_) => true,
+                  onFavoriteCue: (_) async {},
+                  isCueFavorited: (_) => false,
+                  onClose: null,
+                  colorScheme: Theme.of(context).colorScheme,
+                  title: 'Subtitles',
+                  emptyHint: 'Empty',
+                  width: 320,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('video-subtitle-clean-close')),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'customizable toolbar hides showEffects, promotes switchSide in landscape, and hides switchSide in portrait',
+      (WidgetTester tester) async {
+        final VideoPlayerController controller = VideoPlayerController();
+        addTearDown(controller.dispose);
+        controller.setCues(<AudioCue>[_cue(0, 0, 2000, 'Hello')]);
+
+        final VideoSidebarStyleConfig custom = VideoSidebarStyleConfig.defaults
+            .withToolbarActionVisible(
+              VideoSubtitleToolbarAction.showEffects,
+              false,
+            )
+            .moveToolbarAction(VideoSubtitleToolbarAction.switchSide, -4);
+
+        bool switched = false;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData(useMaterial3: true),
+            home: Scaffold(
+              body: Builder(
+                builder: (BuildContext context) => VideoSubtitleJumpPanel(
+                  controller: controller,
+                  layout: VideoSubtitleListLayout.classic,
+                  styleConfig: custom,
+                  supportsSwitchSide: true,
+                  onSwitchSide: () => switched = true,
+                  onCustomizeSidebar: () {},
+                  onTapCue: (_) {},
+                  onCopyCue: (_) => true,
+                  onFavoriteCue: (_) async {},
+                  isCueFavorited: (_) => false,
+                  onClose: () {},
+                  colorScheme: Theme.of(context).colorScheme,
+                  title: 'Subtitles',
+                  emptyHint: 'Empty',
+                  width: 480,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(
+            const ValueKey<String>('video-subtitle-list-show-effects'),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('video-subtitle-list-switch-side')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('video-subtitle-list-customize')),
+          findsOneWidget,
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('video-subtitle-list-switch-side')),
+        );
+        expect(switched, isTrue);
+
+        // Portrait: supportsSwitchSide == false hides Switch sidebar side
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData(useMaterial3: true),
+            home: Scaffold(
+              body: Builder(
+                builder: (BuildContext context) => VideoSubtitleJumpPanel(
+                  controller: controller,
+                  layout: VideoSubtitleListLayout.classic,
+                  styleConfig: custom,
+                  supportsSwitchSide: false,
+                  onSwitchSide: () => switched = true,
+                  onCustomizeSidebar: () {},
+                  onTapCue: (_) {},
+                  onCopyCue: (_) => true,
+                  onFavoriteCue: (_) async {},
+                  isCueFavorited: (_) => false,
+                  onClose: () {},
+                  colorScheme: Theme.of(context).colorScheme,
+                  title: 'Subtitles',
+                  emptyHint: 'Empty',
+                  width: 480,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('video-subtitle-list-switch-side')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('video-subtitle-list-customize')),
+          findsOneWidget,
+        );
       },
     );
   });

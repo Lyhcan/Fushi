@@ -8,6 +8,8 @@ import 'package:fushi/src/focus/fushi_focus_scroll.dart';
 import 'package:fushi/src/media/video/subtitle_transcript_text.dart';
 import 'package:fushi/src/media/video/video_comments_controller.dart';
 import 'package:fushi/src/media/video/video_sidebar_gamepad_host.dart';
+import 'package:fushi/src/media/video/video_sidebar_policy.dart';
+import 'package:fushi/src/media/video/video_sidebar_style_theme.dart';
 import 'package:fushi/src/media/video/video_subtitle_jump_panel.dart'
     show VideoSubtitleJumpPanel, formatCueTimestamp;
 import 'package:fushi/src/utils/adaptive/adaptive_platform.dart';
@@ -83,6 +85,7 @@ class VideoCommentsPanel extends StatefulWidget {
     required this.colorScheme,
     required this.width,
     this.safeAreaInsets = EdgeInsets.zero,
+    this.side = VideoSidebarSide.right,
     this.showInlineCount = true,
     this.onClose,
     this.hitTester,
@@ -90,6 +93,8 @@ class VideoCommentsPanel extends StatefulWidget {
     this.fontSize = 14,
     this.fontFamily,
     this.gamepadController,
+    this.resolvedPalette,
+    this.onCustomizeSidebar,
   });
 
   final VideoCommentsController controller;
@@ -100,6 +105,9 @@ class VideoCommentsPanel extends StatefulWidget {
   final ColorScheme colorScheme;
   final double width;
   final EdgeInsets safeAreaInsets;
+  final VideoSidebarSide side;
+  final ResolvedVideoSidebarPalette? resolvedPalette;
+  final VoidCallback? onCustomizeSidebar;
 
   /// When `null` (hosted inside `VideoSidebarHost` or `VideoPortraitPane`),
   /// the panel omits the redundant large `"Comments"` header row to maximize
@@ -617,36 +625,58 @@ class _VideoCommentsPanelState extends State<VideoCommentsPanel> {
         ? followState.nextTimedOffsetMs
         : null;
 
-    return Material(
+    final ResolvedVideoSidebarPalette? palette = widget.resolvedPalette;
+    final bool hasCustomPalette = palette != null && !palette.isFollowTheme;
+    final ColorScheme effectiveCs = hasCustomPalette
+        ? palette.harmonizedColorScheme
+        : cs;
+    final Color surface = hasCustomPalette
+        ? palette.surfaceColor
+        : VideoSubtitleJumpPanel.columnSurfaceColor(context, colorScheme: cs);
+
+    final Widget panel = Material(
       type: MaterialType.transparency,
       child: Container(
         key: const ValueKey<String>('video-comments-panel'),
-        width: widget.width + widget.safeAreaInsets.right,
+        width: widget.width + widget.safeAreaInsets.horizontal,
         padding: EdgeInsets.only(
           top: widget.safeAreaInsets.top,
+          left: widget.safeAreaInsets.left,
           right: widget.safeAreaInsets.right,
         ),
-        color: VideoSubtitleJumpPanel.columnSurfaceColor(
-          context,
-          colorScheme: cs,
-        ),
+        color: surface,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             if (widget.onClose != null) ...<Widget>[
-              _buildStandaloneHeader(context, cs, c),
-              const FushiDividerControl(height: 1),
+              GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onLongPress: widget.onCustomizeSidebar,
+                child: _buildStandaloneHeader(context, effectiveCs, c),
+              ),
+              FushiDividerControl(
+                height: 1,
+                color: hasCustomPalette ? palette.dividerColor : null,
+              ),
             ],
-            _buildSortBar(context, cs, c),
+            _buildSortBar(context, effectiveCs, c),
             if (isTimed &&
                 c.status != VideoCommentsStatus.disabled &&
                 c.status != VideoCommentsStatus.unavailable)
-              _buildFollowVideoRow(cs, c),
-            const FushiDividerControl(height: 1),
-            Expanded(child: _buildBody(context, cs, c, followState)),
+              _buildFollowVideoRow(effectiveCs, c),
+            FushiDividerControl(
+              height: 1,
+              color: hasCustomPalette ? palette.dividerColor : null,
+            ),
+            Expanded(child: _buildBody(context, effectiveCs, c, followState)),
           ],
         ),
       ),
+    );
+    if (!hasCustomPalette) return panel;
+    return Theme(
+      data: Theme.of(context).copyWith(colorScheme: effectiveCs),
+      child: panel,
     );
   }
 
@@ -656,56 +686,60 @@ class _VideoCommentsPanelState extends State<VideoCommentsPanel> {
     VideoCommentsController c,
   ) {
     final String? count = c.totalCountText;
-    return Padding(
-      padding: const EdgeInsets.only(left: 16, right: 4, top: 4, bottom: 4),
+    final bool isLeft = widget.side == VideoSidebarSide.left;
+    final Widget titleGroup = Expanded(
       child: Row(
         children: <Widget>[
-          Expanded(
-            child: Row(
-              children: <Widget>[
-                Flexible(
-                  child: Text(
-                    t.video_comments_title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: cs.onSurface,
-                      fontSize: widget.fontSize + 1,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-                if (count != null && count.isNotEmpty) ...<Widget>[
-                  const SizedBox(width: 6),
-                  Text(
-                    count,
-                    style: TextStyle(
-                      color: cs.onSurfaceVariant,
-                      fontSize: widget.fontSize - 1,
-                      fontFeatures: const <FontFeature>[
-                        FontFeature.tabularFigures(),
-                      ],
-                    ),
-                  ),
-                ],
-              ],
+          Flexible(
+            child: Text(
+              t.video_comments_title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: cs.onSurface,
+                fontSize: widget.fontSize + 1,
+                fontWeight: FontWeight.w600,
+              ),
             ),
           ),
-          if (isGlassDesign(context))
-            FushiTextButton(
-              key: const ValueKey<String>('video-comments-close'),
-              onPressed: widget.onClose,
-              child: Text(t.video_live_chat_done),
-            )
-          else
-            FushiIconButtonControl(
-              key: const ValueKey<String>('video-comments-close'),
-              tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
-              icon: FushiIcon(FushiIcons.close, size: widget.fontSize + 4),
-              color: cs.onSurfaceVariant,
-              onPressed: widget.onClose,
+          if (count != null && count.isNotEmpty) ...<Widget>[
+            const SizedBox(width: 6),
+            Text(
+              count,
+              style: TextStyle(
+                color: cs.onSurfaceVariant,
+                fontSize: widget.fontSize - 1,
+                fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+              ),
             ),
+          ],
         ],
+      ),
+    );
+    final Widget closeButton = isGlassDesign(context)
+        ? FushiTextButton(
+            key: const ValueKey<String>('video-comments-close'),
+            onPressed: widget.onClose,
+            child: Text(t.video_live_chat_done),
+          )
+        : FushiIconButtonControl(
+            key: const ValueKey<String>('video-comments-close'),
+            tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
+            icon: FushiIcon(FushiIcons.close, size: widget.fontSize + 4),
+            color: cs.onSurfaceVariant,
+            onPressed: widget.onClose,
+          );
+    return Padding(
+      padding: EdgeInsets.only(
+        left: isLeft ? 4 : 16,
+        right: isLeft ? 16 : 4,
+        top: 4,
+        bottom: 4,
+      ),
+      child: Row(
+        children: isLeft
+            ? <Widget>[closeButton, const SizedBox(width: 4), titleGroup]
+            : <Widget>[titleGroup, closeButton],
       ),
     );
   }

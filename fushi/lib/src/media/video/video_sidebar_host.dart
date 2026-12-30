@@ -1,4 +1,6 @@
 import 'package:fushi/i18n/strings.g.dart';
+import 'package:fushi/src/media/video/video_sidebar_policy.dart';
+import 'package:fushi/src/media/video/video_sidebar_style_theme.dart';
 import 'package:fushi/src/media/video/video_subtitle_jump_panel.dart'
     show VideoSubtitleJumpPanel;
 import 'package:fushi/src/utils/adaptive/adaptive_platform.dart';
@@ -48,9 +50,12 @@ class VideoSidebarHost extends StatelessWidget {
     required this.colorScheme,
     required this.bodyBuilder,
     this.safeAreaInsets = EdgeInsets.zero,
+    this.side = VideoSidebarSide.right,
     this.isLiveChatRealtime = false,
     this.commentsCountText,
     this.fontSize = 14,
+    this.resolvedPalette,
+    this.onCustomizeSidebar,
   });
 
   final VideoSidebarTab activeTab;
@@ -60,6 +65,7 @@ class VideoSidebarHost extends StatelessWidget {
   final double width;
   final ColorScheme colorScheme;
   final EdgeInsets safeAreaInsets;
+  final VideoSidebarSide side;
   final VideoSidebarBodyBuilder bodyBuilder;
 
   /// Shows a subtle live dot on the `Chat` tab when realtime chat is active.
@@ -70,6 +76,13 @@ class VideoSidebarHost extends StatelessWidget {
 
   final double fontSize;
 
+  /// Optional resolved appearance palette shared across all sidebar tabs.
+  final ResolvedVideoSidebarPalette? resolvedPalette;
+
+  /// Optional callback invoked on long-pressing the tab strip (clean-mode
+  /// escape hatch to reopen `Customize sidebar`).
+  final VoidCallback? onCustomizeSidebar;
+
   @override
   Widget build(BuildContext context) {
     final List<VideoSidebarTab> tabs = availableTabs.isEmpty
@@ -78,36 +91,85 @@ class VideoSidebarHost extends StatelessWidget {
     final VideoSidebarTab resolvedTab = tabs.contains(activeTab)
         ? activeTab
         : tabs.first;
+    final ResolvedVideoSidebarPalette? palette = resolvedPalette;
+    final bool hasCustomPalette = palette != null && !palette.isFollowTheme;
+    final bool isLeft = side == VideoSidebarSide.left;
+    final Border? overlayBorder = (palette?.usesOverlayMode == true)
+        ? Border(
+            left: isLeft
+                ? BorderSide.none
+                : BorderSide(color: palette!.dividerColor),
+            right: isLeft
+                ? BorderSide(color: palette!.dividerColor)
+                : BorderSide.none,
+          )
+        : null;
 
     // Zero chrome overhead outside YouTube/Chat: identical to the legacy
     // standalone subtitle sidebar.
     if (tabs.length <= 1) {
-      return bodyBuilder(context, resolvedTab, safeAreaInsets, onClose);
+      final Widget body = bodyBuilder(
+        context,
+        resolvedTab,
+        safeAreaInsets,
+        onClose,
+      );
+      if (overlayBorder == null && !hasCustomPalette) return body;
+      return DecoratedBox(
+        decoration: BoxDecoration(border: overlayBorder),
+        child: hasCustomPalette
+            ? Theme(
+                data: Theme.of(
+                  context,
+                ).copyWith(colorScheme: palette.harmonizedColorScheme),
+                child: body,
+              )
+            : body,
+      );
     }
 
-    final Color surface = VideoSubtitleJumpPanel.columnSurfaceColor(
-      context,
-      colorScheme: colorScheme,
-    );
+    final Color surface = hasCustomPalette
+        ? palette.surfaceColor
+        : VideoSubtitleJumpPanel.columnSurfaceColor(
+            context,
+            colorScheme: colorScheme,
+          );
+    final ColorScheme effectiveScheme = hasCustomPalette
+        ? palette.harmonizedColorScheme
+        : colorScheme;
     final EdgeInsets bodyInsets = EdgeInsets.only(
       bottom: safeAreaInsets.bottom,
     );
 
-    return Material(
+    final Widget host = Material(
       type: MaterialType.transparency,
       child: Container(
         key: const ValueKey<String>('video-sidebar-host'),
-        width: width + safeAreaInsets.right,
+        width: width + safeAreaInsets.horizontal,
         padding: EdgeInsets.only(
           top: safeAreaInsets.top,
+          left: safeAreaInsets.left,
           right: safeAreaInsets.right,
         ),
-        color: surface,
+        decoration: BoxDecoration(color: surface, border: overlayBorder),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            _buildTopStrip(context, tabs, resolvedTab),
-            const FushiDividerControl(height: 1),
+            GestureDetector(
+              key: const ValueKey<String>('video-sidebar-tab-strip'),
+              behavior: HitTestBehavior.translucent,
+              onLongPress: onCustomizeSidebar,
+              child: _buildTopStrip(
+                context,
+                tabs,
+                resolvedTab,
+                effectiveScheme: effectiveScheme,
+              ),
+            ),
+            FushiDividerControl(
+              height: 1,
+              color: hasCustomPalette ? palette.dividerColor : null,
+            ),
             Expanded(
               child: bodyBuilder(context, resolvedTab, bodyInsets, null),
             ),
@@ -115,93 +177,113 @@ class VideoSidebarHost extends StatelessWidget {
         ),
       ),
     );
+    if (!hasCustomPalette) return host;
+    return Theme(
+      data: Theme.of(context).copyWith(colorScheme: effectiveScheme),
+      child: host,
+    );
   }
 
   Widget _buildTopStrip(
     BuildContext context,
     List<VideoSidebarTab> tabs,
-    VideoSidebarTab resolvedTab,
-  ) {
+    VideoSidebarTab resolvedTab, {
+    required ColorScheme effectiveScheme,
+  }) {
     final bool glass = isGlassDesign(context);
+    final bool isLeft = side == VideoSidebarSide.left;
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
         final bool isCompact = constraints.maxWidth < 280.0;
         final EdgeInsets stripPadding = isCompact
-            ? EdgeInsets.fromLTRB(4, 0, glass ? 4 : 2, 0)
-            : const EdgeInsets.fromLTRB(8, 0, 6, 0);
+            ? (isLeft
+                  ? EdgeInsets.fromLTRB(glass ? 4 : 2, 0, 4, 0)
+                  : EdgeInsets.fromLTRB(4, 0, glass ? 4 : 2, 0))
+            : (isLeft
+                  ? const EdgeInsets.fromLTRB(6, 0, 8, 0)
+                  : const EdgeInsets.fromLTRB(8, 0, 6, 0));
         final double beforeDivider = isCompact ? 2.0 : 6.0;
         final double afterDivider = isCompact ? (glass ? 4.0 : 1.0) : 6.0;
         final double tabGap = isCompact ? 2.0 : 4.0;
+
+        final Widget tabsStrip = Expanded(
+          child: _ScrollableTabStrip(
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                for (int i = 0; i < tabs.length; i++) ...<Widget>[
+                  if (i > 0) SizedBox(width: tabGap),
+                  _buildTabItem(
+                    context,
+                    tabs[i],
+                    selected: tabs[i] == resolvedTab,
+                    compact: isCompact,
+                    effectiveScheme: effectiveScheme,
+                  ),
+                ],
+              ],
+            ),
+          ),
+        );
+
+        final Widget divider = Container(
+          width: 1,
+          height: 22,
+          color: effectiveScheme.outlineVariant.withValues(alpha: 0.45),
+        );
+
+        final Widget closeButton = glass
+            ? ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 44),
+                child: FushiTextButton(
+                  key: const ValueKey<String>('video-sidebar-close'),
+                  onPressed: onClose,
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size(48, 44),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    tapTargetSize: MaterialTapTargetSize.padded,
+                  ),
+                  child: Text(t.video_live_chat_done),
+                ),
+              )
+            : FushiIconButtonControl(
+                key: const ValueKey<String>('video-sidebar-close'),
+                tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
+                icon: const FushiIcon(FushiIcons.close, size: 20),
+                color: effectiveScheme.onSurface,
+                style: IconButton.styleFrom(
+                  fixedSize: const Size.square(36),
+                  minimumSize: const Size.square(36),
+                  padding: EdgeInsets.zero,
+                  tapTargetSize: MaterialTapTargetSize.padded,
+                  backgroundColor: FushiDesignTokens.of(
+                    context,
+                  ).surfaces.search,
+                ),
+                onPressed: onClose,
+              );
 
         return Padding(
           padding: stripPadding,
           child: SizedBox(
             height: 48,
             child: Row(
-              children: <Widget>[
-                Expanded(
-                  child: _ScrollableTabStrip(
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: <Widget>[
-                        for (int i = 0; i < tabs.length; i++) ...<Widget>[
-                          if (i > 0) SizedBox(width: tabGap),
-                          _buildTabItem(
-                            context,
-                            tabs[i],
-                            selected: tabs[i] == resolvedTab,
-                            compact: isCompact,
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
-                SizedBox(width: beforeDivider),
-                Container(
-                  width: 1,
-                  height: 22,
-                  color: colorScheme.outlineVariant.withValues(alpha: 0.45),
-                ),
-                SizedBox(width: afterDivider),
-                if (glass)
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(
-                      minWidth: 48,
-                      minHeight: 44,
-                    ),
-                    child: FushiTextButton(
-                      key: const ValueKey<String>('video-sidebar-close'),
-                      onPressed: onClose,
-                      style: TextButton.styleFrom(
-                        minimumSize: const Size(48, 44),
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
-                        tapTargetSize: MaterialTapTargetSize.padded,
-                      ),
-                      child: Text(t.video_live_chat_done),
-                    ),
-                  )
-                else
-                  FushiIconButtonControl(
-                    key: const ValueKey<String>('video-sidebar-close'),
-                    tooltip: MaterialLocalizations.of(
-                      context,
-                    ).closeButtonTooltip,
-                    icon: const FushiIcon(FushiIcons.close, size: 20),
-                    color: colorScheme.onSurface,
-                    style: IconButton.styleFrom(
-                      fixedSize: const Size.square(36),
-                      minimumSize: const Size.square(36),
-                      padding: EdgeInsets.zero,
-                      tapTargetSize: MaterialTapTargetSize.padded,
-                      backgroundColor: FushiDesignTokens.of(
-                        context,
-                      ).surfaces.search,
-                    ),
-                    onPressed: onClose,
-                  ),
-              ],
+              children: isLeft
+                  ? <Widget>[
+                      closeButton,
+                      SizedBox(width: afterDivider),
+                      divider,
+                      SizedBox(width: beforeDivider),
+                      tabsStrip,
+                    ]
+                  : <Widget>[
+                      tabsStrip,
+                      SizedBox(width: beforeDivider),
+                      divider,
+                      SizedBox(width: afterDivider),
+                      closeButton,
+                    ],
             ),
           ),
         );
@@ -214,8 +296,9 @@ class VideoSidebarHost extends StatelessWidget {
     VideoSidebarTab tab, {
     required bool selected,
     required bool compact,
+    ColorScheme? effectiveScheme,
   }) {
-    final ColorScheme cs = colorScheme;
+    final ColorScheme cs = effectiveScheme ?? colorScheme;
     final String label = switch (tab) {
       VideoSidebarTab.subtitles => t.video_sidebar_tab_subtitles,
       VideoSidebarTab.comments => t.video_comments_title,

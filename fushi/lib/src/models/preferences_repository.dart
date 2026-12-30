@@ -143,6 +143,8 @@ import 'package:fushi/src/media/video/video_immersive_mode.dart';
 import 'package:fushi/src/media/video/video_playlist_order.dart';
 import 'package:fushi/src/media/video/video_lua_capability.dart';
 import 'package:fushi/src/media/video/video_clip_export_preferences.dart';
+import 'package:fushi/src/media/video/video_sidebar_policy.dart';
+import 'package:fushi/src/media/video/video_sidebar_style.dart';
 import 'package:fushi/src/media/video/video_screenshot_destination.dart';
 import 'package:fushi/src/mining/video_online_mining_mode.dart';
 import 'package:fushi/src/mining/advanced_mining/advanced_mining_capabilities.dart'
@@ -2777,6 +2779,69 @@ class PreferencesRepository extends ChangeNotifier
 
   Future<void> setVideoSubtitleListWidth(double value) async {
     await setPref('video_subtitle_list_width', value);
+    notifyListeners();
+  }
+
+  /// Landscape push-aside sidebar dock side (`'right'` default | `'left'`).
+  VideoSidebarSide get videoSidebarSide => videoSidebarSideFromStorage(
+    getPref('video_sidebar_side', defaultValue: 'right') as String,
+  );
+
+  Future<void> setVideoSidebarSide(VideoSidebarSide value) async {
+    await setPref('video_sidebar_side', value.storageValue);
+    notifyListeners();
+  }
+
+  /// Delay in seconds before subtitle auto-scroll resumes after manual scroll
+  /// (`0` = Off, presets `3`, `5`, `8`, `15`; default `5`).
+  int get videoSidebarAutoReturnSeconds =>
+      normalizeVideoSidebarAutoReturnSeconds(
+        (getPref(
+                  'video_sidebar_auto_return_seconds',
+                  defaultValue: kDefaultVideoSidebarAutoReturnSeconds,
+                )
+                as num)
+            .toInt(),
+      );
+
+  Future<void> setVideoSidebarAutoReturnSeconds(int value) async {
+    await setPref(
+      'video_sidebar_auto_return_seconds',
+      normalizeVideoSidebarAutoReturnSeconds(value),
+    );
+    notifyListeners();
+  }
+
+  /// Default tab opened when toggling the sidebar (`'subtitles'` | `'last_used'`).
+  VideoSidebarDefaultTab get videoSidebarDefaultTab =>
+      videoSidebarDefaultTabFromStorage(
+        getPref('video_sidebar_default_tab', defaultValue: 'subtitles')
+            as String,
+      );
+
+  Future<void> setVideoSidebarDefaultTab(VideoSidebarDefaultTab value) async {
+    await setPref('video_sidebar_default_tab', value.storageValue);
+    notifyListeners();
+  }
+
+  /// Device-local last opened sidebar tab name (`subtitles` / `comments` / `chat`).
+  String get lastVideoSidebarTab =>
+      getPref('last_video_sidebar_tab', defaultValue: 'subtitles') as String;
+
+  Future<void> setLastVideoSidebarTab(String value) async {
+    await setPref('last_video_sidebar_tab', value);
+    notifyListeners();
+  }
+
+  /// Sidebar visual preset, highlight style, clean-mode toggles, custom colors,
+  /// and toolbar button order/visibility (JSON v1).
+  VideoSidebarStyleConfig get videoSidebarStyle =>
+      VideoSidebarStyleConfig.fromStorageJson(
+        getPref('video_sidebar_style', defaultValue: '') as String,
+      );
+
+  Future<void> setVideoSidebarStyle(VideoSidebarStyleConfig value) async {
+    await setPref('video_sidebar_style', value.toStorageJson());
     notifyListeners();
   }
 

@@ -263,13 +263,17 @@ extension _VideoLiveChat on _VideoFushiPageState {
   void _openSidebarTab(VideoSidebarTab tab) {
     if (tab == VideoSidebarTab.comments && !_hasYoutubeComments) return;
     if (tab == VideoSidebarTab.chat && !_hasLiveChat) return;
+    unawaited(appModel.setLastVideoSidebarTab(tab.name));
     final VideoPortraitTab portraitTarget = _portraitTabForSidebar(tab);
     if (_routeToPortraitPane(portraitTarget)) return;
     _portraitTab.value = portraitTarget;
     _clearRailHover();
     _hideVideoControlEditOverlay(revealControls: false);
     if (_episodeListVisible.value) _closeEpisodeList();
-    if (_videoSidePanel.value != null) _hideVideoSidePanel();
+    if (_videoSidePanel.value != null &&
+        _videoSidePanel.value?.kind != _VideoSidePanelKind.sidebarStyle) {
+      _hideVideoSidePanel();
+    }
     if (tab == VideoSidebarTab.subtitles) {
       _subtitleSearchRequests.value = 0;
     }
@@ -470,6 +474,7 @@ extension _VideoLiveChat on _VideoFushiPageState {
     bool showRealtimeBadge = true,
     bool active = true,
     VoidCallback? onClose,
+    ResolvedVideoSidebarPalette? resolvedPalette,
     Key? key,
   }) {
     return VideoLiveChatPanel(
@@ -479,6 +484,7 @@ extension _VideoLiveChat on _VideoFushiPageState {
       colorScheme: colorScheme,
       width: width,
       safeAreaInsets: safeInsets,
+      side: _sidebarSidePref,
       showAuthor: _liveChatShowAuthorPref,
       showHeader: showHeader,
       showRealtimeBadge: showRealtimeBadge,
@@ -489,6 +495,8 @@ extension _VideoLiveChat on _VideoFushiPageState {
       lookupHighlightOf: _liveChatHighlightFor,
       fontSize: (context.fushiType.bodyMedium.fontSize ?? 14) * _videoUiScale,
       fontFamily: appModel.subtitleFontFamily,
+      resolvedPalette: resolvedPalette,
+      onCustomizeSidebar: _openSidebarCustomizer,
     );
   }
 
@@ -499,6 +507,7 @@ extension _VideoLiveChat on _VideoFushiPageState {
     required ColorScheme colorScheme,
     bool showInlineCount = true,
     VoidCallback? onClose,
+    ResolvedVideoSidebarPalette? resolvedPalette,
     Key? key,
   }) {
     return VideoCommentsPanel(
@@ -513,12 +522,15 @@ extension _VideoLiveChat on _VideoFushiPageState {
       colorScheme: colorScheme,
       width: width,
       safeAreaInsets: safeInsets,
+      side: _sidebarSidePref,
       showInlineCount: showInlineCount,
       onClose: onClose,
       hitTester: _commentsHitTester,
       lookupHighlightOf: _commentHighlightFor,
       fontSize: (context.fushiType.bodyMedium.fontSize ?? 14) * _videoUiScale,
       fontFamily: appModel.subtitleFontFamily,
+      resolvedPalette: resolvedPalette,
+      onCustomizeSidebar: _openSidebarCustomizer,
     );
   }
 
@@ -542,16 +554,21 @@ extension _VideoLiveChat on _VideoFushiPageState {
     final double panelWidth =
         (_subtitleListWidthDrag ?? (storedWidth > 0 ? storedWidth : autoWidth))
             .clamp(minPanelWidth, maxPanelWidth);
+    final bool isLeft = _sidebarSidePref == VideoSidebarSide.left;
     final EdgeInsets systemPadding = obstructedSafeInsets(
       MediaQuery.paddingOf(context),
       sensorHousingEdge.value,
     );
     final EdgeInsets panelSafeInsets = EdgeInsets.only(
       top: systemPadding.top,
-      right: systemPadding.right,
+      left: isLeft ? systemPadding.left : 0,
+      right: isLeft ? 0 : systemPadding.right,
       bottom: systemPadding.bottom,
     );
-    final double columnWidth = panelWidth + panelSafeInsets.right;
+    final double sideSafeInset = isLeft
+        ? panelSafeInsets.left
+        : panelSafeInsets.right;
+    final double columnWidth = panelWidth + panelSafeInsets.horizontal;
     final List<VideoSidebarTab> availableTabs = _availableSidebarTabs;
     final bool isOpen = activeTab != null;
     final VideoSidebarTab resolvedTab =
@@ -567,97 +584,126 @@ extension _VideoLiveChat on _VideoFushiPageState {
               ? _lastShownSidebarTab
               : availableTabs.first);
     final bool chatActive = isOpen && displayTab == VideoSidebarTab.chat;
+    final bool subtitlesActive =
+        isOpen && displayTab == VideoSidebarTab.subtitles;
+    final ResolvedVideoSidebarPalette sidebarPalette =
+        resolveVideoSidebarPalette(
+          context,
+          _sidebarStylePref,
+          isLandscape: true,
+        );
+    final Color gapColor = sidebarPalette.isFollowTheme
+        ? VideoSubtitleJumpPanel.columnSurfaceColor(context, colorScheme: cs)
+        : sidebarPalette.surfaceColor;
 
     return VideoPushAsideRow(
       open: isOpen,
       width: columnWidth,
+      side: _sidebarSidePref,
+      overlayMode: sidebarPalette.usesOverlayMode,
+      freezeContentDuringTransition:
+          defaultTargetPlatform == TargetPlatform.windows,
+      controller: _sidebarPushAsideController,
+      onSwipeDismissed: _closeSidebar,
       content: content,
-      gapColor: VideoSubtitleJumpPanel.columnSurfaceColor(
-        context,
-        colorScheme: cs,
-      ),
+      gapColor: gapColor,
       duration: fushiMotionDuration(context, FushiMotion.short),
       curve: FushiMotion.standard,
       builder: (BuildContext _) => _withSidePanelOpaqueCursor(
         _withSubtitleListCursorReveal(
           Stack(
             children: <Widget>[
-              VideoSidebarGamepadHost.wrap(
-                controller: _sidebarGamepadController,
-                child: ValueListenableBuilder<int>(
-                  valueListenable: _sidebarMetaRevision,
-                  builder: (BuildContext _, int __, Widget? ___) {
-                    return VideoSidebarHost(
-                      activeTab: displayTab,
-                      availableTabs: availableTabs,
-                      onSelectTab: (VideoSidebarTab tab) =>
-                          _openSidebarTab(tab),
-                      onClose: _closeSidebar,
-                      width: panelWidth,
-                      safeAreaInsets: panelSafeInsets,
-                      colorScheme: cs,
-                      isLiveChatRealtime: _liveChat?.realtime == true,
-                      commentsCountText: _commentsController.totalCountText,
-                      fontSize:
-                          (context.fushiType.bodyMedium.fontSize ?? 14) *
-                          _videoUiScale,
-                      bodyBuilder:
-                          (
-                            BuildContext _,
-                            VideoSidebarTab tab,
-                            EdgeInsets bodySafeInsets,
-                            VoidCallback? panelOnClose,
-                          ) {
-                            switch (tab) {
-                              case VideoSidebarTab.subtitles:
-                                return _buildSubtitleJumpPanel(
-                                  controller,
-                                  key: const ValueKey<String>(
-                                    'video-subtitle-jump-panel',
-                                  ),
-                                  width: panelWidth,
-                                  safeInsets: bodySafeInsets,
-                                  colorScheme: cs,
-                                  onClose: panelOnClose,
-                                );
-                              case VideoSidebarTab.comments:
-                                return _buildCommentsPanel(
-                                  controller,
-                                  key: const ValueKey<String>(
-                                    'video-comments-panel-host',
-                                  ),
-                                  width: panelWidth,
-                                  safeInsets: bodySafeInsets,
-                                  colorScheme: cs,
-                                  showInlineCount: panelOnClose != null,
-                                  onClose: panelOnClose,
-                                );
-                              case VideoSidebarTab.chat:
-                                final VideoLiveChatController? live = _liveChat;
-                                if (live == null) {
-                                  return const SizedBox.shrink();
-                                }
-                                return _buildLiveChatPanel(
-                                  live,
-                                  key: const ValueKey<String>(
-                                    'video-live-chat-panel',
-                                  ),
-                                  width: panelWidth,
-                                  safeInsets: bodySafeInsets,
-                                  colorScheme: cs,
-                                  showHeader: panelOnClose != null,
-                                  showRealtimeBadge: panelOnClose != null,
-                                  active: chatActive,
-                                  onClose: panelOnClose,
-                                );
-                            }
-                          },
-                    );
-                  },
+              VideoSidebarSwipeDismissRegion(
+                side: _sidebarSidePref,
+                panelWidth: columnWidth,
+                controller: _sidebarPushAsideController,
+                child: VideoSidebarGamepadHost.wrap(
+                  controller: _sidebarGamepadController,
+                  child: ValueListenableBuilder<int>(
+                    valueListenable: _sidebarMetaRevision,
+                    builder: (BuildContext _, int __, Widget? ___) {
+                      return VideoSidebarHost(
+                        activeTab: displayTab,
+                        availableTabs: availableTabs,
+                        onSelectTab: (VideoSidebarTab tab) =>
+                            _openSidebarTab(tab),
+                        onClose: _closeSidebar,
+                        width: panelWidth,
+                        safeAreaInsets: panelSafeInsets,
+                        side: _sidebarSidePref,
+                        colorScheme: cs,
+                        resolvedPalette: sidebarPalette,
+                        onCustomizeSidebar: _openSidebarCustomizer,
+                        isLiveChatRealtime: _liveChat?.realtime == true,
+                        commentsCountText: _commentsController.totalCountText,
+                        fontSize:
+                            (context.fushiType.bodyMedium.fontSize ?? 14) *
+                            _videoUiScale,
+                        bodyBuilder:
+                            (
+                              BuildContext _,
+                              VideoSidebarTab tab,
+                              EdgeInsets bodySafeInsets,
+                              VoidCallback? panelOnClose,
+                            ) {
+                              switch (tab) {
+                                case VideoSidebarTab.subtitles:
+                                  return _buildSubtitleJumpPanel(
+                                    controller,
+                                    key: const ValueKey<String>(
+                                      'video-subtitle-jump-panel',
+                                    ),
+                                    width: panelWidth,
+                                    safeInsets: bodySafeInsets,
+                                    colorScheme: cs,
+                                    active: subtitlesActive,
+                                    onClose: panelOnClose,
+                                    resolvedPalette: sidebarPalette,
+                                    supportsSwitchSide: true,
+                                  );
+                                case VideoSidebarTab.comments:
+                                  return _buildCommentsPanel(
+                                    controller,
+                                    key: const ValueKey<String>(
+                                      'video-comments-panel-host',
+                                    ),
+                                    width: panelWidth,
+                                    safeInsets: bodySafeInsets,
+                                    colorScheme: cs,
+                                    showInlineCount: panelOnClose != null,
+                                    onClose: panelOnClose,
+                                    resolvedPalette: sidebarPalette,
+                                  );
+                                case VideoSidebarTab.chat:
+                                  final VideoLiveChatController? live =
+                                      _liveChat;
+                                  if (live == null) {
+                                    return const SizedBox.shrink();
+                                  }
+                                  return _buildLiveChatPanel(
+                                    live,
+                                    key: const ValueKey<String>(
+                                      'video-live-chat-panel',
+                                    ),
+                                    width: panelWidth,
+                                    safeInsets: bodySafeInsets,
+                                    colorScheme: cs,
+                                    showHeader: panelOnClose != null,
+                                    showRealtimeBadge: panelOnClose != null,
+                                    active: chatActive,
+                                    onClose: panelOnClose,
+                                    resolvedPalette: sidebarPalette,
+                                  );
+                              }
+                            },
+                      );
+                    },
+                  ),
                 ),
               ),
               Positioned(
-                left: 0,
+                left: isLeft ? null : 0,
+                right: isLeft ? 0 : null,
                 top: 0,
                 bottom: 0,
                 child: _subtitleListResizeHandle(
@@ -665,6 +711,8 @@ extension _VideoLiveChat on _VideoFushiPageState {
                   minWidth: minPanelWidth,
                   maxWidth: maxPanelWidth,
                   colorScheme: cs,
+                  side: _sidebarSidePref,
+                  columnSafeInset: sideSafeInset,
                 ),
               ),
             ],
@@ -674,7 +722,10 @@ extension _VideoLiveChat on _VideoFushiPageState {
     );
   }
 
-  VideoPortraitTabSpec _portraitCommentsTab(VideoPlayerController controller) {
+  VideoPortraitTabSpec _portraitCommentsTab(
+    VideoPlayerController controller, {
+    ResolvedVideoSidebarPalette? resolvedPalette,
+  }) {
     return VideoPortraitTabSpec(
       tab: VideoPortraitTab.comments,
       icon: FushiIcons.danmaku,
@@ -686,12 +737,16 @@ extension _VideoLiveChat on _VideoFushiPageState {
           width: box.maxWidth,
           safeInsets: EdgeInsets.only(bottom: insets.bottom),
           colorScheme: _videoChromeColorScheme(context),
+          resolvedPalette: resolvedPalette,
         ),
       ),
     );
   }
 
-  VideoPortraitTabSpec _portraitLiveChatTab(VideoLiveChatController chat) {
+  VideoPortraitTabSpec _portraitLiveChatTab(
+    VideoLiveChatController chat, {
+    ResolvedVideoSidebarPalette? resolvedPalette,
+  }) {
     return VideoPortraitTabSpec(
       tab: VideoPortraitTab.chat,
       icon: FushiIcons.forum,
@@ -707,6 +762,7 @@ extension _VideoLiveChat on _VideoFushiPageState {
           colorScheme: _videoChromeColorScheme(context),
           showHeader: false,
           active: _portraitTab.value == VideoPortraitTab.chat,
+          resolvedPalette: resolvedPalette,
         ),
       ),
     );
@@ -717,5 +773,80 @@ extension _VideoLiveChat on _VideoFushiPageState {
     final bool value = appModel.videoLiveChatShowAuthor;
     if (value == _liveChatShowAuthorPref) return;
     _rebuild(() => _liveChatShowAuthorPref = value);
+  }
+
+  void _onSidebarPrefsChanged() {
+    if (!mounted) return;
+    final VideoSidebarSide nextSide = appModel.videoSidebarSide;
+    final int nextAutoReturn = appModel.videoSidebarAutoReturnSeconds;
+    final VideoSidebarDefaultTab nextDefaultTab =
+        appModel.videoSidebarDefaultTab;
+    final VideoSidebarStyleConfig nextStyle = appModel.videoSidebarStyle;
+    if (nextSide == _sidebarSidePref &&
+        nextAutoReturn == _sidebarAutoReturnSecondsPref &&
+        nextDefaultTab == _sidebarDefaultTabPref &&
+        nextStyle == _sidebarStylePref) {
+      return;
+    }
+    _rebuild(() {
+      _sidebarSidePref = nextSide;
+      _sidebarAutoReturnSecondsPref = nextAutoReturn;
+      _sidebarDefaultTabPref = nextDefaultTab;
+      _sidebarStylePref = nextStyle;
+    });
+  }
+
+  void _openSidebarCustomizer() {
+    if (!mounted) return;
+    final bool isLandscape =
+        _portraitLayoutKind(context) == VideoPortraitLayoutKind.none;
+    if (isLandscape && _activeSidebarTab.value == null) {
+      _activeSidebarTab.value = _resolveDefaultSidebarTab();
+    }
+    _showVideoSidePanel(_VideoSidePanelKind.sidebarStyle);
+  }
+
+  void _toggleSidebarSideLive() {
+    final VideoSidebarSide next = _sidebarSidePref == VideoSidebarSide.right
+        ? VideoSidebarSide.left
+        : VideoSidebarSide.right;
+    _rebuild(() => _sidebarSidePref = next);
+    unawaited(appModel.setVideoSidebarSide(next));
+  }
+
+  double _currentSidebarColumnWidth(BuildContext context) {
+    final double screenWidth = MediaQuery.sizeOf(context).width;
+    final double autoWidth = (screenWidth * 0.28).clamp(240.0, 420.0);
+    const double minPanelWidth = 240.0;
+    final double maxPanelWidth = (screenWidth * 0.6).clamp(
+      minPanelWidth,
+      720.0,
+    );
+    final double storedWidth = appModel.videoSubtitleListWidth;
+    final double panelWidth =
+        (_subtitleListWidthDrag ?? (storedWidth > 0 ? storedWidth : autoWidth))
+            .clamp(minPanelWidth, maxPanelWidth);
+    final bool isLeft = _sidebarSidePref == VideoSidebarSide.left;
+    final EdgeInsets systemPadding = obstructedSafeInsets(
+      MediaQuery.paddingOf(context),
+      sensorHousingEdge.value,
+    );
+    final double sideSafe = isLeft ? systemPadding.left : systemPadding.right;
+    return panelWidth + sideSafe;
+  }
+
+  VideoSidebarTab _resolveDefaultSidebarTab() {
+    final List<VideoSidebarTab> available = _availableSidebarTabs;
+    final String resolvedName = resolveDefaultSidebarTabName(
+      mode: _sidebarDefaultTabPref,
+      lastTabName: appModel.lastVideoSidebarTab,
+      availableTabNames: <String>[
+        for (final VideoSidebarTab tab in available) tab.name,
+      ],
+    );
+    return available.firstWhere(
+      (VideoSidebarTab tab) => tab.name == resolvedName,
+      orElse: () => VideoSidebarTab.subtitles,
+    );
   }
 }

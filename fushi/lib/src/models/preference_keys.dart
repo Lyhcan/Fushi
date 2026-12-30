@@ -630,6 +630,9 @@ const Set<String> kKnownPreferenceKeys = <String>{
   'last_selected_deck',
   'last_selected_dictionary_format',
   'last_selected_model',
+  // string（默认 'subtitles'）：侧栏上次打开的页签（subtitles / comments / chat）。
+  // 前缀 last_ → PortableSettingsPolicy 判定为设备本地。
+  'last_video_sidebar_tab',
   // bool（默认 true，所有者 2026-11-22 拍板）：AI 管库自动复查——库管家自动路径跑完
   // 后起一场无人值守的 AI 助手会话（library_agent_review.dart）。设备本地。
   'library_agent_review_auto',
@@ -1461,6 +1464,10 @@ const Set<String> kKnownPreferenceKeys = <String>{
   // （B 站 / YouTube 同款）。默认关——控制条淡出就是要把画面让干净。小窗档不受
   // 它管——那里完整进度条已被收起，细线是唯一的进度指示，见
   // videoSlimProgressBarVisible。
+  'video_sidebar_auto_return_seconds',
+  'video_sidebar_default_tab',
+  'video_sidebar_side',
+  'video_sidebar_style',
   'video_slim_progress_bar',
   'video_sort_mode',
   // bool（默认 true）：AJATT 日语字幕库（kitsunekko 镜像）是否参与字幕搜索。

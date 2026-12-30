@@ -7,6 +7,8 @@ import 'package:fushi/src/focus/fushi_focus_scroll.dart';
 import 'package:fushi/src/media/video/subtitle_transcript_text.dart';
 import 'package:fushi/src/media/video/video_live_chat_controller.dart';
 import 'package:fushi/src/media/video/video_sidebar_gamepad_host.dart';
+import 'package:fushi/src/media/video/video_sidebar_policy.dart';
+import 'package:fushi/src/media/video/video_sidebar_style_theme.dart';
 import 'package:fushi/src/media/video/video_subtitle_jump_panel.dart'
     show VideoSubtitleJumpPanel, formatCueTimestamp;
 import 'package:fushi/src/utils/adaptive/adaptive_platform.dart';
@@ -87,6 +89,7 @@ class VideoLiveChatPanel extends StatefulWidget {
     required this.colorScheme,
     required this.width,
     this.safeAreaInsets = EdgeInsets.zero,
+    this.side = VideoSidebarSide.right,
     this.showAuthor = true,
     this.showHeader = true,
     this.showRealtimeBadge = true,
@@ -98,10 +101,14 @@ class VideoLiveChatPanel extends StatefulWidget {
     this.fontSize = 14,
     this.fontFamily,
     this.gamepadController,
+    this.resolvedPalette,
+    this.onCustomizeSidebar,
     super.key,
   });
 
   final VideoSidebarGamepadController? gamepadController;
+  final ResolvedVideoSidebarPalette? resolvedPalette;
+  final VoidCallback? onCustomizeSidebar;
 
   final VideoLiveChatController chat;
 
@@ -118,6 +125,7 @@ class VideoLiveChatPanel extends StatefulWidget {
 
   /// 贴边侧栏铺进系统安全区时，内容要让出的那一截（同字幕列表）。
   final EdgeInsets safeAreaInsets;
+  final VideoSidebarSide side;
 
   /// 是否显示发送者名字（设置「聊天栏显示用户名」）。
   final bool showAuthor;
@@ -465,31 +473,50 @@ class _VideoLiveChatPanelState extends State<VideoLiveChatPanel>
     final ({int shown, int currentStart}) key = _layoutKey();
     _lastShownCount = key.shown;
     _lastCurrentStart = key.currentStart;
-    return Material(
+    final ResolvedVideoSidebarPalette? palette = widget.resolvedPalette;
+    final bool hasCustomPalette = palette != null && !palette.isFollowTheme;
+    final ColorScheme effectiveCs = hasCustomPalette
+        ? palette.harmonizedColorScheme
+        : cs;
+    final Color surface = hasCustomPalette
+        ? palette.surfaceColor
+        : VideoSubtitleJumpPanel.columnSurfaceColor(context, colorScheme: cs);
+
+    final Widget panel = Material(
       type: MaterialType.transparency,
       child: Container(
-        width: widget.width + widget.safeAreaInsets.right,
+        width: widget.width + widget.safeAreaInsets.horizontal,
         padding: EdgeInsets.only(
           top: widget.safeAreaInsets.top,
+          left: widget.safeAreaInsets.left,
           right: widget.safeAreaInsets.right,
         ),
-        color: VideoSubtitleJumpPanel.columnSurfaceColor(
-          context,
-          colorScheme: cs,
-        ),
+        color: surface,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             if (widget.showHeader) ...<Widget>[
-              _buildHeader(context, cs),
-              const FushiDividerControl(height: 1),
+              GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onLongPress: widget.onCustomizeSidebar,
+                child: _buildHeader(context, effectiveCs),
+              ),
+              FushiDividerControl(
+                height: 1,
+                color: hasCustomPalette ? palette.dividerColor : null,
+              ),
             ],
-            if (_isRealtime) _buildRealtimeStatusBanner(cs),
+            if (_isRealtime) _buildRealtimeStatusBanner(effectiveCs),
             Expanded(
               child: Stack(
                 children: <Widget>[
                   Positioned.fill(
-                    child: _buildBody(context, cs, messages, key.shown),
+                    child: _buildBody(
+                      context,
+                      effectiveCs,
+                      messages,
+                      key.shown,
+                    ),
                   ),
                   _buildJumpToNow(context),
                 ],
@@ -498,6 +525,11 @@ class _VideoLiveChatPanelState extends State<VideoLiveChatPanel>
           ],
         ),
       ),
+    );
+    if (!hasCustomPalette) return panel;
+    return Theme(
+      data: Theme.of(context).copyWith(colorScheme: effectiveCs),
+      child: panel,
     );
   }
 
@@ -569,53 +601,65 @@ class _VideoLiveChatPanelState extends State<VideoLiveChatPanel>
 
   Widget _buildHeader(BuildContext context, ColorScheme cs) {
     final VoidCallback? onClose = widget.onClose;
+    final bool isLeft = widget.side == VideoSidebarSide.left;
     final bool showLiveBadge =
         _isRealtime && widget.chat.status == LiveChatStatus.ready;
-    return Padding(
-      padding: const EdgeInsets.only(left: 16, right: 4, top: 4, bottom: 4),
+    final Widget titleGroup = Expanded(
       child: Row(
         children: <Widget>[
-          Expanded(
-            child: Row(
-              children: <Widget>[
-                Flexible(
-                  child: Text(
-                    _isRealtime
-                        ? t.video_live_chat_live_title
-                        : t.video_live_chat_title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: cs.onSurface,
-                      fontSize: widget.fontSize + 1,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-                if (showLiveBadge) ...<Widget>[
-                  const SizedBox(width: 8),
-                  _buildLiveBadge(cs),
-                ],
-              ],
+          Flexible(
+            child: Text(
+              _isRealtime
+                  ? t.video_live_chat_live_title
+                  : t.video_live_chat_title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: cs.onSurface,
+                fontSize: widget.fontSize + 1,
+                fontWeight: FontWeight.w600,
+              ),
             ),
           ),
-          // 方案 b：Apple 风格是文字「完成」，MD3 是 ×。
-          if (onClose != null)
-            if (isGlassDesign(context))
-              FushiTextButton(
-                key: const ValueKey<String>('video-live-chat-close'),
-                onPressed: onClose,
-                child: Text(t.video_live_chat_done),
-              )
-            else
-              FushiIconButtonControl(
-                key: const ValueKey<String>('video-live-chat-close'),
-                tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
-                icon: FushiIcon(FushiIcons.close, size: widget.fontSize + 4),
-                color: cs.onSurfaceVariant,
-                onPressed: onClose,
-              ),
+          if (showLiveBadge) ...<Widget>[
+            const SizedBox(width: 8),
+            _buildLiveBadge(cs),
+          ],
         ],
+      ),
+    );
+    final Widget? closeButton = onClose == null
+        ? null
+        : isGlassDesign(context)
+        ? FushiTextButton(
+            key: const ValueKey<String>('video-live-chat-close'),
+            onPressed: onClose,
+            child: Text(t.video_live_chat_done),
+          )
+        : FushiIconButtonControl(
+            key: const ValueKey<String>('video-live-chat-close'),
+            tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
+            icon: FushiIcon(FushiIcons.close, size: widget.fontSize + 4),
+            color: cs.onSurfaceVariant,
+            onPressed: onClose,
+          );
+    return Padding(
+      padding: EdgeInsets.only(
+        left: isLeft ? 4 : 16,
+        right: isLeft ? 16 : 4,
+        top: 4,
+        bottom: 4,
+      ),
+      child: Row(
+        children: isLeft
+            ? <Widget>[
+                if (closeButton != null) ...<Widget>[
+                  closeButton,
+                  const SizedBox(width: 4),
+                ],
+                titleGroup,
+              ]
+            : <Widget>[titleGroup, if (closeButton != null) closeButton],
       ),
     );
   }
