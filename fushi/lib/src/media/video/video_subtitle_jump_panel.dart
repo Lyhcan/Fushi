@@ -919,6 +919,7 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
   int _lastActiveCueRawIndex = -1;
   List<AudioCue>? _lastControllerCues;
   int _lastControllerCuesLength = -1;
+  int _lastCueSourceEpoch = 0;
   bool _lastSubtitleCuesLoading = false;
   int? _scrollTargetRawIndex;
   int _hoveredIndex = -1;
@@ -1411,6 +1412,7 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
     );
     _lastControllerCues = widget.controller.cues;
     _lastControllerCuesLength = widget.controller.cues.length;
+    _lastCueSourceEpoch = widget.controller.cueSourceEpoch;
     _lastSubtitleCuesLoading = widget.controller.isSubtitleCuesLoading;
     // BUG-841：当前句可能落在被折叠的重复项上——追踪其**代表行** raw（列表渲染的唯一行），
     // 否则高亮 / 滚动定位不到（rowKey 按代表行 raw 挂）。
@@ -1564,6 +1566,7 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
       );
       _lastControllerCues = widget.controller.cues;
       _lastControllerCuesLength = widget.controller.cues.length;
+      _lastCueSourceEpoch = widget.controller.cueSourceEpoch;
       _lastSubtitleCuesLoading = widget.controller.isSubtitleCuesLoading;
       _lastScrolledIndex = -1;
       final int currentRep = _representativeRaw(_lastControllerCueIndex);
@@ -1662,15 +1665,69 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
   void _onControllerChanged() {
     if (!mounted) return;
     final List<AudioCue> cues = widget.controller.cues;
+    final int cueSourceEpoch = widget.controller.cueSourceEpoch;
+    final bool sameSource = cueSourceEpoch == _lastCueSourceEpoch;
     final bool cuesChanged =
         !identical(cues, _lastControllerCues) ||
         cues.length != _lastControllerCuesLength;
+
+    ({
+      int anchorStartMs,
+      String anchorText,
+      double oldItemOffset,
+      double oldPixels,
+      double rowWidth,
+    })?
+    scrollAnchor;
+    final List<AudioCue>? prevCues = _lastControllerCues;
+    if (cuesChanged &&
+        sameSource &&
+        (!_autoScroll || _autoReturnController.isManualPaused) &&
+        _scrollControllerCreated &&
+        _scrollController.hasClients &&
+        _scrollController.position.hasContentDimensions &&
+        prevCues != null &&
+        prevCues.isNotEmpty &&
+        cues.isNotEmpty) {
+      final List<int> oldVisible = _visibleCueIndexes(prevCues);
+      if (oldVisible.isNotEmpty) {
+        final double oldPixels = _scrollController.position.pixels;
+        final double rowWidth = _listRowWidth;
+        double acc = 0.0;
+        int anchorPos = oldVisible.length - 1;
+        double oldItemOffset = 0.0;
+        for (int i = 0; i < oldVisible.length; i++) {
+          final double extent = _visibleRowExtent(
+            prevCues,
+            oldVisible,
+            i,
+            rowWidth,
+          );
+          if (acc + extent > oldPixels || i == oldVisible.length - 1) {
+            anchorPos = i;
+            oldItemOffset = acc;
+            break;
+          }
+          acc += extent;
+        }
+        final AudioCue anchorCue = _rowCue(prevCues, oldVisible[anchorPos]);
+        scrollAnchor = (
+          anchorStartMs: anchorCue.startMs,
+          anchorText: anchorCue.text,
+          oldItemOffset: oldItemOffset,
+          oldPixels: oldPixels,
+          rowWidth: rowWidth,
+        );
+      }
+    }
+
     if (cuesChanged) {
       _clearCueCaches();
       _lastScrolledIndex = -1;
       _lastControllerCues = cues;
       _lastControllerCuesLength = cues.length;
     }
+    _lastCueSourceEpoch = cueSourceEpoch;
     final int followIndex = _followCueIndex();
     final int activeRaw = _representativeRaw(widget.controller.currentCueIndex);
     final bool cuesLoading = widget.controller.isSubtitleCuesLoading;
@@ -1691,6 +1748,61 @@ class _VideoSubtitleJumpPanelState extends State<VideoSubtitleJumpPanel> {
           : null;
       _retainRowKeyFor(_scrollTargetRawIndex);
     });
+    if (scrollAnchor != null) {
+      final List<int> newVisible = _visibleCueIndexes(cues);
+      if (newVisible.isNotEmpty) {
+        int? exactMatch;
+        int? startMatch;
+        int? nextAfter;
+        for (int i = 0; i < newVisible.length; i++) {
+          final AudioCue candidate = _rowCue(cues, newVisible[i]);
+          if (candidate.startMs == scrollAnchor.anchorStartMs &&
+              candidate.text == scrollAnchor.anchorText) {
+            exactMatch = i;
+            break;
+          }
+          if (startMatch == null &&
+              candidate.startMs == scrollAnchor.anchorStartMs) {
+            startMatch = i;
+          }
+          if (nextAfter == null &&
+              candidate.startMs >= scrollAnchor.anchorStartMs) {
+            nextAfter = i;
+          }
+        }
+        final int newPos =
+            exactMatch ?? startMatch ?? nextAfter ?? (newVisible.length - 1);
+        final double newItemOffset = _estimatedScrollOffsetForVisibleIndex(
+          newPos,
+          newVisible,
+          cues,
+          scrollAnchor.rowWidth,
+        );
+        final double delta = newItemOffset - scrollAnchor.oldItemOffset;
+        if (delta.abs() > 0.5) {
+          final double rawTarget = scrollAnchor.oldPixels + delta;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted ||
+                !_scrollControllerCreated ||
+                !_scrollController.hasClients ||
+                !_scrollController.position.hasContentDimensions) {
+              return;
+            }
+            final ScrollPosition p = _scrollController.position;
+            final double clamped = rawTarget.clamp(
+              p.minScrollExtent,
+              p.maxScrollExtent,
+            );
+            if ((clamped - p.pixels).abs() <= 0.5) return;
+            unawaited(
+              _runProgrammaticScroll(() async {
+                _scrollController.jumpTo(clamped);
+              }),
+            );
+          });
+        }
+      }
+    }
     if (followChanged || cuesChanged) _scheduleScrollToCurrentCue();
   }
 

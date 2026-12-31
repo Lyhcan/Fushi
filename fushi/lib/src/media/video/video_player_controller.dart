@@ -3181,13 +3181,7 @@ class VideoPlayerController extends ChangeNotifier
   /// 手改字幕覆盖的重读；null = 不关心。
   void Function(List<AudioCue> cues)? onCuesReplaced;
 
-  /// TODO-1312：设置**副字幕** cue 列表：拷贝并按 startMs 升序排序，复位副字幕活动集。
-  /// 副字幕与主字幕独立、同一 effective 位置各自求活动集，一起交给 Flutter overlay 多层
-  /// 渲染（不再走 libmpv `secondary-sid`）——副字幕因此也可逐字符查词。空列表 = 无副字幕。
-  void setSecondaryCues(List<AudioCue> cues) {
-    // 外部换副字幕源一律结束 libmpv 副轨回流（同 [setCues] 对主字幕的纪律），
-    // 否则迟到的 secondary-sub-text 会把旧轨的句子插进新副 cue 列表。
-    _stopSecondaryPlayerDecodedText();
+  void _replaceSecondaryCues(List<AudioCue> cues) {
     _secondaryCues = _sortedByStart(<AudioCue>[
       for (final AudioCue c in cues)
         if (!c.isRenderOnly) c,
@@ -3198,6 +3192,46 @@ class VideoPlayerController extends ChangeNotifier
     ]);
     _activeSecondaryCueIndices = const <int>[];
     _activeSecondaryDrawingIndices = const <int>[];
+  }
+
+  /// TODO-1312：设置**副字幕** cue 列表：拷贝并按 startMs 升序排序，复位副字幕活动集。
+  /// 副字幕与主字幕独立、同一 effective 位置各自求活动集，一起交给 Flutter overlay 多层
+  /// 渲染（不再走 libmpv `secondary-sid`）——副字幕因此也可逐字符查词。空列表 = 无副字幕。
+  void setSecondaryCues(List<AudioCue> cues) {
+    // 外部换副字幕源一律结束 libmpv 副轨回流（同 [setCues] 对主字幕的纪律），
+    // 否则迟到的 secondary-sub-text 会把旧轨的句子插进新副 cue 列表。
+    _stopSecondaryPlayerDecodedText();
+    _replaceSecondaryCues(cues);
+    notifyListeners();
+  }
+
+  /// Atomic progressive update for primary cues (e.g. AI subtitles): replaces
+  /// cues within the same source (`newSource: false`) and immediately resyncs
+  /// the active cue for the current position BEFORE notifying listeners so
+  /// overlays observe zero blank frames. Preserves `subDelay`,
+  /// `cueSourceEpoch`, loop settings, and never touches `libmpv` tracks.
+  void updateProgressivePrimaryCues(List<AudioCue> cues) {
+    _replaceCues(cues, newSource: false);
+    final int? pos = positionMs;
+    if (pos != null) {
+      _syncCueForPosition(pos, persistPosition: false, notify: false);
+    }
+    notifyListeners();
+  }
+
+  /// Atomic progressive update for secondary cues (e.g. AI subtitles moved to
+  /// secondary slot): replaces secondary cues and resyncs active secondary
+  /// indices BEFORE notifying listeners (zero blank frames, preserves
+  /// `secondaryDelayMs`, `subDelay`, `cueSourceEpoch`, primary loop, and
+  /// `libmpv` tracks).
+  void updateProgressiveSecondaryCues(List<AudioCue> cues) {
+    _stopSecondaryPlayerDecodedText();
+    _replaceSecondaryCues(cues);
+    final int? pos = positionMs;
+    if (pos != null) {
+      final int effectiveMs = effectiveSubtitlePositionMs(pos, _delayMs);
+      _syncAuxRenderActivity(pos, effectiveMs);
+    }
     notifyListeners();
   }
 
@@ -5293,7 +5327,11 @@ class VideoPlayerController extends ChangeNotifier
     return _holdEnabledForCue(current);
   }
 
-  void _syncCueForPosition(int posMs, {required bool persistPosition}) {
+  void _syncCueForPosition(
+    int posMs, {
+    required bool persistPosition,
+    bool notify = true,
+  }) {
     if (isBlurayNavigationSession && !discTitleReady) return;
     if (persistPosition) {
       _maybeSavePosition(posMs);
@@ -5312,7 +5350,7 @@ class VideoPlayerController extends ChangeNotifier
         _activeCueIndices = const <int>[];
         changed = true;
       }
-      if (changed) notifyListeners();
+      if (changed && notify) notifyListeners();
       return;
     }
 
@@ -5365,7 +5403,7 @@ class VideoPlayerController extends ChangeNotifier
         _currentCue = null;
         changed = true;
       }
-      if (changed) notifyListeners();
+      if (changed && notify) notifyListeners();
       return;
     }
     if (idx != _currentCueIndex) {
@@ -5373,7 +5411,7 @@ class VideoPlayerController extends ChangeNotifier
       _currentCue = _cues[idx];
       changed = true;
     }
-    if (changed) notifyListeners();
+    if (changed && notify) notifyListeners();
   }
 
   /// TODO-1312：主字幕活动渲染集 = 时间活动集（[JsonAlignmentParser.findActiveCueIndices]）

@@ -240,6 +240,28 @@ enum AiSubtitleCueBreakMode {
   }
 }
 
+/// Subtitle export container format.
+enum AiSubtitleExportFormat {
+  srt('srt'),
+  vtt('vtt');
+
+  const AiSubtitleExportFormat(this.wireName);
+
+  final String wireName;
+
+  static AiSubtitleExportFormat fromWire(
+    Object? raw, {
+    AiSubtitleExportFormat fallback = AiSubtitleExportFormat.srt,
+  }) {
+    if (raw is! String) return fallback;
+    final String normalized = raw.trim().toLowerCase();
+    for (final AiSubtitleExportFormat value in values) {
+      if (value.wireName == normalized) return value;
+    }
+    return fallback;
+  }
+}
+
 /// 3-level automatic AI subtitle generation policy.
 enum AiSubtitleAutomationMode {
   off('off'),
@@ -411,6 +433,13 @@ class AiSubtitlesConfig {
     this.windowBackSeconds = 60,
     this.windowAheadSeconds = 120,
     this.cueBreakMode = AiSubtitleCueBreakMode.provider,
+    this.wordsPerLine = 12,
+    this.maxLineLength = 8,
+    this.prioritizeCurrentPosition = true,
+    this.preferCachedOnLoad = true,
+    this.autoActivateTrack = true,
+    this.exportFormat = AiSubtitleExportFormat.srt,
+    this.autoSaveFile = false,
     this.wordTimestamps = true,
     this.language = '',
     this.vocabularyPrompt = '',
@@ -446,6 +475,13 @@ class AiSubtitlesConfig {
   final int windowBackSeconds;
   final int windowAheadSeconds;
   final AiSubtitleCueBreakMode cueBreakMode;
+  final int wordsPerLine;
+  final int maxLineLength;
+  final bool prioritizeCurrentPosition;
+  final bool preferCachedOnLoad;
+  final bool autoActivateTrack;
+  final AiSubtitleExportFormat exportFormat;
+  final bool autoSaveFile;
   final bool wordTimestamps;
   final String language;
   final String vocabularyPrompt;
@@ -512,6 +548,8 @@ class AiSubtitlesConfig {
   AiSubtitlesConfig clamped() => copyWith(
     windowBackSeconds: windowBackSeconds.clamp(0, 600),
     windowAheadSeconds: windowAheadSeconds.clamp(30, 600),
+    wordsPerLine: wordsPerLine.clamp(1, 40),
+    maxLineLength: maxLineLength.clamp(0, 40),
     chunkSeconds: chunkSeconds.clamp(15, 1200),
     parallelRequests: parallelRequests.clamp(1, 3),
     maxUploadMb: maxUploadMb.clamp(1, 100),
@@ -539,6 +577,13 @@ class AiSubtitlesConfig {
     int? windowBackSeconds,
     int? windowAheadSeconds,
     AiSubtitleCueBreakMode? cueBreakMode,
+    int? wordsPerLine,
+    int? maxLineLength,
+    bool? prioritizeCurrentPosition,
+    bool? preferCachedOnLoad,
+    bool? autoActivateTrack,
+    AiSubtitleExportFormat? exportFormat,
+    bool? autoSaveFile,
     bool? wordTimestamps,
     String? language,
     String? vocabularyPrompt,
@@ -576,6 +621,14 @@ class AiSubtitlesConfig {
     windowBackSeconds: windowBackSeconds ?? this.windowBackSeconds,
     windowAheadSeconds: windowAheadSeconds ?? this.windowAheadSeconds,
     cueBreakMode: cueBreakMode ?? this.cueBreakMode,
+    wordsPerLine: wordsPerLine ?? this.wordsPerLine,
+    maxLineLength: maxLineLength ?? this.maxLineLength,
+    prioritizeCurrentPosition:
+        prioritizeCurrentPosition ?? this.prioritizeCurrentPosition,
+    preferCachedOnLoad: preferCachedOnLoad ?? this.preferCachedOnLoad,
+    autoActivateTrack: autoActivateTrack ?? this.autoActivateTrack,
+    exportFormat: exportFormat ?? this.exportFormat,
+    autoSaveFile: autoSaveFile ?? this.autoSaveFile,
     wordTimestamps: wordTimestamps ?? this.wordTimestamps,
     language: language ?? this.language,
     vocabularyPrompt: vocabularyPrompt ?? this.vocabularyPrompt,
@@ -636,6 +689,13 @@ class AiSubtitlesConfig {
       'windowBackSeconds': safe.windowBackSeconds,
       'windowAheadSeconds': safe.windowAheadSeconds,
       'cueBreakMode': safe.cueBreakMode.wireName,
+      'wordsPerLine': safe.wordsPerLine,
+      'maxLineLength': safe.maxLineLength,
+      'prioritizeCurrentPosition': safe.prioritizeCurrentPosition,
+      'preferCachedOnLoad': safe.preferCachedOnLoad,
+      'autoActivateTrack': safe.autoActivateTrack,
+      'exportFormat': safe.exportFormat.wireName,
+      'autoSaveFile': safe.autoSaveFile,
       'wordTimestamps': safe.wordTimestamps,
       'language': safe.language.trim(),
       'vocabularyPrompt': safe.vocabularyPrompt.trim(),
@@ -747,6 +807,13 @@ class AiSubtitlesConfig {
       windowBackSeconds: readInt('windowBackSeconds', 60),
       windowAheadSeconds: readInt('windowAheadSeconds', 120),
       cueBreakMode: AiSubtitleCueBreakMode.fromWire(json['cueBreakMode']),
+      wordsPerLine: readInt('wordsPerLine', 12),
+      maxLineLength: readInt('maxLineLength', 8),
+      prioritizeCurrentPosition: readBool('prioritizeCurrentPosition', true),
+      preferCachedOnLoad: readBool('preferCachedOnLoad', true),
+      autoActivateTrack: readBool('autoActivateTrack', true),
+      exportFormat: AiSubtitleExportFormat.fromWire(json['exportFormat']),
+      autoSaveFile: readBool('autoSaveFile', false),
       wordTimestamps: readBool('wordTimestamps', true),
       language: readString('language'),
       vocabularyPrompt: readString('vocabularyPrompt'),
@@ -805,6 +872,13 @@ class AiSubtitlesConfig {
         other.windowBackSeconds == windowBackSeconds &&
         other.windowAheadSeconds == windowAheadSeconds &&
         other.cueBreakMode == cueBreakMode &&
+        other.wordsPerLine == wordsPerLine &&
+        other.maxLineLength == maxLineLength &&
+        other.prioritizeCurrentPosition == prioritizeCurrentPosition &&
+        other.preferCachedOnLoad == preferCachedOnLoad &&
+        other.autoActivateTrack == autoActivateTrack &&
+        other.exportFormat == exportFormat &&
+        other.autoSaveFile == autoSaveFile &&
         other.wordTimestamps == wordTimestamps &&
         other.language == language &&
         other.vocabularyPrompt == vocabularyPrompt &&
@@ -839,6 +913,13 @@ class AiSubtitlesConfig {
     windowBackSeconds,
     windowAheadSeconds,
     cueBreakMode,
+    wordsPerLine,
+    maxLineLength,
+    prioritizeCurrentPosition,
+    preferCachedOnLoad,
+    autoActivateTrack,
+    exportFormat,
+    autoSaveFile,
     wordTimestamps,
     language,
     vocabularyPrompt,
