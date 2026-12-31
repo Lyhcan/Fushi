@@ -21,6 +21,7 @@ import 'package:fushi_engine/sync/remote_mining_target.dart'
 import 'package:fushi_engine/profile/profile_document.dart'
     show kProfileSettingCategoryPref;
 import 'package:fushi_engine/media/video/acquisition/video_acquisition_prefs.dart';
+import 'package:fushi_engine/media/video/ai_subtitles/ai_subtitles_config.dart';
 import 'package:fushi_engine/sync/fushi_remote_lookup_service.dart'
     show kLookupChineseScriptVariantsPrefKey;
 import 'package:fushi_engine/ai/ai_feature.dart';
@@ -40,6 +41,8 @@ import 'package:fushi/src/models/preference_keys.dart'
         kAiAgentWebSearchAllow,
         kAiAgentWebSearchOff,
         kAiAgentWebSearchPref,
+        kAiSubtitlesCustomBaseUrlPrefKey,
+        kAiSubtitlesSettingsPrefKey,
         kAiWebSearchPageFetchAllow,
         kAiWebSearchPageFetchDeny,
         kAiWebSearchPageFetchPref,
@@ -3830,6 +3833,28 @@ class PreferencesRepository extends ChangeNotifier
 
   Future<void> setReaderTouchGestures(ReaderTouchGestureConfig config) async {
     await setPref(kReaderTouchGesturesPrefKey, config.encode());
+    notifyListeners();
+  }
+
+  /// Raw JSON string for portable AI STT subtitles settings (`v1`).
+  String get aiSubtitlesSettingsRaw =>
+      getPref(kAiSubtitlesSettingsPrefKey, defaultValue: '') as String;
+
+  /// Non-secret portable AI STT subtitles configuration (`v1`).
+  AiSubtitlesConfig get aiSubtitlesSettings =>
+      AiSubtitlesConfig.decode(aiSubtitlesSettingsRaw);
+
+  Future<void> setAiSubtitlesSettings(AiSubtitlesConfig config) async {
+    await setPref(kAiSubtitlesSettingsPrefKey, config.encode());
+    notifyListeners();
+  }
+
+  /// Device-local Custom OpenAI-compatible STT base URL (never synced).
+  String get aiSubtitlesCustomBaseUrl =>
+      getPref(kAiSubtitlesCustomBaseUrlPrefKey, defaultValue: '') as String;
+
+  Future<void> setAiSubtitlesCustomBaseUrl(String value) async {
+    await setPref(kAiSubtitlesCustomBaseUrlPrefKey, value.trim());
     notifyListeners();
   }
 

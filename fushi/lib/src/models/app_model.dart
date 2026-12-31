@@ -51,6 +51,7 @@ import 'package:fushi/src/media/video/airing_calendar_loader.dart'
     show AiringCalendarHost;
 import 'package:fushi_engine/media/video/video_local_files.dart'
     show videoBookDiscTitlePath, videoBookEpisodePath;
+import 'package:fushi_engine/media/video/ai_subtitles/ai_subtitles_config.dart';
 import 'package:fushi_engine/media/video/video_storage.dart' show VideoStorage;
 import 'package:fushi_engine/media/video/youtube_source_resolver.dart'
     show YoutubeManifestException;
@@ -8177,6 +8178,20 @@ class AppModel
 
   Future<void> setReaderTouchGestures(ReaderTouchGestureConfig config) =>
       prefsRepo.setReaderTouchGestures(config);
+
+  /// Portable non-secret AI STT subtitles settings (`v1`).
+  AiSubtitlesConfig get aiSubtitlesSettings =>
+      _prefsRepo?.aiSubtitlesSettings ?? AiSubtitlesConfig.defaults;
+
+  Future<void> setAiSubtitlesSettings(AiSubtitlesConfig config) =>
+      prefsRepo.setAiSubtitlesSettings(config);
+
+  /// Device-local Custom OpenAI-compatible STT base URL (never synced).
+  String get aiSubtitlesCustomBaseUrl =>
+      _prefsRepo?.aiSubtitlesCustomBaseUrl ?? '';
+
+  Future<void> setAiSubtitlesCustomBaseUrl(String value) =>
+      prefsRepo.setAiSubtitlesCustomBaseUrl(value);
 
   /// 视频控制按钮 9-槽位布局（TODO-274/312 phase 2，持久化键沿用旧三档时期键名，v1 自动迁移）。
   VideoControlLayout get videoControlLayout => prefsRepo.videoControlLayout;

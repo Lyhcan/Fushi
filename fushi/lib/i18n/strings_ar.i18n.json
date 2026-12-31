@@ -8817,6 +8817,7 @@
   "notice_open_link": "فتح الرابط",
   "notice_unofficial_build_body": "هذه النسخة من Fushi غير موقّعة من مطوّري Fushi، أي أن شخصًا آخر عدّلها أو أعاد بناءها. إذا بنيتها بنفسك أو حصلت عليها من نسخة متفرعة مجانية، فيمكنك تجاهل هذا التنبيه. وإذا دفعت مقابلها، فقد بيع لك برنامج مجاني: اطلب من البائع استرداد المبلغ، واطلب بموجب GPL شيفرتها المصدرية الكاملة. الإصدارات الرسمية مجانية دائمًا: github.com/hajisensai/Fushi/releases أو fushi.moe.",
   "notice_unofficial_build_title": "قد لا يكون هذا إصدارًا رسميًا من Fushi",
+  "notification_channel_ai_subtitles": "AI subtitles",
   "notification_channel_app_audio_capture": "التقاط صوت التطبيقات",
   "notification_channel_downloads": "التنزيلات",
   "notification_channel_floating_ball": "الكرة العائمة",

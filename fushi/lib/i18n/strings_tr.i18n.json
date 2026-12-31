@@ -8817,6 +8817,7 @@
   "notice_open_link": "Bağlantıyı aç",
   "notice_unofficial_build_body": "Bu Fushi kopyası Fushi geliştiricileri tarafından imzalanmamış; yani başka biri onu değiştirmiş veya yeniden derlemiş. Kendiniz derlediyseniz ya da ücretsiz bir fork'tan aldıysanız bu uyarıyı yok sayabilirsiniz. Para ödediyseniz size ücretsiz bir yazılım satılmış: satıcıdan para iadesi ve GPL uyarınca tam kaynak kodunu isteyin. Resmi sürümler her zaman ücretsizdir: github.com/hajisensai/Fushi/releases veya fushi.moe.",
   "notice_unofficial_build_title": "Bu resmi bir Fushi sürümü olmayabilir",
+  "notification_channel_ai_subtitles": "AI subtitles",
   "notification_channel_app_audio_capture": "Uygulama sesi yakalama",
   "notification_channel_downloads": "İndirmeler",
   "notification_channel_floating_ball": "Yüzen top",

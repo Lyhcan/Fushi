@@ -8817,6 +8817,7 @@
   "notice_open_link": "Mở liên kết",
   "notice_unofficial_build_body": "Bản Fushi này không được các nhà phát triển Fushi ký, nghĩa là người khác đã sửa đổi hoặc dựng lại nó. Nếu bạn tự dựng hoặc lấy từ một bản fork miễn phí, bạn có thể bỏ qua thông báo này. Nếu bạn đã trả tiền cho nó, bạn đã bị bán một phần mềm miễn phí: hãy yêu cầu người bán hoàn tiền và, theo GPL, cung cấp toàn bộ mã nguồn. Bản dựng chính thức luôn miễn phí: github.com/hajisensai/Fushi/releases hoặc fushi.moe.",
   "notice_unofficial_build_title": "Đây có thể không phải bản dựng chính thức của Fushi",
+  "notification_channel_ai_subtitles": "AI subtitles",
   "notification_channel_app_audio_capture": "Thu âm thanh ứng dụng",
   "notification_channel_downloads": "Tải xuống",
   "notification_channel_floating_ball": "Bóng nổi",

@@ -2669,6 +2669,7 @@ class JellyfinVideoClient
         RemoteVideoTrackingEpisodeFetch,
         RemoteVideoClientConnections,
         RemoteVideoRouteFailover,
+        RemoteVideoAiSubtitleMetadata,
         PersistableRemoteVideoSource {
   JellyfinVideoClient({
     required this.api,
@@ -4399,6 +4400,27 @@ class JellyfinVideoClient
     if (session != null && session.isTranscoding) {
       await api.stopActiveEncodings(session.playSessionId);
     }
+  }
+
+  @override
+  RemoteVideoAiSubtitleDescriptor? describeAiSubtitleSource(String videoId) {
+    final JellyfinPlaybackSession? session = _latestSession(videoId);
+    final JellyfinItem? item = _streamItem?.id == videoId ? _streamItem : null;
+    final String mediaSourceId =
+        session?.mediaSourceId ?? item?.mediaSourceId ?? 'default';
+    final bool isTranscoding = session?.isTranscoding ?? false;
+    return RemoteVideoAiSubtitleDescriptor(
+      kind: RemoteVideoAiSourceKind.jellyfin,
+      canonicalId: 'jellyfin:$remoteLibrarySourceId|$videoId|$mediaSourceId',
+      headers: const <String, String>{},
+      isLive: false,
+      isHls: isTranscoding,
+      isTranscoding: isTranscoding,
+      serverSourceId: remoteLibrarySourceId,
+      itemId: videoId,
+      mediaSourceId: mediaSourceId,
+      playMethod: session?.playMethod,
+    );
   }
 
   @override

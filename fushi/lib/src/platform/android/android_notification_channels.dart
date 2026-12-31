@@ -29,6 +29,7 @@ const String kScreenOcrNotificationChannelId = 'fushi_screen_ocr';
 const String kCrossAppAudioNotificationChannelId = 'fushi_cross_app_audio';
 const String kDownloadKeepAliveNotificationChannelId =
     'fushi_download_keep_alive';
+const String kAiSubtitlesNotificationChannelId = 'ai_subtitles_progress';
 const String kFloatingDictNotificationChannelId = 'hibiki_floating_dict';
 const String kFloatingLyricNotificationChannelId = 'hibiki_floating_lyric';
 
@@ -45,6 +46,7 @@ Map<String, String> androidNotificationChannelNames([AppLocale? locale]) {
     kCrossAppAudioNotificationChannelId:
         tr.notification_channel_app_audio_capture,
     kDownloadKeepAliveNotificationChannelId: tr.notification_channel_downloads,
+    kAiSubtitlesNotificationChannelId: tr.notification_channel_ai_subtitles,
     kFloatingDictNotificationChannelId:
         tr.notification_channel_floating_dictionary,
     kFloatingLyricNotificationChannelId:

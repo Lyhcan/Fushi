@@ -8817,6 +8817,7 @@
   "notice_open_link": "Открыть ссылку",
   "notice_unofficial_build_body": "Эта копия Fushi не подписана разработчиками Fushi, значит, кто-то другой изменил или пересобрал её. Если вы собрали её сами или получили из бесплатного форка, это сообщение можно игнорировать. Если вы за неё заплатили, вам продали бесплатную программу: потребуйте у продавца возврат денег и, по GPL, полный исходный код. Официальные сборки всегда бесплатны: github.com/hajisensai/Fushi/releases или fushi.moe.",
   "notice_unofficial_build_title": "Возможно, это не официальная сборка Fushi",
+  "notification_channel_ai_subtitles": "AI subtitles",
   "notification_channel_app_audio_capture": "Захват звука приложений",
   "notification_channel_downloads": "Загрузки",
   "notification_channel_floating_ball": "Плавающая кнопка",

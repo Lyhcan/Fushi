@@ -623,3 +623,54 @@ abstract interface class RemoteVideoPlaybackSync {
   /// checkStatus），调用方 best-effort 捕获——本地 prefs 已持久化，不阻塞播放。
   Future<void> putRemoteVideoPlayback(String id, VideoPlaybackSyncState state);
 }
+
+/// Neutral source classification exposed by [RemoteVideoAiSubtitleMetadata] so
+/// AI subtitle extraction can build stable cache keys without importing source
+/// packages (such as `fushi_stremio`) outside their own directories.
+enum RemoteVideoAiSourceKind { stremio, jellyfin, youtube, directStream, other }
+
+/// Neutral, credential-free metadata snapshot describing the currently selected
+/// remote video stream for AI subtitle extraction and stable cache keying.
+class RemoteVideoAiSubtitleDescriptor {
+  const RemoteVideoAiSubtitleDescriptor({
+    required this.kind,
+    required this.canonicalId,
+    this.streamUrl,
+    this.headers = const <String, String>{},
+    this.isLive = false,
+    this.isHls = false,
+    this.isTranscoding = false,
+    this.videoHash,
+    this.filename,
+    this.videoSize,
+    this.fileIdx,
+    this.imdbId,
+    this.serverSourceId,
+    this.itemId,
+    this.mediaSourceId,
+    this.playMethod,
+  });
+
+  final RemoteVideoAiSourceKind kind;
+  final String canonicalId;
+  final String? streamUrl;
+  final Map<String, String> headers;
+  final bool isLive;
+  final bool isHls;
+  final bool isTranscoding;
+  final String? videoHash;
+  final String? filename;
+  final int? videoSize;
+  final int? fileIdx;
+  final String? imdbId;
+  final String? serverSourceId;
+  final String? itemId;
+  final String? mediaSourceId;
+  final String? playMethod;
+}
+
+/// Optional capability exposing stable, source-specific metadata for AI
+/// subtitle extraction without coupling consumers to concrete client types.
+abstract interface class RemoteVideoAiSubtitleMetadata {
+  RemoteVideoAiSubtitleDescriptor? describeAiSubtitleSource(String videoId);
+}

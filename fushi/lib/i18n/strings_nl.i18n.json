@@ -8817,6 +8817,7 @@
   "notice_open_link": "Link openen",
   "notice_unofficial_build_body": "Deze kopie van Fushi is niet ondertekend door de Fushi-ontwikkelaars, dus iemand anders heeft hem aangepast of opnieuw gebouwd. Heb je hem zelf gebouwd of van een gratis fork, dan kun je deze melding negeren. Heb je ervoor betaald, dan is je gratis software verkocht: vraag de verkoper om je geld terug en, volgens de GPL, om de volledige broncode. Officiële builds zijn altijd gratis: github.com/hajisensai/Fushi/releases of fushi.moe.",
   "notice_unofficial_build_title": "Dit is mogelijk geen officiële Fushi-build",
+  "notification_channel_ai_subtitles": "AI subtitles",
   "notification_channel_app_audio_capture": "Audio-opname van apps",
   "notification_channel_downloads": "Downloads",
   "notification_channel_floating_ball": "Zwevende bal",

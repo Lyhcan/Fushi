@@ -40,6 +40,9 @@ public final class ChannelNames {
     // 互联下载保活：下载进行期间挂 dataSync 前台服务 + 进度通知，防止切走后进程被杀。
     // 实现见 DownloadKeepAliveService，Dart 门面 android_download_keep_alive.dart。
     public static final String DOWNLOAD_KEEP_ALIVE = PREFIX + "/download_keep_alive";
+    // AI subtitle generation keep-alive: dataSync foreground service with Cancel action.
+    // Implemented in AiSubtitleKeepAliveService.
+    public static final String AI_SUBTITLES_KEEP_ALIVE = PREFIX + "/ai_subtitles_keep_alive";
     // Hibiki→Fushi 跨包名迁移（改名迁移计划 P1-3/P1-4）：探测/拉起新包、
     // 发起卸载、注销 PROCESS_TEXT 系统入口。
     public static final String MIGRATION = PREFIX + "/migration";

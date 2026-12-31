@@ -953,6 +953,7 @@ public class MainActivity extends AudioServiceActivity {
         ExternalVideoChannel.registerWith(flutterEngine, getApplicationContext());
         MigrationChannelHandler.registerWith(flutterEngine, getApplicationContext());
         DownloadKeepAliveService.registerWith(flutterEngine, getApplicationContext());
+        AiSubtitleKeepAliveService.registerWith(flutterEngine, getApplicationContext());
         // 通知渠道显示名跟界面语言（拍板台 left3621）。
         NotificationChannelNames.registerWith(flutterEngine, getApplicationContext());
         // 全局悬浮球（系统常驻球 + 截屏 OCR）。传 Activity：申请悬浮窗权限 / 发起截屏确认

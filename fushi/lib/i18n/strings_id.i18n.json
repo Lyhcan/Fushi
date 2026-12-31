@@ -8817,6 +8817,7 @@
   "notice_open_link": "Buka tautan",
   "notice_unofficial_build_body": "Salinan Fushi ini tidak ditandatangani oleh pengembang Fushi, jadi orang lain telah memodifikasi atau membangunnya ulang. Jika Anda membangunnya sendiri atau mendapatkannya dari fork gratis, Anda dapat mengabaikan pemberitahuan ini. Jika Anda membayarnya, Anda telah dijuali perangkat lunak gratis: mintalah pengembalian dana kepada penjual dan, berdasarkan GPL, kode sumber lengkapnya. Build resmi selalu gratis: github.com/hajisensai/Fushi/releases atau fushi.moe.",
   "notice_unofficial_build_title": "Ini mungkin bukan build resmi Fushi",
+  "notification_channel_ai_subtitles": "AI subtitles",
   "notification_channel_app_audio_capture": "Perekaman audio aplikasi",
   "notification_channel_downloads": "Unduhan",
   "notification_channel_floating_ball": "Bola mengambang",

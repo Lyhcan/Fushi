@@ -120,6 +120,15 @@ const String kVideoTouchGesturesPrefKey = 'video_touch_gestures';
 /// deterministic first-read migration from `src:reader_fushi:tap_zone_layout`.
 const String kReaderTouchGesturesPrefKey = 'reader_touch_gestures';
 
+/// Non-portable device-local base URL for Custom OpenAI-compatible STT
+/// subtitles. Contains token `url`, so `PortableSettingsPolicy` automatically
+/// excludes it from cross-device settings sync.
+const String kAiSubtitlesCustomBaseUrlPrefKey = 'ai_subtitles_custom_base_url';
+
+/// Portable non-secret AI STT subtitles configuration (`v1` JSON string).
+/// API keys live strictly in `FlutterSecureAiSubtitlesVault`, never in Drift.
+const String kAiSubtitlesSettingsPrefKey = 'ai_subtitles_settings';
+
 /// 「联网搜索抓前几页网页交给 AI」的一次性确认（String：`''` 没问过 /
 /// [kAiWebSearchPageFetchAllow] / [kAiWebSearchPageFetchDeny]）。跟着 `ai_web_search`
 /// 设备本地：同意的是这台设备上配的那个后端。
@@ -242,6 +251,12 @@ const Set<String> kKnownPreferenceKeys = <String>{
   // String（JSON 列表）：用户保存的 AI 提示词（`ai/ai_saved_prompts.dart`），
   // 每条 {id, name, text, scene?}。纯用户文本、非凭据，跨设备。
   'ai_saved_prompts',
+  // String（URL）：AI STT 字幕的自定义 OpenAI 兼容端点地址。非凭据、设备本地
+  // （PortableSettingsPolicy 通过 token `url` 自动排除跨设备同步）。
+  kAiSubtitlesCustomBaseUrlPrefKey,
+  // String（v1 JSON）：AI STT 字幕非凭据配置（AiSubtitlesConfig）。不含 API key
+  // 或自定义端点 URL，可跨设备同步。
+  kAiSubtitlesSettingsPrefKey,
   // String：「AI 下视频」的码率偏好（只排序）。`''` 不限 / `high` 高码率优先 /
   // `low` 小体积优先。非凭据、跨设备。
   'ai_video_download_bitrate',

@@ -42,6 +42,13 @@ abstract final class FushiChannels {
   static const MethodChannel downloadKeepAlive = MethodChannel(
     '$_prefix/download_keep_alive',
   );
+
+  /// AI subtitle extraction/transcription keep-alive (Android `dataSync`
+  /// foreground service with Cancel action). Java counterpart:
+  /// `AiSubtitleKeepAliveService.java`.
+  static const MethodChannel aiSubtitlesKeepAlive = MethodChannel(
+    '$_prefix/ai_subtitles_keep_alive',
+  );
   static const MethodChannel iconSwitch = MethodChannel('$_prefix/icon_switch');
 
   /// 长按 app 图标的系统快捷方式（Android launcher shortcuts / iOS quick

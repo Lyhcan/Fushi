@@ -29,6 +29,9 @@ public final class NotificationIds {
     /** Foreground notification for {@code CrossAppAudioService}（跨应用语音缓存，mediaProjection）. */
     public static final int CROSS_APP_AUDIO = 9532;
 
+    /** Foreground notification for {@code AiSubtitleKeepAliveService} (AI subtitle generation). */
+    public static final int AI_SUBTITLES = 9533;
+
     /** Notification channel ID for {@code FloatingBallService}. */
     public static final String CHANNEL_FLOATING_BALL = "fushi_floating_ball";
 
@@ -40,6 +43,9 @@ public final class NotificationIds {
 
     /** Notification channel ID for {@code DownloadKeepAliveService}（低重要度、无声）. */
     public static final String CHANNEL_DOWNLOAD_KEEP_ALIVE = "fushi_download_keep_alive";
+
+    /** Notification channel ID for {@code AiSubtitleKeepAliveService} (low importance, silent). */
+    public static final String CHANNEL_AI_SUBTITLES = "ai_subtitles_progress";
 
     /** Notification channel ID for {@code FloatingDictService}. */
     public static final String CHANNEL_FLOATING_DICT = "hibiki_floating_dict";

@@ -238,6 +238,7 @@ class StremioVideoClient
         RemoteVideoCollectionIsWork,
         RemoteVideoPlayedMark,
         RemoteCoverFetcher,
+        RemoteVideoAiSubtitleMetadata,
         RemoteVideoClientConnections {
   StremioVideoClient({
     required StremioPlayback stremio,
@@ -862,6 +863,26 @@ class StremioVideoClient
     final _Resolved? current = _current;
     if (current == null) return const <String, String>{};
     return _chosenById[current.id]?.headers ?? const <String, String>{};
+  }
+
+  @override
+  RemoteVideoAiSubtitleDescriptor? describeAiSubtitleSource(String videoId) {
+    final StremioVideo? video = _videoForPlayerId(videoId);
+    if (video == null) return null;
+    final _Candidate? chosen = _chosenById[videoId];
+    return RemoteVideoAiSubtitleDescriptor(
+      kind: RemoteVideoAiSourceKind.stremio,
+      canonicalId: stremioPlayerVideoId(item.type, video.id),
+      streamUrl: chosen?.uri.toString(),
+      headers: chosen?.headers ?? httpHeaderFields,
+      isLive: false,
+      isHls: chosen != null && _isHls(chosen.uri),
+      videoHash: chosen?.stream.videoHash,
+      filename: chosen?.stream.filename,
+      videoSize: chosen?.stream.videoSize,
+      fileIdx: chosen?.stream.fileIndex,
+      imdbId: _resolveImdbId(item, video),
+    );
   }
 
   @override

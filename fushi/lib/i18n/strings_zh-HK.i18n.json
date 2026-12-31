@@ -8817,6 +8817,7 @@
   "notice_open_link": "開啟連結",
   "notice_unofficial_build_body": "這份 Fushi 並非由 Fushi 開發者簽名，表示它經過他人修改或重新構建。如果是你自己編譯的，或來自免費的分支版本，可以忽略此提示。如果你為它付了錢，你買到的是免費軟件：請向賣家要求退款，並可根據 GPL 索取它的完整源代碼。官方版本永久免費：github.com/hajisensai/Fushi/releases 或 fushi.moe。",
   "notice_unofficial_build_title": "這可能不是 Fushi 官方版本",
+  "notification_channel_ai_subtitles": "AI subtitles",
   "notification_channel_app_audio_capture": "錄取其他應用程式的聲音",
   "notification_channel_downloads": "下載",
   "notification_channel_floating_ball": "懸浮球",
